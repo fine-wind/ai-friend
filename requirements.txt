@@ -1,0 +1,2 @@
+# 本项目仅依赖 Python 标准库，可直接运行，无需安装任何包。
+# 接入 Ollama / LM Studio / OpenAI 兼容接口也不需要额外安装 Python 依赖。

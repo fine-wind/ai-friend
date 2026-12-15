@@ -1,0 +1,42 @@
+name: ai-friend-${FRIEND_NAME:-default}
+
+services:
+  ai-friend:
+    build:
+      context: .
+      dockerfile: code/Dockerfile
+    image: ai-friend:latest
+
+    # 一个容器只跑一个朋友：FRIEND_NAME 同时决定容器名和 compose 项目名
+    container_name: ai-friend-${FRIEND_NAME:-default}
+    restart: unless-stopped
+    labels:
+      ai-friend.name: "${FRIEND_NAME:-default}"
+
+    # 宿主机端口：默认只绑定 127.0.0.1，需要局域网访问时设置 APP_BIND=0.0.0.0
+    ports:
+      - "${APP_BIND:-127.0.0.1}:${APP_PORT:-5000}:5000"
+
+    # 容器时区与宿主机保持一致（默认 Asia/Shanghai，可在 .env 里设置 TZ 覆盖）
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      AIFRIEND_WORKSPACE: ${AIFRIEND_WORKSPACE:-/work}
+      AIFRIEND_LOG_LEVEL: ${AIFRIEND_LOG_LEVEL:-INFO}
+
+    # 代码共享；每个朋友使用自己的配置与数据目录
+    # 默认使用仓库根目录的 config/、data/；FRIEND_DIR=friends/alice 时改用
+    # friends/alice/config、friends/alice/data（首次启动自动创建）
+    volumes:
+      - ./code:/app/code
+      - "./${FRIEND_DIR:-.}/config:/app/config"
+      - "./${FRIEND_DIR:-.}/data:/app/data"
+      - "./${FRIEND_DIR:-.}/work:/work"
+
+    # .env 可选，仅在没有已保存配置时生效；不存在时自动忽略
+    env_file:
+      - path: .env
+        required: false
+
+    # 让容器内可以用 host.docker.internal 访问宿主机的本地 LLM 服务
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
