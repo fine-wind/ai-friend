@@ -1,0 +1,1308 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>日程 - AI 朋友</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            padding: 24px 16px 48px;
+            color: #2d3748;
+        }
+
+        .page { max-width: 1080px; margin: 0 auto; }
+
+        .header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            color: white;
+            margin-bottom: 18px;
+            flex-wrap: wrap;
+        }
+
+        .header h1 { font-size: 1.4rem; font-weight: 600; }
+
+        .header-links { display: flex; gap: 8px; flex-wrap: wrap; }
+
+        .pill-link {
+            color: white;
+            text-decoration: none;
+            background: rgba(255, 255, 255, 0.16);
+            border-radius: 999px;
+            padding: 8px 14px;
+            font-size: 0.88rem;
+            white-space: nowrap;
+        }
+
+        .pill-link:hover { background: rgba(255, 255, 255, 0.28); }
+
+        .tabs {
+            display: inline-flex;
+            gap: 4px;
+            padding: 4px;
+            margin-bottom: 14px;
+            border-radius: 999px;
+            background: rgba(255, 255, 255, 0.16);
+        }
+
+        .tab {
+            border: none;
+            border-radius: 999px;
+            padding: 8px 20px;
+            background: transparent;
+            color: white;
+            font-family: inherit;
+            font-size: 0.9rem;
+            cursor: pointer;
+        }
+
+        .tab.active {
+            background: white;
+            color: #4c51bf;
+            font-weight: 600;
+        }
+
+        .panel[hidden] { display: none; }
+
+        .card {
+            background: rgba(255, 255, 255, 0.97);
+            border-radius: 18px;
+            padding: 22px;
+            box-shadow: 0 12px 40px rgba(0, 0, 0, 0.16);
+        }
+
+        .toolbar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            flex-wrap: wrap;
+            margin-bottom: 16px;
+        }
+
+        .month-nav { display: flex; align-items: center; gap: 8px; }
+
+        .month-label {
+            min-width: 132px;
+            text-align: center;
+            font-size: 1.05rem;
+            font-weight: 600;
+        }
+
+        .btn {
+            border: 1px solid #d6dbe8;
+            border-radius: 10px;
+            padding: 8px 14px;
+            background: white;
+            color: #2d3748;
+            font-family: inherit;
+            font-size: 0.86rem;
+            cursor: pointer;
+        }
+
+        .btn:hover { background: #f7f8fc; }
+        .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+
+        .btn.primary {
+            border-color: transparent;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            font-weight: 600;
+        }
+
+        .btn.primary:hover { filter: brightness(1.05); }
+
+        .btn.danger {
+            border-color: #fed7d7;
+            background: #fff5f5;
+            color: #c53030;
+        }
+
+        .btn.small { padding: 5px 10px; font-size: 0.78rem; }
+
+        .weekdays {
+            display: grid;
+            grid-template-columns: repeat(7, 1fr);
+            gap: 6px;
+            margin-bottom: 6px;
+            color: #718096;
+            font-size: 0.78rem;
+            text-align: center;
+        }
+
+        .calendar-grid {
+            display: grid;
+            grid-template-columns: repeat(7, 1fr);
+            gap: 6px;
+        }
+
+        .day-cell {
+            min-height: 96px;
+            padding: 7px;
+            border: 1px solid #e6e9f2;
+            border-radius: 10px;
+            background: #fbfcff;
+            cursor: pointer;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            overflow: hidden;
+        }
+
+        .day-cell:hover { border-color: #b9c3f0; background: #f6f8ff; }
+        .day-cell.other-month { background: #f8f9fc; color: #a0aec0; }
+        .day-cell.today { border-color: #667eea; box-shadow: inset 0 0 0 1px #667eea; }
+
+        .day-number {
+            font-size: 0.8rem;
+            font-weight: 600;
+            align-self: flex-start;
+        }
+
+        .day-cell.today .day-number {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            min-width: 22px;
+            height: 22px;
+            padding: 0 5px;
+            border-radius: 999px;
+            background: #667eea;
+            color: white;
+        }
+
+        .event-chip {
+            display: block;
+            width: 100%;
+            padding: 3px 6px;
+            border: none;
+            border-radius: 6px;
+            background: #eef2ff;
+            color: #434190;
+            font-family: inherit;
+            font-size: 0.7rem;
+            line-height: 1.35;
+            text-align: left;
+            cursor: pointer;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .event-chip:hover { background: #e0e7ff; }
+
+        .more-events {
+            font-size: 0.68rem;
+            color: #718096;
+            padding-left: 4px;
+        }
+
+        .agenda { margin-top: 22px; }
+
+        .section-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            margin-bottom: 10px;
+        }
+
+        .section-head h2 { font-size: 1rem; font-weight: 600; }
+        .muted { color: #718096; font-size: 0.8rem; }
+
+        .agenda-item {
+            display: flex;
+            align-items: flex-start;
+            gap: 12px;
+            width: 100%;
+            padding: 10px 12px;
+            border: 1px solid #e6e9f2;
+            border-radius: 10px;
+            background: #fbfcff;
+            text-align: left;
+            font-family: inherit;
+            cursor: pointer;
+        }
+
+        .agenda-item + .agenda-item { margin-top: 8px; }
+        .agenda-item:hover { border-color: #b9c3f0; background: #f6f8ff; }
+
+        .agenda-date {
+            flex: 0 0 auto;
+            min-width: 78px;
+            color: #5a67d8;
+            font-size: 0.8rem;
+            font-weight: 600;
+        }
+
+        .agenda-body {
+            min-width: 0;
+            display: flex;
+            flex-direction: column;
+            gap: 3px;
+        }
+
+        .agenda-title {
+            display: block;
+            font-size: 0.88rem;
+            font-weight: 600;
+        }
+
+        .agenda-notes {
+            display: block;
+            color: #718096;
+            font-size: 0.78rem;
+            line-height: 1.45;
+            white-space: pre-wrap;
+            word-break: break-word;
+        }
+
+        .empty {
+            padding: 18px;
+            border: 1px dashed #d6dbe8;
+            border-radius: 10px;
+            color: #718096;
+            font-size: 0.85rem;
+            text-align: center;
+        }
+
+        .scheduler-status {
+            color: #4a5568;
+            font-size: 0.82rem;
+            line-height: 1.5;
+        }
+
+        .scheduler-status .dot {
+            display: inline-block;
+            width: 9px;
+            height: 9px;
+            margin-right: 6px;
+            border-radius: 50%;
+            background: #cbd5e0;
+        }
+
+        .scheduler-status .dot.ok { background: #38a169; }
+        .scheduler-status .dot.warn { background: #dd6b20; }
+
+        .task-list { display: flex; flex-direction: column; gap: 10px; }
+
+        .task-item {
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            gap: 14px;
+            padding: 13px 14px;
+            border: 1px solid #e6e9f2;
+            border-radius: 12px;
+            background: #fbfcff;
+        }
+
+        .task-main { min-width: 0; flex: 1; }
+
+        .task-title {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+            font-size: 0.92rem;
+            font-weight: 600;
+        }
+
+        .badge {
+            padding: 2px 8px;
+            border-radius: 999px;
+            font-size: 0.7rem;
+            font-weight: 500;
+        }
+
+        .badge.on { background: #f0fff4; color: #276749; }
+        .badge.off { background: #f7fafc; color: #718096; }
+        .badge.success { background: #f0fff4; color: #276749; }
+        .badge.error { background: #fff5f5; color: #c53030; }
+
+        .task-meta {
+            margin-top: 5px;
+            color: #718096;
+            font-size: 0.78rem;
+            line-height: 1.5;
+        }
+
+        .task-prompt {
+            margin-top: 5px;
+            color: #4a5568;
+            font-size: 0.8rem;
+            line-height: 1.5;
+            white-space: pre-wrap;
+            word-break: break-word;
+        }
+
+        .task-actions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            justify-content: flex-end;
+        }
+
+        .task-result {
+            margin-top: 8px;
+            color: #4a5568;
+            font-size: 0.78rem;
+            line-height: 1.55;
+        }
+
+        .task-result summary { cursor: pointer; color: #5a67d8; }
+        .task-result pre {
+            margin-top: 6px;
+            padding: 8px 10px;
+            border-radius: 8px;
+            background: #f7f8fc;
+            white-space: pre-wrap;
+            word-break: break-word;
+            max-height: 220px;
+            overflow: auto;
+        }
+
+        .modal {
+            position: fixed;
+            inset: 0;
+            z-index: 50;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 20px;
+        }
+
+        .modal[hidden] { display: none; }
+
+        .modal-backdrop { position: absolute; inset: 0; background: rgba(20, 24, 40, 0.55); }
+
+        .modal-dialog {
+            position: relative;
+            width: min(560px, 100%);
+            max-height: min(88vh, 820px);
+            display: flex;
+            flex-direction: column;
+            border-radius: 16px;
+            background: white;
+            box-shadow: 0 24px 70px rgba(0, 0, 0, 0.32);
+            overflow: hidden;
+        }
+
+        .modal-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 18px 20px 10px;
+        }
+
+        .modal-head h2 { font-size: 1.05rem; font-weight: 600; }
+
+        .modal-close {
+            border: none;
+            border-radius: 8px;
+            width: 30px;
+            height: 30px;
+            background: transparent;
+            color: #718096;
+            font-size: 1rem;
+            cursor: pointer;
+        }
+
+        .modal-close:hover { background: #f1f3f9; color: #2d3748; }
+
+        .modal-body {
+            padding: 4px 20px 16px;
+            overflow-y: auto;
+            display: flex;
+            flex-direction: column;
+            gap: 14px;
+        }
+
+        .modal-foot {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            padding: 12px 20px;
+            border-top: 1px solid #eef1f7;
+            background: #fbfcff;
+        }
+
+        .modal-foot .right { display: flex; gap: 8px; margin-left: auto; }
+
+        .field label {
+            display: block;
+            margin-bottom: 6px;
+            font-size: 0.85rem;
+            font-weight: 600;
+        }
+
+        .field input[type="text"],
+        .field input[type="date"],
+        .field input[type="time"],
+        .field input[type="number"],
+        .field select,
+        .field textarea {
+            width: 100%;
+            border: 1px solid #d6dbe8;
+            border-radius: 10px;
+            padding: 10px 12px;
+            font-family: inherit;
+            font-size: 0.9rem;
+            color: #2d3748;
+            background: white;
+        }
+
+        .field textarea { resize: vertical; line-height: 1.55; }
+        .field input:focus, .field select:focus, .field textarea:focus {
+            outline: none;
+            border-color: #667eea;
+            box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.14);
+        }
+
+        .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+        .field-hint { margin-top: 5px; color: #718096; font-size: 0.76rem; line-height: 1.45; }
+
+        .weekday-picker { display: flex; flex-wrap: wrap; gap: 6px; }
+
+        .weekday-picker label {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            padding: 5px 9px;
+            border: 1px solid #d6dbe8;
+            border-radius: 999px;
+            font-size: 0.78rem;
+            font-weight: 400;
+            cursor: pointer;
+            user-select: none;
+        }
+
+        .weekday-picker input { accent-color: #667eea; }
+
+        .check-row {
+            display: flex;
+            align-items: flex-start;
+            gap: 8px;
+            font-size: 0.84rem;
+            line-height: 1.5;
+        }
+
+        .check-row input { margin-top: 2px; accent-color: #667eea; }
+
+        .history { display: flex; flex-direction: column; gap: 7px; }
+
+        .history-item {
+            padding: 8px 10px;
+            border: 1px solid #e6e9f2;
+            border-radius: 8px;
+            background: #fbfcff;
+            font-size: 0.78rem;
+            line-height: 1.5;
+        }
+
+        .history-item pre {
+            margin-top: 4px;
+            white-space: pre-wrap;
+            word-break: break-word;
+            color: #4a5568;
+            max-height: 160px;
+            overflow: auto;
+        }
+
+        .toast {
+            position: fixed;
+            left: 50%;
+            bottom: 28px;
+            transform: translateX(-50%);
+            z-index: 80;
+            max-width: min(92vw, 520px);
+            padding: 10px 16px;
+            border-radius: 999px;
+            background: #2d3748;
+            color: white;
+            font-size: 0.82rem;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
+        }
+
+        .toast[hidden] { display: none; }
+        .toast.error { background: #9b2c2c; }
+
+        @media (max-width: 760px) {
+            .card { padding: 15px; }
+            .day-cell { min-height: 78px; padding: 5px; }
+            .event-chip { font-size: 0.64rem; padding: 2px 4px; }
+            .task-item { flex-direction: column; }
+            .task-actions { justify-content: flex-start; }
+            .field-row { grid-template-columns: 1fr; }
+            .agenda-date { min-width: 64px; }
+            .modal { padding: 10px; }
+            .modal-dialog { max-height: 94vh; }
+        }
+    </style>
+</head>
+<body>
+    <div class="page">
+        <div class="header">
+            <h1>📅 日程</h1>
+            <div class="header-links">
+                <a class="pill-link" href="/">← 返回聊天</a>
+                <a class="pill-link" href="/settings">⚙ 设置</a>
+            </div>
+        </div>
+
+        <div class="tabs">
+            <button class="tab active" id="calendarTab" type="button" data-tab="calendar">日历</button>
+            <button class="tab" id="tasksTab" type="button" data-tab="tasks">定时任务</button>
+        </div>
+
+        <section class="panel" id="calendarPanel">
+            <div class="card">
+                <div class="toolbar">
+                    <div class="month-nav">
+                        <button class="btn" id="prevMonthBtn" type="button" aria-label="上个月">‹</button>
+                        <span class="month-label" id="monthLabel"></span>
+                        <button class="btn" id="nextMonthBtn" type="button" aria-label="下个月">›</button>
+                        <button class="btn" id="todayBtn" type="button">今天</button>
+                    </div>
+                    <button class="btn primary" id="addEventBtn" type="button">＋ 新建事项</button>
+                </div>
+
+                <div class="weekdays">
+                    <span>一</span><span>二</span><span>三</span><span>四</span>
+                    <span>五</span><span>六</span><span>日</span>
+                </div>
+                <div class="calendar-grid" id="calendarGrid"></div>
+
+                <div class="agenda">
+                    <div class="section-head">
+                        <h2>本月事项</h2>
+                        <span class="muted" id="agendaCount"></span>
+                    </div>
+                    <div id="agendaList"></div>
+                </div>
+            </div>
+        </section>
+
+        <section class="panel" id="tasksPanel" hidden>
+            <div class="card">
+                <div class="toolbar">
+                    <div class="scheduler-status" id="schedulerStatus">正在读取调度器状态…</div>
+                    <button class="btn primary" id="addTaskBtn" type="button">＋ 新建定时任务</button>
+                </div>
+                <div class="task-list" id="taskList"></div>
+            </div>
+        </section>
+    </div>
+
+    <div class="modal" id="eventModal" hidden>
+        <div class="modal-backdrop" data-close="event"></div>
+        <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="eventModalTitle">
+            <div class="modal-head">
+                <h2 id="eventModalTitle">新建事项</h2>
+                <button class="modal-close" type="button" data-close="event" aria-label="关闭">✕</button>
+            </div>
+            <div class="modal-body">
+                <div class="field">
+                    <label for="eventTitle">事项标题</label>
+                    <input id="eventTitle" type="text" maxlength="200" placeholder="例如：和家人吃饭">
+                </div>
+                <div class="field-row">
+                    <div class="field">
+                        <label for="eventDate">日期</label>
+                        <input id="eventDate" type="date">
+                    </div>
+                    <div class="field">
+                        <label for="eventTime">时间（可选）</label>
+                        <input id="eventTime" type="time">
+                    </div>
+                </div>
+                <div class="field">
+                    <label for="eventNotes">备注（可选）</label>
+                    <textarea id="eventNotes" rows="4" maxlength="4000" placeholder="地点、准备事项等"></textarea>
+                </div>
+                <div class="field">
+                    <label for="eventRemind">提前提醒（分钟）</label>
+                    <input id="eventRemind" type="number" min="0" step="1" value="15">
+                    <p class="hint">
+                        到点前多少分钟把事项推送到主线；0 表示不提醒，提前量不设上限。
+                        没有填时间的事项按当天 09:00 计算。用户确认「我看到了」后不再提醒。
+                    </p>
+                </div>
+            </div>
+            <div class="modal-foot">
+                <button class="btn danger" id="deleteEventBtn" type="button" hidden>删除事项</button>
+                <div class="right">
+                    <button class="btn" type="button" data-close="event">取消</button>
+                    <button class="btn primary" id="saveEventBtn" type="button">保存事项</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal" id="taskModal" hidden>
+        <div class="modal-backdrop" data-close="task"></div>
+        <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="taskModalTitle">
+            <div class="modal-head">
+                <h2 id="taskModalTitle">新建定时任务</h2>
+                <button class="modal-close" type="button" data-close="task" aria-label="关闭">✕</button>
+            </div>
+            <div class="modal-body">
+                <div class="field">
+                    <label for="taskName">任务名称</label>
+                    <input id="taskName" type="text" maxlength="120" placeholder="例如：早上查天气">
+                </div>
+                <div class="field">
+                    <label for="taskPrompt">到点后执行什么</label>
+                    <textarea id="taskPrompt" rows="4" maxlength="4000" placeholder="例如：查一下今天的天气和温度，简洁地告诉我"></textarea>
+                    <p class="field-hint">这段内容会交给 AI 在独立上下文里执行；需要文件或命令时可以调用工具。</p>
+                </div>
+                <div class="field">
+                    <label for="taskSchedule">重复方式</label>
+                    <select id="taskSchedule">
+                        <option value="daily">每天</option>
+                        <option value="weekly">每周</option>
+                        <option value="once">一次性</option>
+                        <option value="interval">每隔一段时间</option>
+                    </select>
+                </div>
+                <div class="field" id="taskTimeField">
+                    <label for="taskTime">执行时间</label>
+                    <input id="taskTime" type="time">
+                </div>
+                <div class="field" id="taskWeekdaysField" hidden>
+                    <label>星期</label>
+                    <div class="weekday-picker" id="taskWeekdays">
+                        <label><input type="checkbox" value="1">周一</label>
+                        <label><input type="checkbox" value="2">周二</label>
+                        <label><input type="checkbox" value="3">周三</label>
+                        <label><input type="checkbox" value="4">周四</label>
+                        <label><input type="checkbox" value="5">周五</label>
+                        <label><input type="checkbox" value="6">周六</label>
+                        <label><input type="checkbox" value="7">周日</label>
+                    </div>
+                </div>
+                <div class="field" id="taskDateField" hidden>
+                    <label for="taskDate">执行日期</label>
+                    <input id="taskDate" type="date">
+                </div>
+                <div class="field" id="taskIntervalField" hidden>
+                    <label for="taskInterval">间隔分钟数</label>
+                    <input id="taskInterval" type="number" min="1" max="10080" step="1" value="60">
+                </div>
+                <div class="check-row">
+                    <input id="taskNotifyChat" type="checkbox" checked>
+                    <label for="taskNotifyChat">执行结果写入聊天，同时保存到定时任务记录</label>
+                </div>
+                <div class="check-row">
+                    <input id="taskEnabled" type="checkbox" checked>
+                    <label for="taskEnabled">启用这个任务</label>
+                </div>
+                <div class="field" id="taskHistoryField" hidden>
+                    <label>最近执行记录</label>
+                    <div class="history" id="taskHistory"></div>
+                </div>
+            </div>
+            <div class="modal-foot">
+                <button class="btn danger" id="deleteTaskBtn" type="button" hidden>删除任务</button>
+                <div class="right">
+                    <button class="btn" type="button" data-close="task">取消</button>
+                    <button class="btn primary" id="saveTaskBtn" type="button">保存任务</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="toast" id="toast" hidden></div>
+
+    <script>
+        const calendarGrid = document.getElementById('calendarGrid');
+        const agendaList = document.getElementById('agendaList');
+        const agendaCount = document.getElementById('agendaCount');
+        const monthLabel = document.getElementById('monthLabel');
+        const schedulerStatus = document.getElementById('schedulerStatus');
+        const taskList = document.getElementById('taskList');
+        const toast = document.getElementById('toast');
+
+        const eventModal = document.getElementById('eventModal');
+        const taskModal = document.getElementById('taskModal');
+
+        const today = new Date();
+        const state = {
+            year: today.getFullYear(),
+            month: today.getMonth() + 1,
+            events: [],
+            tasks: [],
+            editingEvent: null,
+            editingTask: null,
+        };
+
+        function pad2(value) {
+            return String(value).padStart(2, '0');
+        }
+
+        function dateISO(date) {
+            return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+        }
+
+        function formatDateTime(value) {
+            if (!value) return '—';
+            const date = new Date(value);
+            if (Number.isNaN(date.getTime())) return value;
+            return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ` +
+                `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+        }
+
+        function escapeHtml(text) {
+            return String(text == null ? '' : text)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;');
+        }
+
+        let toastTimer = null;
+        function showToast(message, kind = '') {
+            toast.textContent = message;
+            toast.className = `toast${kind ? ` ${kind}` : ''}`;
+            toast.hidden = false;
+            if (toastTimer) clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => { toast.hidden = true; }, 3200);
+        }
+
+        async function apiGet(url) {
+            const response = await fetch(url);
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok || !data.success) {
+                throw new Error(data.error || `HTTP ${response.status}`);
+            }
+            return data;
+        }
+
+        async function apiPost(url, payload) {
+            const response = await fetch(url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload || {}),
+            });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok || !data.success) {
+                throw new Error(data.error || `HTTP ${response.status}`);
+            }
+            return data;
+        }
+
+        function openModal(modal) {
+            modal.hidden = false;
+        }
+
+        function closeModal(modal) {
+            modal.hidden = true;
+        }
+
+        // ------------------------- 标签页 -------------------------
+        const calendarPanel = document.getElementById('calendarPanel');
+        const tasksPanel = document.getElementById('tasksPanel');
+        const calendarTab = document.getElementById('calendarTab');
+        const tasksTab = document.getElementById('tasksTab');
+
+        function switchTab(name) {
+            const isTasks = name === 'tasks';
+            calendarPanel.hidden = isTasks;
+            tasksPanel.hidden = !isTasks;
+            calendarTab.classList.toggle('active', !isTasks);
+            tasksTab.classList.toggle('active', isTasks);
+            location.hash = isTasks ? 'tasks' : 'calendar';
+            if (isTasks) loadTasks();
+        }
+
+        calendarTab.addEventListener('click', () => switchTab('calendar'));
+        tasksTab.addEventListener('click', () => switchTab('tasks'));
+
+        // ------------------------- 日历 -------------------------
+        async function loadCalendar() {
+            const monthText = `${state.year}-${pad2(state.month)}`;
+            try {
+                const data = await apiGet(`/api/calendar/events?month=${encodeURIComponent(monthText)}`);
+                state.events = Array.isArray(data.events) ? data.events : [];
+                renderCalendar();
+                renderAgenda();
+            } catch (error) {
+                calendarGrid.innerHTML = `<div class="empty">加载日历失败：${escapeHtml(error.message)}</div>`;
+                agendaList.innerHTML = '';
+            }
+        }
+
+        function eventsForDate(isoDate) {
+            return state.events.filter((event) => event.date === isoDate);
+        }
+
+        function renderCalendar() {
+            monthLabel.textContent = `${state.year} 年 ${state.month} 月`;
+            const first = new Date(state.year, state.month - 1, 1);
+            const offset = (first.getDay() + 6) % 7;
+            const gridStart = new Date(state.year, state.month - 1, 1 - offset);
+            const todayIso = dateISO(today);
+
+            const cells = [];
+            for (let index = 0; index < 42; index += 1) {
+                const day = new Date(gridStart);
+                day.setDate(gridStart.getDate() + index);
+                const iso = dateISO(day);
+                const otherMonth = day.getMonth() + 1 !== state.month;
+                const events = otherMonth ? [] : eventsForDate(iso);
+                const chips = events.slice(0, 3).map((event) => `
+                    <button type="button" class="event-chip" data-event-id="${escapeHtml(event.id)}"
+                            title="${escapeHtml(event.time ? `${event.time} ${event.title}` : event.title)}">
+                        ${escapeHtml(event.time ? `${event.time} ${event.title}` : event.title)}
+                    </button>`).join('');
+                const more = events.length > 3
+                    ? `<span class="more-events">+${events.length - 3} 更多</span>`
+                    : '';
+                cells.push(`
+                    <div class="day-cell${otherMonth ? ' other-month' : ''}${iso === todayIso ? ' today' : ''}"
+                         data-date="${iso}" data-other-month="${otherMonth ? '1' : '0'}">
+                        <span class="day-number">${day.getDate()}</span>
+                        ${chips}
+                        ${more}
+                    </div>`);
+            }
+            calendarGrid.innerHTML = cells.join('');
+        }
+
+        calendarGrid.addEventListener('click', (event) => {
+            const chip = event.target.closest('[data-event-id]');
+            if (chip) {
+                const selected = state.events.find((item) => item.id === chip.dataset.eventId);
+                if (selected) openEventModal(selected);
+                event.stopPropagation();
+                return;
+            }
+            const cell = event.target.closest('[data-date]');
+            if (!cell) return;
+            const iso = cell.dataset.date;
+            if (cell.dataset.otherMonth === '1') {
+                const selectedDate = new Date(`${iso}T00:00:00`);
+                state.year = selectedDate.getFullYear();
+                state.month = selectedDate.getMonth() + 1;
+                loadCalendar();
+                return;
+            }
+            openEventModal(null, iso);
+        });
+
+        function renderAgenda() {
+            const sorted = [...state.events].sort((a, b) =>
+                `${a.date} ${a.time || '99:99'}`.localeCompare(`${b.date} ${b.time || '99:99'}`)
+            );
+            agendaCount.textContent = sorted.length ? `${sorted.length} 条` : '';
+            if (!sorted.length) {
+                agendaList.innerHTML = '<div class="empty">这个月还没有事项，点上方「新建事项」或直接点日期添加。</div>';
+                return;
+            }
+            agendaList.innerHTML = sorted.map((event) => `
+                <button type="button" class="agenda-item" data-event-id="${escapeHtml(event.id)}">
+                    <span class="agenda-date">
+                        ${escapeHtml(event.date.slice(5))}${event.time ? `<br>${escapeHtml(event.time)}` : ''}
+                    </span>
+                    <span class="agenda-body">
+                        <span class="agenda-title">${escapeHtml(event.title)}</span>
+                        ${event.notes ? `<span class="agenda-notes">${escapeHtml(event.notes)}</span>` : ''}
+                        <span class="agenda-notes">
+                            ${event.remind_minutes ? `提前 ${event.remind_minutes} 分钟提醒` : '不提醒'}
+                            ${event.acknowledged_at ? ' · 已确认看到' : (event.reminded_at ? ' · 已提醒' : '')}
+                        </span>
+                    </span>
+                </button>`).join('');
+        }
+
+        agendaList.addEventListener('click', (event) => {
+            const item = event.target.closest('[data-event-id]');
+            if (!item) return;
+            const selected = state.events.find((entry) => entry.id === item.dataset.eventId);
+            if (selected) openEventModal(selected);
+        });
+
+        document.getElementById('prevMonthBtn').addEventListener('click', () => {
+            state.month -= 1;
+            if (state.month < 1) { state.month = 12; state.year -= 1; }
+            loadCalendar();
+        });
+
+        document.getElementById('nextMonthBtn').addEventListener('click', () => {
+            state.month += 1;
+            if (state.month > 12) { state.month = 1; state.year += 1; }
+            loadCalendar();
+        });
+
+        document.getElementById('todayBtn').addEventListener('click', () => {
+            state.year = today.getFullYear();
+            state.month = today.getMonth() + 1;
+            loadCalendar();
+        });
+
+        document.getElementById('addEventBtn').addEventListener('click', () => {
+            const todayIso = dateISO(today);
+            const defaultDate = todayIso.startsWith(`${state.year}-${pad2(state.month)}`)
+                ? todayIso
+                : `${state.year}-${pad2(state.month)}-01`;
+            openEventModal(null, defaultDate);
+        });
+
+        function openEventModal(event, date) {
+            state.editingEvent = event || null;
+            document.getElementById('eventModalTitle').textContent = event ? '编辑事项' : '新建事项';
+            document.getElementById('eventTitle').value = event ? event.title : '';
+            document.getElementById('eventDate').value = event ? event.date : (date || dateISO(today));
+            document.getElementById('eventTime').value = event ? (event.time || '') : '';
+            document.getElementById('eventNotes').value = event ? (event.notes || '') : '';
+            document.getElementById('eventRemind').value = event
+                ? (event.remind_minutes ?? 15)
+                : 15;
+            document.getElementById('deleteEventBtn').hidden = !event;
+            openModal(eventModal);
+            document.getElementById('eventTitle').focus();
+        }
+
+        document.getElementById('saveEventBtn').addEventListener('click', async () => {
+            const title = document.getElementById('eventTitle').value.trim();
+            const date = document.getElementById('eventDate').value;
+            const time = document.getElementById('eventTime').value;
+            const notes = document.getElementById('eventNotes').value.trim();
+            const remindRaw = document.getElementById('eventRemind').value.trim();
+            const remindMinutes = remindRaw === '' ? 15 : Number.parseInt(remindRaw, 10);
+            if (!title) { showToast('事项标题不能为空', 'error'); return; }
+            if (!date) { showToast('请选择日期', 'error'); return; }
+            if (!Number.isInteger(remindMinutes) || remindMinutes < 0) {
+                showToast('提醒提前量必须是 0 或正整数分钟', 'error');
+                return;
+            }
+
+            const payload = { title, date, time, notes, remind_minutes: remindMinutes };
+            try {
+                if (state.editingEvent) {
+                    payload.id = state.editingEvent.id;
+                    await apiPost('/api/calendar/events/update', payload);
+                } else {
+                    await apiPost('/api/calendar/events', payload);
+                }
+                closeModal(eventModal);
+                showToast('事项已保存');
+                await loadCalendar();
+            } catch (error) {
+                showToast(`保存失败：${error.message}`, 'error');
+            }
+        });
+
+        document.getElementById('deleteEventBtn').addEventListener('click', async () => {
+            if (!state.editingEvent) return;
+            if (!window.confirm('确定删除这个事项吗？')) return;
+            try {
+                await apiPost('/api/calendar/events/delete', { id: state.editingEvent.id });
+                closeModal(eventModal);
+                showToast('事项已删除');
+                await loadCalendar();
+            } catch (error) {
+                showToast(`删除失败：${error.message}`, 'error');
+            }
+        });
+
+        // ------------------------- 定时任务 -------------------------
+        function renderScheduler(status) {
+            const scheduler = status || {};
+            if (scheduler.running) {
+                const parts = [
+                    '<span class="dot ok"></span>',
+                    `调度器运行中 · 每 ${Math.round(Number(scheduler.check_interval) || 15)} 秒检查`,
+                ];
+                if (scheduler.last_check_at) {
+                    parts.push(`上次检查 ${formatDateTime(scheduler.last_check_at)}`);
+                }
+                if (scheduler.next_run_at) {
+                    parts.push(`下次 ${formatDateTime(scheduler.next_run_at)}` +
+                        (scheduler.next_task ? `（${escapeHtml(scheduler.next_task)}）` : ''));
+                }
+                schedulerStatus.innerHTML = parts.join('<br>');
+            } else {
+                schedulerStatus.innerHTML =
+                    '<span class="dot warn"></span>调度器未运行；重启 Web 服务后会自动开始检查。';
+            }
+            if (scheduler.last_error) {
+                schedulerStatus.innerHTML +=
+                    `<br><span style="color:#c53030">调度器错误：${escapeHtml(scheduler.last_error)}</span>`;
+            }
+        }
+
+        async function loadTasks() {
+            try {
+                const data = await apiGet('/api/tasks');
+                state.tasks = Array.isArray(data.tasks) ? data.tasks : [];
+                renderScheduler(data.scheduler);
+                renderTasks();
+            } catch (error) {
+                taskList.innerHTML = `<div class="empty">加载定时任务失败：${escapeHtml(error.message)}</div>`;
+            }
+        }
+
+        function renderTasks() {
+            if (!state.tasks.length) {
+                taskList.innerHTML =
+                    '<div class="empty">还没有定时任务。点击右上角「新建定时任务」添加，例如每天早上查天气。</div>';
+                return;
+            }
+            taskList.innerHTML = state.tasks.map((task) => {
+                const lastStatus = task.last_status
+                    ? `<span class="badge ${task.last_status === 'success' ? 'success' : 'error'}">最近${task.last_status === 'success' ? '成功' : '失败'}</span>`
+                    : '';
+                const lastTime = task.last_run_at ? ` · ${formatDateTime(task.last_run_at)}` : '';
+                const resultText = task.last_error || task.last_result || '';
+                const resultBlock = resultText
+                    ? `<details class="task-result">
+                           <summary>${task.last_error ? '查看失败原因' : '查看最近结果'}</summary>
+                           <pre>${escapeHtml(resultText)}</pre>
+                       </details>`
+                    : '';
+                return `
+                    <div class="task-item" data-task-id="${escapeHtml(task.id)}">
+                        <div class="task-main">
+                            <div class="task-title">
+                                ${escapeHtml(task.name)}
+                                <span class="badge ${task.enabled ? 'on' : 'off'}">${task.enabled ? '启用中' : '已停用'}</span>
+                                ${lastStatus}
+                            </div>
+                            <div class="task-meta">
+                                ${escapeHtml(task.schedule_text || task.schedule || '')}
+                                ${task.enabled && task.next_run_at ? ` · 下次 ${formatDateTime(task.next_run_at)}` : ''}
+                                ${lastTime}
+                                ${task.run_count ? ` · 已执行 ${task.run_count} 次` : ''}
+                            </div>
+                            <div class="task-prompt">${escapeHtml(task.prompt)}</div>
+                            ${resultBlock}
+                        </div>
+                        <div class="task-actions">
+                            <button class="btn small" type="button" data-action="run">立即执行</button>
+                            <button class="btn small" type="button" data-action="toggle">${task.enabled ? '停用' : '启用'}</button>
+                            <button class="btn small" type="button" data-action="edit">编辑</button>
+                            <button class="btn small danger" type="button" data-action="delete">删除</button>
+                        </div>
+                    </div>`;
+            }).join('');
+        }
+
+        taskList.addEventListener('click', async (event) => {
+            const button = event.target.closest('[data-action]');
+            if (!button) return;
+            const item = button.closest('[data-task-id]');
+            if (!item) return;
+            const task = state.tasks.find((entry) => entry.id === item.dataset.taskId);
+            if (!task) return;
+
+            const action = button.dataset.action;
+            if (action === 'edit') {
+                openTaskModal(task);
+                return;
+            }
+            if (action === 'run') {
+                button.disabled = true;
+                try {
+                    await apiPost('/api/tasks/run', { id: task.id });
+                    showToast('任务已开始执行，稍后刷新结果');
+                    setTimeout(loadTasks, 1200);
+                    setTimeout(loadTasks, 5000);
+                } catch (error) {
+                    showToast(`执行失败：${error.message}`, 'error');
+                } finally {
+                    button.disabled = false;
+                }
+                return;
+            }
+            if (action === 'toggle') {
+                try {
+                    await apiPost('/api/tasks/update', { id: task.id, enabled: !task.enabled });
+                    showToast(task.enabled ? '任务已停用' : '任务已启用');
+                    await loadTasks();
+                } catch (error) {
+                    showToast(`操作失败：${error.message}`, 'error');
+                }
+                return;
+            }
+            if (action === 'delete') {
+                if (!window.confirm(`确定删除定时任务「${task.name}」吗？`)) return;
+                try {
+                    await apiPost('/api/tasks/delete', { id: task.id });
+                    showToast('定时任务已删除');
+                    await loadTasks();
+                } catch (error) {
+                    showToast(`删除失败：${error.message}`, 'error');
+                }
+            }
+        });
+
+        function syncScheduleFields() {
+            const schedule = document.getElementById('taskSchedule').value;
+            document.getElementById('taskTimeField').hidden = schedule === 'interval';
+            document.getElementById('taskWeekdaysField').hidden = schedule !== 'weekly';
+            document.getElementById('taskDateField').hidden = schedule !== 'once';
+            document.getElementById('taskIntervalField').hidden = schedule !== 'interval';
+        }
+
+        document.getElementById('taskSchedule').addEventListener('change', syncScheduleFields);
+
+        function setWeekdays(values) {
+            const selected = new Set((values || []).map((value) => String(value)));
+            document.querySelectorAll('#taskWeekdays input').forEach((input) => {
+                input.checked = selected.has(input.value);
+            });
+        }
+
+        function getWeekdays() {
+            return Array.from(document.querySelectorAll('#taskWeekdays input:checked'))
+                .map((input) => Number(input.value));
+        }
+
+        async function openTaskModal(task) {
+            state.editingTask = task || null;
+            document.getElementById('taskModalTitle').textContent = task ? '编辑定时任务' : '新建定时任务';
+            document.getElementById('taskName').value = task ? task.name : '';
+            document.getElementById('taskPrompt').value = task ? task.prompt : '';
+            document.getElementById('taskSchedule').value = task ? task.schedule : 'daily';
+            document.getElementById('taskTime').value = task ? (task.time || '08:00') : '08:00';
+            document.getElementById('taskDate').value = task ? (task.date || '') : dateISO(today);
+            document.getElementById('taskInterval').value = task ? (task.interval_minutes || 60) : 60;
+            document.getElementById('taskNotifyChat').checked = task ? Boolean(task.notify_chat) : true;
+            document.getElementById('taskEnabled').checked = task ? Boolean(task.enabled) : true;
+            setWeekdays(task ? task.weekdays : []);
+            document.getElementById('deleteTaskBtn').hidden = !task;
+            document.getElementById('taskHistoryField').hidden = !task;
+            document.getElementById('taskHistory').innerHTML = task
+                ? '<div class="muted">正在读取执行记录…</div>'
+                : '';
+            syncScheduleFields();
+            openModal(taskModal);
+            document.getElementById('taskName').focus();
+
+            if (task) {
+                try {
+                    const data = await apiGet(`/api/tasks/detail?id=${encodeURIComponent(task.id)}`);
+                    renderTaskHistory(data.task);
+                } catch (error) {
+                    document.getElementById('taskHistory').innerHTML =
+                        `<div class="muted">读取执行记录失败：${escapeHtml(error.message)}</div>`;
+                }
+            }
+        }
+
+        function renderTaskHistory(task) {
+            const runs = Array.isArray(task.runs) ? task.runs : [];
+            const container = document.getElementById('taskHistory');
+            if (!runs.length) {
+                container.innerHTML = '<div class="muted">还没有执行记录。</div>';
+                return;
+            }
+            container.innerHTML = runs.slice().reverse().map((run) => `
+                <div class="history-item">
+                    <div>
+                        ${formatDateTime(run.at)} ·
+                        ${run.status === 'success' ? '成功' : '失败'} ·
+                        ${run.trigger === 'manual' ? '手动执行' : '定时执行'}
+                    </div>
+                    ${run.error ? `<pre>${escapeHtml(run.error)}</pre>` : ''}
+                    ${run.result ? `<pre>${escapeHtml(run.result)}</pre>` : ''}
+                </div>`).join('');
+        }
+
+        document.getElementById('saveTaskBtn').addEventListener('click', async () => {
+            const name = document.getElementById('taskName').value.trim();
+            const prompt = document.getElementById('taskPrompt').value.trim();
+            const schedule = document.getElementById('taskSchedule').value;
+            if (!name) { showToast('任务名称不能为空', 'error'); return; }
+            if (!prompt) { showToast('任务内容不能为空', 'error'); return; }
+
+            const payload = {
+                name,
+                prompt,
+                schedule,
+                time: schedule === 'interval' ? '' : document.getElementById('taskTime').value,
+                weekdays: schedule === 'weekly' ? getWeekdays() : [],
+                date: schedule === 'once' ? document.getElementById('taskDate').value : '',
+                interval_minutes: schedule === 'interval'
+                    ? Number(document.getElementById('taskInterval').value)
+                    : 0,
+                notify_chat: document.getElementById('taskNotifyChat').checked,
+                enabled: document.getElementById('taskEnabled').checked,
+            };
+            if (schedule === 'weekly' && !payload.weekdays.length) {
+                showToast('每周任务至少要选择一天', 'error');
+                return;
+            }
+            if (schedule === 'once' && !payload.date) {
+                showToast('一次性任务需要选择日期', 'error');
+                return;
+            }
+            try {
+                if (state.editingTask) {
+                    payload.id = state.editingTask.id;
+                    await apiPost('/api/tasks/update', payload);
+                } else {
+                    await apiPost('/api/tasks', payload);
+                }
+                closeModal(taskModal);
+                showToast('定时任务已保存');
+                await loadTasks();
+            } catch (error) {
+                showToast(`保存失败：${error.message}`, 'error');
+            }
+        });
+
+        document.getElementById('deleteTaskBtn').addEventListener('click', async () => {
+            if (!state.editingTask) return;
+            if (!window.confirm(`确定删除定时任务「${state.editingTask.name}」吗？`)) return;
+            try {
+                await apiPost('/api/tasks/delete', { id: state.editingTask.id });
+                closeModal(taskModal);
+                showToast('定时任务已删除');
+                await loadTasks();
+            } catch (error) {
+                showToast(`删除失败：${error.message}`, 'error');
+            }
+        });
+
+        document.getElementById('addTaskBtn').addEventListener('click', () => openTaskModal(null));
+
+        // ------------------------- 弹框通用 -------------------------
+        document.querySelectorAll('[data-close]').forEach((element) => {
+            element.addEventListener('click', () => {
+                const target = element.dataset.close;
+                closeModal(target === 'task' ? taskModal : eventModal);
+            });
+        });
+
+        document.addEventListener('keydown', (event) => {
+            if (event.key !== 'Escape') return;
+            if (!eventModal.hidden) { closeModal(eventModal); return; }
+            if (!taskModal.hidden) closeModal(taskModal);
+        });
+
+        // ------------------------- 初始化 -------------------------
+        async function init() {
+            const hash = location.hash.replace('#', '');
+            switchTab(hash === 'tasks' ? 'tasks' : 'calendar');
+            await Promise.all([loadCalendar(), loadTasks()]);
+        }
+
+        setInterval(() => {
+            if (!tasksPanel.hidden && taskModal.hidden) loadTasks();
+        }, 5000);
+
+        init();
+    </script>
+</body>
+</html>

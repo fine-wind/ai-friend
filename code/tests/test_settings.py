@@ -1,0 +1,110 @@
+"""LLM 配置（JSON）持久化测试。"""
+
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from code.core.llm_settings import LLMSettingsStore
+
+
+class LLMSettingsStoreTestCase(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self._tmp.name) / "llm.json"
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_save_and_reload(self):
+        store = LLMSettingsStore(str(self.path))
+        store.save("openai", "http://127.0.0.1:8000", "m1", "secret-key")
+
+        reloaded = LLMSettingsStore(str(self.path))
+        self.assertEqual(reloaded.data["backend"], "openai")
+        self.assertEqual(reloaded.data["base_url"], "http://127.0.0.1:8000")
+        self.assertEqual(reloaded.data["model"], "m1")
+        self.assertEqual(reloaded.get_api_key(), "secret-key")
+
+        data = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(data["backend"], "openai")
+        self.assertEqual(data["model"], "m1")
+
+    def test_public_does_not_expose_key(self):
+        store = LLMSettingsStore(str(self.path))
+        store.save("ollama", "http://127.0.0.1:11434", "qwen2.5:7b", "secret-key")
+
+        public = store.public()
+        self.assertTrue(public["api_key_set"])
+        self.assertNotIn("secret-key", json.dumps(public))
+        self.assertNotIn("api_key", public)
+
+    def test_to_llm_options_uses_saved_config_only(self):
+        store = LLMSettingsStore(str(self.path))
+        store.save("lmstudio", "http://127.0.0.1:1234", "model-a", "")
+
+        options = store.to_llm_options()
+        self.assertEqual(options["llm_backend"], "lmstudio")
+        self.assertEqual(options["llm_model"], "model-a")
+        self.assertFalse(options["llm_use_env"])
+
+    def test_empty_store_returns_none(self):
+        store = LLMSettingsStore(str(self.path))
+        self.assertIsNone(store.to_llm_options())
+        self.assertEqual(store.public()["backend"], "")
+
+    def test_invalid_backend_rejected(self):
+        store = LLMSettingsStore(str(self.path))
+        with self.assertRaises(ValueError):
+            store.save("bogus", "", "", "")
+
+    def test_clear_removes_file(self):
+        store = LLMSettingsStore(str(self.path))
+        store.save("openai", "http://127.0.0.1:8000", "m1", "k")
+        self.assertTrue(self.path.exists())
+
+        store.clear()
+        self.assertFalse(self.path.exists())
+        self.assertEqual(store.data, {})
+        self.assertIsNone(store.to_llm_options())
+
+    def test_invalid_json_is_ignored(self):
+        self.path.write_text("not a config", encoding="utf-8")
+        store = LLMSettingsStore(str(self.path))
+        self.assertEqual(store.data, {})
+
+    def test_invalid_backend_in_file_is_ignored(self):
+        self.path.write_text(
+            json.dumps({"backend": "bogus", "model": "m"}),
+            encoding="utf-8",
+        )
+        store = LLMSettingsStore(str(self.path))
+        self.assertEqual(store.data, {})
+
+    def test_legacy_files_are_ignored(self):
+        legacy_md = Path(self._tmp.name) / "llm.md"
+        legacy_md.write_text(
+            "# LLM 设定\n\n- 后端：openai\n- 模型：old-model\n",
+            encoding="utf-8",
+        )
+        legacy_json = Path(self._tmp.name) / "llm_config.json"
+        legacy_json.write_text(
+            json.dumps({"backend": "openai", "model": "old-model"}),
+            encoding="utf-8",
+        )
+
+        store = LLMSettingsStore(str(self.path))
+        self.assertEqual(store.data, {})
+        self.assertIsNone(store.to_llm_options())
+        self.assertFalse(self.path.exists())
+        self.assertTrue(legacy_md.exists())
+        self.assertTrue(legacy_json.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

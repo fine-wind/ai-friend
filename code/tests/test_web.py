@@ -1,0 +1,1104 @@
+"""Web API 集成测试（使用随机空闲端口，不依赖外部服务）。"""
+
+import json
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from code.core.ai_friend import AIFriend
+from code.core.llm_settings import LLMSettingsStore
+from code.core.friend_profile import FriendProfile
+from code.models.llm_adapter import LLMAdapter
+from code.web import web_interface
+
+
+class StaticAdapter(LLMAdapter):
+    """测试用固定回复适配器。"""
+
+    kind = "static"
+
+    def __init__(self):
+        super().__init__("static")
+
+    def can_use(self):
+        return True
+
+    def get_context_window(self, force=False):
+        return 16000
+
+    def generate(self, prompt, history=None):
+        return f"回复：{prompt}"
+
+
+class FailingAdapter(LLMAdapter):
+    """测试用失败适配器。"""
+
+    def __init__(self):
+        super().__init__("failing")
+
+    def can_use(self):
+        return True
+
+    def generate(self, prompt, history=None):
+        raise RuntimeError("模型服务不可用")
+
+
+class StreamingAdapter(LLMAdapter):
+    """测试用 SSE 流式适配器。"""
+
+    kind = "streaming"
+
+    def __init__(self):
+        super().__init__("streaming")
+
+    def can_use(self):
+        return True
+
+    def generate(self, prompt, history=None):
+        return "流式回复"
+
+    def stream_chat(self, messages, tools=None):
+        yield {"type": "text", "text": "流式"}
+        yield {"type": "text", "text": "回复"}
+
+
+class SlowAdapter(StreamingAdapter):
+    """测试用可阻塞的流式适配器。"""
+
+    def __init__(self):
+        super().__init__()
+        self.started = threading.Event()
+        self.release = threading.Event()
+
+    def stream_chat(self, messages, tools=None):
+        self.started.set()
+        self.release.wait(timeout=10)
+        yield {"type": "text", "text": "慢回复"}
+
+
+class WebAPITestCase(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = ThreadingHTTPServer(
+            ("127.0.0.1", 0),
+            web_interface.ChatHTTPRequestHandler,
+        )
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.thread.join(timeout=5)
+
+    def setUp(self):
+        self._test_tmp = tempfile.TemporaryDirectory()
+        tmp = Path(self._test_tmp.name)
+        with web_interface._turn_lock:
+            web_interface._current_turn = None
+        web_interface._friend = AIFriend(
+            memory_path=str(tmp / "memory.md"),
+            profile_path=str(tmp / "friend.json"),
+            branch_dir=str(tmp / "branches"),
+            workspace_dir=str(tmp / "work"),
+            llm_backend="none",
+            llm_use_env=False,
+        )
+        web_interface._friend.llm_adapter = StaticAdapter()
+        web_interface._settings = LLMSettingsStore(
+            str(tmp / "llm.json")
+        )
+
+    def tearDown(self):
+        with web_interface._turn_lock:
+            web_interface._current_turn = None
+        if web_interface._scheduler is not None:
+            web_interface._scheduler.stop()
+            web_interface._scheduler = None
+        web_interface._friend = None
+        web_interface._settings = None
+        self._test_tmp.cleanup()
+
+    def _get(self, path):
+        with urllib.request.urlopen(self.base + path, timeout=5) as response:
+            return response.status, response.headers.get_content_type(), response.read()
+
+    def _get_json(self, path):
+        status, _, body = self._get(path)
+        return status, json.loads(body.decode("utf-8"))
+
+    def _post(self, path, payload):
+        request = urllib.request.Request(
+            self.base + path,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=5) as response:
+                return response.status, json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            try:
+                return e.code, json.loads(e.read().decode("utf-8"))
+            finally:
+                e.close()
+
+    def test_index_page(self):
+        status, content_type, body = self._get("/")
+        self.assertEqual(status, 200)
+        self.assertEqual(content_type, "text/html")
+        text = body.decode("utf-8")
+        self.assertIn("AI 朋友", text)
+        self.assertIn("上下文情况", text)
+        self.assertIn('id="contextModal"', text)
+        self.assertIn('href="/planner"', text)
+        self.assertIn('id="queuePanel"', text)
+        self.assertIn('id="queueInput"', text)
+
+    def test_settings_page(self):
+        status, content_type, body = self._get("/settings")
+        self.assertEqual(status, 200)
+        self.assertEqual(content_type, "text/html")
+        text = body.decode("utf-8")
+        self.assertIn("LLM 后端", text)
+        self.assertIn("朋友设定", text)
+        self.assertIn("发送消息快捷键", text)
+        self.assertIn("记忆与人格", text)
+        self.assertIn("会话压缩阈值", text)
+        self.assertIn("记忆（记录的事项）在上下文中的百分比", text)
+        self.assertIn("Embedding / RAG", text)
+        self.assertIn('class="card-header"', text)
+        self.assertIn('href="/planner"', text)
+        # 朋友设定应位于 LLM 后端之上，且各块都可折叠
+        self.assertLess(
+            text.index('aria-controls="friendBody"'),
+            text.index('aria-controls="llmBody"'),
+        )
+
+    def test_health(self):
+        status, data = self._get_json("/api/health")
+        self.assertEqual(status, 200)
+        self.assertEqual(data["status"], "ok")
+        self.assertIn("friend_name", data)
+        self.assertIn("memory", data)
+        self.assertIn("trigger_tokens", data["memory"])
+        self.assertIn("workspace", data)
+        self.assertIn("root", data["workspace"])
+        self.assertTrue(data["has_llm"])
+
+    def test_llm_config_initial(self):
+        status, data = self._get_json("/api/llm/config")
+        self.assertEqual(status, 200)
+        self.assertEqual(data["config"]["backend"], "")
+        self.assertFalse(data["config"]["api_key_set"])
+        self.assertIsNotNone(data["current"])
+
+    def test_llm_models(self):
+        with patch.object(web_interface, "list_models", return_value=["m1", "m2"]):
+            status, data = self._post(
+                "/api/llm/models",
+                {"backend": "openai", "base_url": "http://127.0.0.1:9999"},
+            )
+        self.assertEqual(status, 200)
+        self.assertTrue(data["success"])
+        self.assertEqual(data["models"], ["m1", "m2"])
+
+    def test_llm_models_invalid_backend(self):
+        status, data = self._post("/api/llm/models", {"backend": "bogus"})
+        self.assertEqual(status, 400)
+        self.assertFalse(data["success"])
+
+    def test_save_llm_config_does_not_expose_key(self):
+        adapter = StaticAdapter()
+        with patch.object(web_interface._friend, "configure_llm", return_value=adapter):
+            status, data = self._post(
+                "/api/llm/config",
+                {
+                    "backend": "openai",
+                    "base_url": "http://127.0.0.1:9999",
+                    "model": "m1",
+                    "api_key": "secret-key",
+                },
+            )
+
+        self.assertEqual(status, 200)
+        self.assertTrue(data["success"])
+        self.assertTrue(data["config"]["api_key_set"])
+        self.assertNotIn("secret-key", json.dumps(data, ensure_ascii=False))
+        self.assertEqual(web_interface._settings.get_api_key(), "secret-key")
+
+        status, config = self._get_json("/api/llm/config")
+        self.assertEqual(status, 200)
+        self.assertNotIn("secret-key", json.dumps(config, ensure_ascii=False))
+
+    def test_save_llm_config_requires_model_for_openai(self):
+        status, data = self._post(
+            "/api/llm/config",
+            {"backend": "openai", "base_url": "http://127.0.0.1:9999", "model": ""},
+        )
+        self.assertEqual(status, 400)
+        self.assertFalse(data["success"])
+
+    def test_clear_llm_config(self):
+        web_interface._settings.save("openai", "http://127.0.0.1:9999", "m1", "k")
+        config_path = web_interface._settings.config_path
+
+        status, data = self._post("/api/llm/clear", {})
+
+        self.assertEqual(status, 200)
+        self.assertTrue(data["success"])
+        self.assertEqual(web_interface._settings.data, {})
+        self.assertIsNone(web_interface._friend.llm_adapter)
+        self.assertFalse(config_path.exists())
+
+    def test_chat_without_llm_returns_setup_error(self):
+        web_interface._friend.llm_adapter = None
+
+        status, data = self._post("/api/chat", {"message": "你好"})
+
+        self.assertEqual(status, 503)
+        self.assertFalse(data["success"])
+        self.assertTrue(data["needs_setup"])
+
+    def test_chat_and_history(self):
+        status, data = self._post("/api/chat", {"message": "你好"})
+        self.assertEqual(status, 200)
+        self.assertTrue(data["success"])
+        self.assertTrue(data["response"])
+
+        status, history = self._get_json("/api/history?limit=10")
+        self.assertEqual(status, 200)
+        self.assertEqual([entry["role"] for entry in history["history"]][-2:], ["user", "ai"])
+
+    def test_chat_rejects_empty_message(self):
+        status, data = self._post("/api/chat", {"message": "   "})
+        self.assertEqual(status, 400)
+        self.assertFalse(data["success"])
+
+    def test_chat_returns_502_when_llm_fails(self):
+        original = web_interface._friend.llm_adapter
+        web_interface._friend.llm_adapter = FailingAdapter()
+        try:
+            status, data = self._post("/api/chat", {"message": "你好"})
+        finally:
+            web_interface._friend.llm_adapter = original
+
+        self.assertEqual(status, 502)
+        self.assertFalse(data["success"])
+        self.assertIn("模型服务不可用", data["error"])
+
+    def test_chat_stream_sse(self):
+        original = web_interface._friend.llm_adapter
+        web_interface._friend.llm_adapter = StreamingAdapter()
+        try:
+            request = urllib.request.Request(
+                self.base + "/api/chat/stream",
+                data=json.dumps({"message": "你好"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(request, timeout=5) as response:
+                self.assertEqual(response.headers.get_content_type(), "text/event-stream")
+                body = response.read().decode("utf-8")
+        finally:
+            web_interface._friend.llm_adapter = original
+
+        events = []
+        for line in body.splitlines():
+            if line.startswith("data:"):
+                events.append(json.loads(line[5:].strip()))
+
+        types = [event["type"] for event in events]
+        self.assertIn("delta", types)
+        self.assertIn("done", types)
+
+        text = "".join(
+            event["text"] for event in events if event["type"] == "delta"
+        )
+        self.assertEqual(text, "流式回复")
+
+        done = next(event for event in events if event["type"] == "done")
+        self.assertEqual(done["response"], "流式回复")
+
+    def test_stream_busy_and_resume(self):
+        adapter = SlowAdapter()
+        web_interface._friend.llm_adapter = adapter
+        first_result = {}
+
+        def consume_first():
+            request = urllib.request.Request(
+                self.base + "/api/chat/stream",
+                data=json.dumps({"message": "第一句"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(request, timeout=10) as response:
+                first_result["body"] = response.read().decode("utf-8")
+
+        first_thread = threading.Thread(target=consume_first)
+        first_thread.start()
+        self.assertTrue(adapter.started.wait(5))
+
+        status, data = self._get_json("/api/chat/status")
+        self.assertEqual(status, 200)
+        self.assertTrue(data["active"])
+        self.assertTrue(data["turn_id"])
+
+        resume_result = {}
+
+        def consume_resume():
+            with urllib.request.urlopen(
+                self.base + "/api/chat/resume", timeout=10
+            ) as response:
+                resume_result["body"] = response.read().decode("utf-8")
+
+        resume_thread = threading.Thread(target=consume_resume)
+        resume_thread.start()
+
+        status, data = self._post("/api/chat/stream", {"message": "第二句"})
+        self.assertEqual(status, 409)
+        self.assertTrue(data["busy"])
+
+        adapter.release.set()
+        first_thread.join(timeout=10)
+        resume_thread.join(timeout=10)
+
+        self.assertIn("慢回复", first_result["body"])
+        self.assertIn("done", first_result["body"])
+        self.assertIn("慢回复", resume_result["body"])
+        self.assertIn("done", resume_result["body"])
+
+        status, data = self._get_json("/api/chat/status")
+        self.assertFalse(data["active"])
+
+    def test_chat_stream_without_llm_returns_503(self):
+        original = web_interface._friend.llm_adapter
+        web_interface._friend.llm_adapter = None
+        try:
+            status, data = self._post("/api/chat/stream", {"message": "你好"})
+        finally:
+            web_interface._friend.llm_adapter = original
+
+        self.assertEqual(status, 503)
+        self.assertTrue(data["needs_setup"])
+
+    def test_rag_status_and_config(self):
+        status, data = self._get_json("/api/rag/status")
+        self.assertEqual(status, 200)
+        self.assertFalse(data["status"]["rag_enabled"])
+
+        web_interface._settings.save(
+            "openai", "http://127.0.0.1:9999", "m1", "k"
+        )
+        status, data = self._post(
+            "/api/rag/config",
+            {"embedding_model": "embed-model", "rag_enabled": True},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(data["success"])
+        self.assertEqual(data["status"]["embedding_model"], "embed-model")
+        self.assertTrue(data["status"]["rag_enabled"])
+        self.assertEqual(
+            web_interface._settings.public()["embedding_model"], "embed-model"
+        )
+
+    def test_rag_add_and_rebuild_routes(self):
+        with patch.object(
+            web_interface._friend,
+            "add_knowledge",
+            return_value={"documents": 1, "chunks": 1, "last_error": ""},
+        ):
+            status, data = self._post(
+                "/api/rag/add",
+                {"title": "测试", "content": "这是一条知识"},
+            )
+        self.assertEqual(status, 200)
+        self.assertTrue(data["success"])
+
+        with patch.object(
+            web_interface._friend,
+            "rebuild_rag",
+            return_value={"documents": 1, "chunks": 1, "last_error": ""},
+        ):
+            status, data = self._post("/api/rag/rebuild", {})
+        self.assertEqual(status, 200)
+        self.assertTrue(data["success"])
+
+    def test_get_friend_profile(self):
+        status, data = self._get_json("/api/friend")
+        self.assertEqual(status, 200)
+        self.assertTrue(data["success"])
+        self.assertTrue(data["name"])
+        self.assertIn("朋友", data["system_prompt"])
+
+    def test_save_friend_profile(self):
+        status, data = self._post(
+            "/api/friend",
+            {
+                "name": "小虾",
+                "system_prompt": "你是小虾，一个直率、爱开玩笑的朋友。",
+                "send_key": "enter",
+            },
+        )
+
+        self.assertEqual(status, 200)
+        self.assertTrue(data["success"])
+        self.assertEqual(data["name"], "小虾")
+        self.assertEqual(data["send_key"], "enter")
+        self.assertEqual(
+            set(data), {"success", "name", "system_prompt", "send_key"}
+        )
+        self.assertEqual(web_interface._friend.friend_name, "小虾")
+        self.assertEqual(web_interface._friend.send_key, "enter")
+        self.assertEqual(
+            web_interface._friend.system_prompt,
+            "你是小虾，一个直率、爱开玩笑的朋友。",
+        )
+
+        path = web_interface._friend.profile.profile_path
+        reloaded = FriendProfile(str(path))
+        self.assertEqual(reloaded.name, "小虾")
+        self.assertEqual(reloaded.system_prompt, "你是小虾，一个直率、爱开玩笑的朋友。")
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(saved["send_key"], "enter")
+        self.assertEqual(set(saved), {"name", "system_prompt", "send_key"})
+
+    def test_friend_save_validates_fields(self):
+        status, data = self._post(
+            "/api/friend",
+            {"name": "空提示词", "system_prompt": "   "},
+        )
+        self.assertEqual(status, 400)
+        self.assertFalse(data["success"])
+
+        status, data = self._post(
+            "/api/friend",
+            {"name": "x" * 81, "system_prompt": "有效提示词"},
+        )
+        self.assertEqual(status, 400)
+        self.assertFalse(data["success"])
+
+        status, data = self._post(
+            "/api/friend",
+            {"name": "长提示词", "system_prompt": "y" * 20001},
+        )
+        self.assertEqual(status, 400)
+        self.assertFalse(data["success"])
+
+        status, data = self._post(
+            "/api/friend",
+            {
+                "name": "快捷键",
+                "system_prompt": "有效提示词",
+                "send_key": "bogus",
+            },
+        )
+        self.assertEqual(status, 400)
+        self.assertFalse(data["success"])
+
+    def test_context_usage(self):
+        status, data = self._get_json("/api/context/usage")
+        self.assertEqual(status, 200)
+        self.assertTrue(data["success"])
+        context = data["context"]
+        self.assertGreater(context["window_tokens"], 0)
+        self.assertIn("used_percent", context)
+        self.assertIn("remaining_tokens", context)
+        self.assertIn("items", context)
+        keys = [item["key"] for item in context["items"]]
+        self.assertEqual(
+            keys,
+            ["system", "hint", "tools", "persona", "memory", "conversation", "rag"],
+        )
+
+    def test_context_detail_all_keys(self):
+        for key in (
+            "system",
+            "persona",
+            "memory",
+            "hint",
+            "tools",
+            "conversation",
+            "rag",
+        ):
+            status, data = self._get_json(f"/api/context/detail?key={key}")
+            self.assertEqual(status, 200)
+            self.assertTrue(data["success"])
+            self.assertEqual(data["key"], key)
+            self.assertIsInstance(data["detail"], dict)
+
+        try:
+            self._get("/api/context/detail?key=bogus")
+        except urllib.error.HTTPError as e:
+            try:
+                self.assertEqual(e.code, 400)
+            finally:
+                e.close()
+        else:
+            self.fail("未知的上下文条目应返回 400")
+
+    def test_context_persona_save(self):
+        status, data = self._post(
+            "/api/context/persona",
+            {
+                "system_prompt": "你是小虾，一个直率的朋友。",
+                "adjustments": ["回答尽量简短", "称呼我为小明"],
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(data["success"])
+        detail = data["detail"]
+        self.assertEqual(detail["system_prompt"], "你是小虾，一个直率的朋友。")
+        self.assertEqual(
+            [item["text"] for item in detail["adjustments"]],
+            ["回答尽量简短", "称呼我为小明"],
+        )
+        self.assertIn("context", data)
+        self.assertEqual(
+            web_interface._friend.system_prompt,
+            "你是小虾，一个直率的朋友。",
+        )
+        self.assertEqual(
+            [item["text"] for item in web_interface._friend.persona.adjustments],
+            ["回答尽量简短", "称呼我为小明"],
+        )
+        persona_text = web_interface._friend.persona.persona_path.read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("回答尽量简短", persona_text)
+
+    def test_context_persona_blocked_while_busy(self):
+        with web_interface._turn_lock:
+            web_interface._current_turn = web_interface.ChatTurn("busy-turn")
+        try:
+            status, data = self._post(
+                "/api/context/persona",
+                {"system_prompt": "人格", "adjustments": []},
+            )
+        finally:
+            with web_interface._turn_lock:
+                web_interface._current_turn = None
+
+        self.assertEqual(status, 409)
+        self.assertTrue(data["busy"])
+
+    def test_context_persona_validation(self):
+        status, data = self._post(
+            "/api/context/persona",
+            {"system_prompt": "   ", "adjustments": []},
+        )
+        self.assertEqual(status, 400)
+        self.assertFalse(data["success"])
+
+        status, data = self._post(
+            "/api/context/persona",
+            {"system_prompt": "人格", "adjustments": ["长" * 201]},
+        )
+        self.assertEqual(status, 400)
+        self.assertFalse(data["success"])
+
+        status, data = self._post(
+            "/api/context/persona",
+            {"system_prompt": "人格", "adjustments": "not-a-list"},
+        )
+        self.assertEqual(status, 400)
+        self.assertFalse(data["success"])
+
+    def test_context_hint_save_and_reset(self):
+        status, data = self._post(
+            "/api/context/hint",
+            {"text": "这是我自定义的主线指令"},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(data["success"])
+        self.assertTrue(data["detail"]["customized"])
+        self.assertEqual(
+            web_interface._friend._mainline_hint(),
+            "这是我自定义的主线指令",
+        )
+        self.assertGreater(data["detail"]["tokens"], 0)
+
+        status, data = self._post("/api/context/hint", {"reset": True})
+        self.assertEqual(status, 200)
+        self.assertTrue(data["success"])
+        self.assertFalse(data["detail"]["customized"])
+        self.assertEqual(
+            data["detail"]["text"],
+            data["detail"]["default_text"],
+        )
+        self.assertEqual(
+            web_interface._friend._mainline_hint(),
+            data["detail"]["default_text"],
+        )
+        self.assertFalse(
+            web_interface._friend.mainline_hint.config_path.exists()
+        )
+
+    def test_context_hint_validation(self):
+        status, data = self._post("/api/context/hint", {"text": 123})
+        self.assertEqual(status, 400)
+        self.assertFalse(data["success"])
+
+    def test_context_conversation_save(self):
+        friend = web_interface._friend
+        friend.memory.append_message("user", "旧问题")
+        friend.memory.append_message("ai", "旧回答")
+
+        status, detail = self._get_json("/api/context/detail?key=conversation")
+        self.assertEqual(status, 200)
+        messages = detail["detail"]["messages"]
+        self.assertEqual([item["role"] for item in messages], ["user", "ai"])
+
+        status, data = self._post(
+            "/api/context/conversation",
+            {
+                "updates": [
+                    {"id": messages[0]["id"], "content": "改过的问题"}
+                ],
+                "deletes": [messages[1]["id"]],
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(data["success"])
+        self.assertEqual(data["result"]["updated"], 1)
+        self.assertEqual(data["result"]["deleted"], 1)
+        history = friend.get_recent_history(10)
+        self.assertEqual(len(history), 1)
+        self.assertEqual(history[0]["content"], "改过的问题")
+
+        saved = json.loads(
+            (friend.memory.main_path).read_text(encoding="utf-8")
+        )
+        self.assertEqual(
+            [item["content"] for item in saved["messages"]],
+            ["改过的问题"],
+        )
+
+    def test_context_conversation_validation(self):
+        status, data = self._post(
+            "/api/context/conversation",
+            {"updates": [], "deletes": []},
+        )
+        self.assertEqual(status, 400)
+        self.assertFalse(data["success"])
+
+        status, data = self._post(
+            "/api/context/conversation",
+            {"updates": [{"id": "missing", "content": "内容"}]},
+        )
+        self.assertEqual(status, 400)
+        self.assertFalse(data["success"])
+
+        status, data = self._post(
+            "/api/context/conversation",
+            {"updates": "not-a-list"},
+        )
+        self.assertEqual(status, 400)
+        self.assertFalse(data["success"])
+
+    def test_context_conversation_blocked_while_busy(self):
+        with web_interface._turn_lock:
+            web_interface._current_turn = web_interface.ChatTurn("busy-turn")
+        try:
+            status, data = self._post(
+                "/api/context/conversation",
+                {"deletes": ["x"]},
+            )
+        finally:
+            with web_interface._turn_lock:
+                web_interface._current_turn = None
+
+        self.assertEqual(status, 409)
+        self.assertTrue(data["busy"])
+
+    def test_planner_page(self):
+        status, content_type, body = self._get("/planner")
+        self.assertEqual(status, 200)
+        self.assertEqual(content_type, "text/html")
+        text = body.decode("utf-8")
+        self.assertIn("日历", text)
+        self.assertIn("定时任务", text)
+        self.assertIn('id="calendarGrid"', text)
+        self.assertIn('id="taskModal"', text)
+
+    def test_calendar_api_crud(self):
+        status, data = self._post(
+            "/api/calendar/events",
+            {
+                "title": "和家人吃饭",
+                "date": "2026-12-20",
+                "time": "19:00",
+                "notes": "带上礼物",
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(data["success"])
+        event_id = data["event"]["id"]
+
+        status, data = self._get_json("/api/calendar/events?month=2026-12")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(data["events"]), 1)
+        self.assertEqual(data["events"][0]["title"], "和家人吃饭")
+
+        status, data = self._post(
+            "/api/calendar/events/update",
+            {"id": event_id, "time": "20:00"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(data["event"]["time"], "20:00")
+
+        status, data = self._post(
+            "/api/calendar/events/delete",
+            {"id": event_id},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(data["success"])
+
+        status, data = self._get_json("/api/calendar/events?month=2026-12")
+        self.assertEqual(data["events"], [])
+
+    def test_auto_turn_streams_and_publishes_event(self):
+        import queue as queue_module
+
+        friend = web_interface._friend
+        trigger = "（后台事件）测试自动轮次"
+        friend.memory.append_message(
+            "user",
+            trigger,
+            kind="auto_trigger",
+            hidden=True,
+        )
+        subscriber = web_interface._event_bus.subscribe()
+        try:
+            web_interface._auto_turn(friend, trigger)
+            event = subscriber.get(timeout=5)
+        finally:
+            web_interface._event_bus.unsubscribe(subscriber)
+
+        self.assertEqual(event["type"], "turn_started")
+        self.assertTrue(event["auto"])
+
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            with web_interface._turn_lock:
+                turn = web_interface._current_turn
+            if turn is None or turn.done:
+                break
+            time.sleep(0.02)
+
+        history = friend.get_recent_history(10)
+        self.assertEqual(history[0]["kind"], "auto_trigger")
+        self.assertEqual(history[-1]["role"], "ai")
+        self.assertTrue(history[-1]["content"])
+
+    def test_auto_continuation_without_trigger_message(self):
+        import queue as queue_module
+
+        friend = web_interface._friend
+        friend.memory.append_message(
+            "user",
+            "[定时任务完成] 后台结果",
+            kind="scheduled_task",
+            hidden=True,
+        )
+        subscriber = web_interface._event_bus.subscribe()
+        try:
+            web_interface._auto_turn(friend, "")
+            event = subscriber.get(timeout=5)
+        finally:
+            web_interface._event_bus.unsubscribe(subscriber)
+
+        self.assertEqual(event["type"], "turn_started")
+        self.assertTrue(event["auto"])
+
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            with web_interface._turn_lock:
+                turn = web_interface._current_turn
+            if turn is None or turn.done:
+                break
+            time.sleep(0.02)
+
+        history = friend.get_recent_history(10)
+        self.assertEqual([entry["role"] for entry in history], ["user", "ai"])
+        self.assertEqual(history[0]["kind"], "scheduled_task")
+        self.assertTrue(history[0]["hidden"])
+        self.assertFalse(any(
+            entry.get("kind") == "auto_trigger" for entry in history
+        ))
+
+    def test_history_can_include_hidden_events(self):
+        friend = web_interface._friend
+        friend.memory.append_message("user", "你好")
+        friend.memory.append_message("ai", "回复")
+        friend.memory.append_message(
+            "user",
+            "[分叉任务完成] 结果",
+            kind="branch_result",
+            hidden=True,
+        )
+        friend.memory.append_message(
+            "user",
+            "（后台事件）分叉任务已完成",
+            kind="auto_trigger",
+            hidden=True,
+        )
+
+        _, data = self._get_json("/api/history?limit=50")
+        self.assertEqual(
+            [entry["role"] for entry in data["history"]],
+            ["user", "ai"],
+        )
+
+        _, data = self._get_json("/api/history?limit=50&include_hidden=1")
+        self.assertEqual(len(data["history"]), 4)
+        self.assertEqual(data["history"][2]["kind"], "branch_result")
+        self.assertTrue(data["history"][2]["hidden"])
+        self.assertEqual(data["history"][3]["kind"], "auto_trigger")
+        self.assertTrue(data["history"][3]["hidden"])
+
+    def test_calendar_reminder_ack_and_history_flags(self):
+        friend = web_interface._friend
+        event = friend.calendar.add_event(
+            "项目上线",
+            "2026-12-20",
+            "09:30",
+            remind_minutes=15,
+        )
+
+        # 推送提醒：可见的后台提醒 + 隐藏的分支结果
+        friend.notify_calendar_reminder(event)
+        friend.memory.append_message(
+            "user",
+            "[分叉任务完成] 结果",
+            kind="branch_result",
+            hidden=True,
+        )
+
+        _, data = self._get_json("/api/history?limit=50")
+        history = data["history"]
+        self.assertEqual(len(history), 1)
+        self.assertEqual(history[0]["role"], "user")
+        self.assertEqual(history[0]["kind"], "calendar_reminder")
+        self.assertTrue(history[0]["ackable"])
+        self.assertEqual(history[0]["event_id"], event["id"])
+        self.assertIn("session", data)
+
+        status, data = self._post(
+            "/api/calendar/reminder/ack",
+            {"id": event["id"]},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(data["success"])
+        self.assertTrue(data["event"]["acknowledged_at"])
+
+        _, data = self._get_json("/api/history?limit=50")
+        self.assertFalse(data["history"][0]["ackable"])
+
+    def test_calendar_api_validation(self):
+        status, data = self._post(
+            "/api/calendar/events",
+            {"title": "坏日期", "date": "2026/12/20"},
+        )
+        self.assertEqual(status, 400)
+        self.assertFalse(data["success"])
+
+        status, data = self._post(
+            "/api/calendar/events/update",
+            {"id": "missing", "title": "新标题"},
+        )
+        self.assertEqual(status, 400)
+        self.assertFalse(data["success"])
+
+    def test_tasks_api_crud(self):
+        status, data = self._post(
+            "/api/tasks",
+            {
+                "name": "早上查天气",
+                "prompt": "查一下今天的天气",
+                "schedule": "daily",
+                "time": "08:00",
+                "notify_chat": False,
+                "enabled": True,
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(data["success"])
+        task_id = data["task"]["id"]
+        self.assertEqual(data["task"]["schedule_text"], "每天 08:00")
+
+        status, data = self._get_json("/api/tasks")
+        self.assertEqual(status, 200)
+        self.assertTrue(data["success"])
+        self.assertEqual(len(data["tasks"]), 1)
+        self.assertIn("scheduler", data)
+
+        status, data = self._get_json(f"/api/tasks/detail?id={task_id}")
+        self.assertEqual(status, 200)
+        self.assertEqual(data["task"]["id"], task_id)
+
+        status, data = self._post(
+            "/api/tasks/update",
+            {"id": task_id, "time": "09:00", "enabled": False},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(data["task"]["time"], "09:00")
+        self.assertFalse(data["task"]["enabled"])
+        self.assertEqual(data["task"]["next_run_at"], "")
+
+        status, data = self._post("/api/tasks/delete", {"id": task_id})
+        self.assertEqual(status, 200)
+        self.assertTrue(data["success"])
+        self.assertEqual(data["tasks"], [])
+
+    def test_tasks_api_validation(self):
+        status, data = self._post(
+            "/api/tasks",
+            {"name": "", "prompt": "内容", "schedule": "daily", "time": "08:00"},
+        )
+        self.assertEqual(status, 400)
+        self.assertFalse(data["success"])
+
+        status, data = self._post(
+            "/api/tasks/update",
+            {"id": "missing", "name": "新名字"},
+        )
+        self.assertEqual(status, 400)
+        self.assertFalse(data["success"])
+
+        status, data = self._post(
+            "/api/tasks/run",
+            {"id": "missing"},
+        )
+        self.assertEqual(status, 400)
+        self.assertFalse(data["success"])
+
+    def test_task_run_now(self):
+        original = web_interface._friend.llm_adapter
+        web_interface._friend.llm_adapter = StreamingAdapter()
+        try:
+            status, data = self._post(
+                "/api/tasks",
+                {
+                    "name": "立即执行",
+                    "prompt": "说一句话",
+                    "schedule": "daily",
+                    "time": "08:00",
+                    "notify_chat": False,
+                },
+            )
+            self.assertEqual(status, 200)
+            task_id = data["task"]["id"]
+
+            status, data = self._post("/api/tasks/run", {"id": task_id})
+            self.assertEqual(status, 200)
+            self.assertTrue(data["started"])
+
+            deadline = time.time() + 5
+            task = None
+            while time.time() < deadline:
+                status, data = self._get_json("/api/tasks")
+                task = next(
+                    (item for item in data["tasks"] if item["id"] == task_id),
+                    None,
+                )
+                if task and task.get("last_run_at"):
+                    break
+                time.sleep(0.05)
+
+            self.assertIsNotNone(task)
+            self.assertEqual(task["last_status"], "success")
+            self.assertEqual(task["last_result"], "流式回复")
+            self.assertEqual(web_interface._friend.get_recent_history(10), [])
+        finally:
+            web_interface._friend.llm_adapter = original
+
+    def test_memory_settings_get_and_save(self):
+        status, data = self._get_json("/api/memory/settings")
+        self.assertEqual(status, 200)
+        self.assertTrue(data["success"])
+        self.assertEqual(data["compress_percent"], 10)
+        self.assertEqual(data["persona_percent"], 20)
+        self.assertIn("trigger_tokens", data)
+        self.assertIn("status", data)
+
+        status, data = self._post(
+            "/api/memory/settings",
+            {
+                "compress_percent": 15,
+                "persona_percent": 25,
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(data["success"])
+        self.assertEqual(data["compress_percent"], 15)
+        self.assertEqual(data["persona_percent"], 25)
+        self.assertEqual(
+            web_interface._friend.memory_settings.data["persona_percent"], 25
+        )
+
+    def test_memory_settings_validate_ranges(self):
+        status, data = self._post(
+            "/api/memory/settings", {"compress_percent": 0}
+        )
+        self.assertEqual(status, 400)
+        self.assertFalse(data["success"])
+
+        status, data = self._post(
+            "/api/memory/settings", {"persona_percent": 101}
+        )
+        self.assertEqual(status, 400)
+        self.assertFalse(data["success"])
+
+        status, data = self._post("/api/memory/settings", {})
+        self.assertEqual(status, 400)
+        self.assertFalse(data["success"])
+
+    def test_manual_compress_requires_enough_history(self):
+        status, data = self._post("/api/memory/compress", {})
+        self.assertEqual(status, 200)
+        self.assertTrue(data["success"])
+        self.assertFalse(data["compressed"])
+
+    def test_old_prompt_routes_removed(self):
+        status, data = self._post("/api/prompts/save", {"id": "x", "content": "y"})
+        self.assertEqual(status, 404)
+        self.assertFalse(data["success"])
+
+        try:
+            self._get("/api/prompts")
+        except urllib.error.HTTPError as e:
+            try:
+                self.assertEqual(e.code, 404)
+            finally:
+                e.close()
+        else:
+            self.fail("旧模式接口应返回 404")
+
+    def test_unknown_route(self):
+        try:
+            self._get("/api/nope")
+        except urllib.error.HTTPError as e:
+            try:
+                self.assertEqual(e.code, 404)
+            finally:
+                e.close()
+        else:
+            self.fail("未知接口应返回 404")
+
+
+if __name__ == "__main__":
+    unittest.main()

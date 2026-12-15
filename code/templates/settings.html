@@ -1,0 +1,1041 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>设置 - AI 朋友</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            padding: 24px 16px 48px;
+            color: #2d3748;
+        }
+
+        .page { max-width: 720px; margin: 0 auto; }
+
+        .header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            color: white;
+            margin-bottom: 18px;
+        }
+
+        .header h1 { font-size: 1.4rem; font-weight: 600; }
+
+        .header-links { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+        .back-link {
+            color: white;
+            text-decoration: none;
+            background: rgba(255, 255, 255, 0.16);
+            border-radius: 999px;
+            padding: 8px 14px;
+            font-size: 0.9rem;
+        }
+
+        .back-link:hover { background: rgba(255, 255, 255, 0.26); }
+
+        .card {
+            background: rgba(255, 255, 255, 0.97);
+            border-radius: 18px;
+            padding: 26px;
+            box-shadow: 0 12px 40px rgba(0, 0, 0, 0.16);
+        }
+
+        .card + .card { margin-top: 20px; }
+
+        .card-header {
+            width: 100%;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 0;
+            border: none;
+            background: transparent;
+            color: #2d3748;
+            font-family: inherit;
+            font-size: 1.1rem;
+            font-weight: 600;
+            text-align: left;
+            cursor: pointer;
+        }
+
+        .card-header:hover { color: #5a67d8; }
+
+        .card-header .chevron {
+            color: #a0aec0;
+            font-size: 0.85rem;
+            transition: transform 0.2s ease;
+        }
+
+        .card.collapsed .card-header .chevron { transform: rotate(-90deg); }
+
+        .card-body { padding-top: 16px; }
+
+        .card.collapsed .card-body { display: none; }
+
+        .current {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            background: #f7f8fc;
+            border: 1px solid #e6e9f2;
+            border-radius: 12px;
+            padding: 12px 14px;
+            margin-bottom: 22px;
+            font-size: 0.9rem;
+            color: #4a5568;
+        }
+
+        .dot {
+            width: 9px;
+            height: 9px;
+            border-radius: 50%;
+            background: #cbd5e0;
+            flex: 0 0 auto;
+        }
+
+        .dot.ok { background: #38a169; }
+        .dot.warn { background: #dd6b20; }
+
+        .field { margin-bottom: 20px; }
+
+        .field > label {
+            display: block;
+            font-weight: 600;
+            font-size: 0.92rem;
+            margin-bottom: 7px;
+        }
+
+        input[type="text"], input[type="url"], input[type="password"], select, textarea {
+            width: 100%;
+            border: 1px solid #d6dbe8;
+            border-radius: 10px;
+            padding: 11px 13px;
+            font-size: 0.95rem;
+            font-family: inherit;
+            background: white;
+            outline: none;
+            transition: border-color 0.15s, box-shadow 0.15s;
+        }
+
+        textarea {
+            min-height: 190px;
+            resize: vertical;
+            line-height: 1.65;
+        }
+
+        input:focus, select:focus, textarea:focus {
+            border-color: #667eea;
+            box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.15);
+        }
+
+        .row { display: flex; gap: 10px; }
+        .row input { flex: 1; }
+
+        .hint {
+            font-size: 0.8rem;
+            color: #718096;
+            margin-top: 6px;
+            line-height: 1.5;
+        }
+
+        .checkbox {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            margin-top: 9px;
+            font-size: 0.84rem;
+            color: #4a5568;
+            cursor: pointer;
+        }
+
+        .checkbox input { width: 15px; height: 15px; }
+
+        .btn {
+            border: none;
+            border-radius: 10px;
+            padding: 11px 18px;
+            font-size: 0.92rem;
+            font-family: inherit;
+            cursor: pointer;
+            transition: transform 0.15s, opacity 0.15s;
+            white-space: nowrap;
+        }
+
+        .btn:hover { transform: translateY(-1px); }
+        .btn:disabled { opacity: 0.6; cursor: not-allowed; transform: none; }
+
+        .btn.primary {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+        }
+
+        .btn.secondary {
+            background: #edf0f9;
+            color: #4c51bf;
+        }
+
+        .btn.danger {
+            background: #fff5f5;
+            color: #c53030;
+        }
+
+        .actions {
+            display: flex;
+            gap: 12px;
+            margin-top: 26px;
+            flex-wrap: wrap;
+        }
+
+        .status {
+            margin-top: 18px;
+            border-radius: 10px;
+            padding: 11px 14px;
+            font-size: 0.88rem;
+            line-height: 1.5;
+            white-space: pre-wrap;
+        }
+
+        .status.success { background: #f0fff4; color: #276749; border: 1px solid #c6f6d5; }
+        .status.error { background: #fff5f5; color: #9b2c2c; border: 1px solid #fed7d7; }
+        .status.info { background: #ebf8ff; color: #2a69ac; border: 1px solid #bee3f8; }
+
+        @media (max-width: 560px) {
+            .card { padding: 20px 16px; }
+            .row { flex-direction: column; }
+            .row .btn { width: 100%; }
+        }
+    </style>
+</head>
+<body>
+    <div class="page">
+        <div class="header">
+            <h1>⚙ 设置</h1>
+            <div class="header-links">
+                <a class="back-link" href="/planner">📅 日程</a>
+                <a class="back-link" href="/">← 返回聊天</a>
+            </div>
+        </div>
+
+        <div class="card">
+            <button class="card-header" type="button" aria-expanded="true" aria-controls="friendBody">
+                <span>朋友设定</span>
+                <span class="chevron" aria-hidden="true">▾</span>
+            </button>
+            <div class="card-body" id="friendBody">
+                <p class="hint" style="margin-bottom: 18px;">一个容器只运行一个朋友。这里保存它的名称和系统提示词，保存后立即生效。</p>
+
+                <div class="field">
+                    <label for="friendName">朋友名称</label>
+                    <input id="friendName" type="text" maxlength="80" placeholder="例如 小伴" autocomplete="off">
+                </div>
+
+                <div class="field">
+                    <label for="sendKey">发送消息快捷键</label>
+                    <select id="sendKey">
+                        <option value="ctrl+enter">Ctrl+Enter 发送，Enter 换行（默认）</option>
+                        <option value="enter">Enter 发送，Shift+Enter 换行</option>
+                    </select>
+                    <p class="hint">控制聊天页输入框的发送方式，保存后刷新聊天页生效。</p>
+                </div>
+
+                <div class="field">
+                    <label for="friendPrompt">系统提示词</label>
+                    <textarea id="friendPrompt" rows="12" maxlength="20000" placeholder="描述这位朋友的性格、说话方式和行为原则..."></textarea>
+                </div>
+
+                <div class="actions">
+                    <button class="btn primary" id="saveFriendBtn" type="button">保存朋友设定</button>
+                </div>
+
+                <div class="status" id="friendStatus" hidden></div>
+            </div>
+        </div>
+
+        <div class="card">
+            <button class="card-header" type="button" aria-expanded="true" aria-controls="memoryBody">
+                <span>记忆与人格</span>
+                <span class="chevron" aria-hidden="true">▾</span>
+            </button>
+            <div class="card-body" id="memoryBody">
+                <p class="hint" style="margin-bottom: 18px;">
+                    达到阈值后会把**当前会话**整段归档：按「简要 / 概况 / 详细 / 原生数据」
+                    四级存进 <code>data/deep_memory/</code>，要点写进人格与记忆，然后开始一个新会话。
+                    发给模型的上下文固定按「系统提示词 + 工具 + 人格 + 记忆 + 本次会话」拼装。
+                </p>
+
+                <div class="field">
+                    <label for="compressPercent">会话压缩阈值（上下文百分比）</label>
+                    <input id="compressPercent" type="number" min="1" max="100" step="1" value="10">
+                    <p class="hint">默认 10%。上下文窗口由后端返回；达到该比例时归档当前会话。后端未返回窗口时暂不自动压缩。</p>
+                </div>
+
+                <div class="field">
+                    <label for="personaPercent">人格（内在感觉）在上下文中的百分比</label>
+                    <input id="personaPercent" type="number" min="1" max="100" step="1" value="20">
+                    <p class="hint">默认 20%。从对话里沉淀的行为调整最多占这么多上下文；超出时优先保留较新的感受。</p>
+                </div>
+
+                <div class="field">
+                    <label for="memoryPercent">记忆（记录的事项）在上下文中的百分比</label>
+                    <input id="memoryPercent" type="number" min="1" max="100" step="1" value="20">
+                    <p class="hint">默认 20%。偏好、最近事件和长期事项最多占这么多上下文；超出时按顺序截断。</p>
+                </div>
+
+                <div class="actions">
+                    <button class="btn primary" id="saveMemoryBtn" type="button">保存记忆设定</button>
+                    <button class="btn secondary" id="compressMemoryBtn" type="button">立即归档当前会话</button>
+                </div>
+
+                <div class="status" id="memoryStatus" hidden></div>
+                <p class="hint" id="memoryStatusHint"></p>
+            </div>
+        </div>
+
+        <div class="card">
+            <button class="card-header" type="button" aria-expanded="true" aria-controls="llmBody">
+                <span>LLM 后端</span>
+                <span class="chevron" aria-hidden="true">▾</span>
+            </button>
+            <div class="card-body" id="llmBody">
+                <div class="current">
+                    <span class="dot" id="statusDot"></span>
+                    <span id="currentStatus">正在读取当前配置...</span>
+                </div>
+
+                <div class="field">
+                    <label for="backend">后端类型</label>
+                    <select id="backend">
+                        <option value="ollama">Ollama（本地）</option>
+                        <option value="lmstudio">LM Studio（本地）</option>
+                        <option value="openai">OpenAI 兼容接口（本地 / 云端）</option>
+                    </select>
+                    <p class="hint" id="backendHint"></p>
+                </div>
+
+                <div class="field">
+                    <label for="baseUrl">接口地址</label>
+                    <input id="baseUrl" type="url" placeholder="http://127.0.0.1:11434" autocomplete="off" spellcheck="false">
+                    <p class="hint">Base URL 可以带 <code>/v1</code>，也可以不带。</p>
+                </div>
+
+                <div class="field">
+                    <label for="apiKey">API Key</label>
+                    <input id="apiKey" type="password" placeholder="本地无鉴权服务可留空" autocomplete="new-password">
+                    <p class="hint" id="keyHint">密钥只保存在本机配置文件中，不会通过接口返回。</p>
+                    <label class="checkbox">
+                        <input type="checkbox" id="clearKey" disabled>
+                        清除已保存的密钥
+                    </label>
+                </div>
+
+                <div class="field">
+                    <label for="model">模型</label>
+                    <div class="row">
+                        <input id="model" type="text" list="modelList" placeholder="选择或手动输入模型 ID" autocomplete="off" spellcheck="false">
+                        <datalist id="modelList"></datalist>
+                        <button class="btn secondary" id="fetchModels" type="button">获取模型</button>
+                    </div>
+                    <p class="hint" id="modelHint">Ollama / LM Studio 留空时会自动选择第一个模型；OpenAI 兼容接口必须指定模型。</p>
+                </div>
+
+                <div class="actions">
+                    <button class="btn primary" id="saveBtn" type="button">保存并应用</button>
+                    <button class="btn danger" id="clearBtn" type="button">清除配置</button>
+                </div>
+
+                <div class="status" id="status" hidden></div>
+            </div>
+        </div>
+
+        <div class="card">
+            <button class="card-header" type="button" aria-expanded="true" aria-controls="ragBody">
+                <span>Embedding / RAG</span>
+                <span class="chevron" aria-hidden="true">▾</span>
+            </button>
+            <div class="card-body" id="ragBody">
+                <p class="hint" style="margin-bottom: 18px;">
+                    使用当前 LLM 后端的 <code>/v1/embeddings</code> 接口。启用后，每次聊天会自动检索
+                    <code>data/knowledge/</code> 中的知识片段，并作为上下文提供给模型。
+                </p>
+
+                <div class="field">
+                    <label for="embeddingModel">Embedding 模型</label>
+                    <input id="embeddingModel" type="text" placeholder="例如 nomic-embed-text、text-embedding-3-small" autocomplete="off" spellcheck="false">
+                    <p class="hint">必须是当前后端支持的 Embedding 模型；留空则 RAG 不可用。</p>
+                </div>
+
+                <label class="checkbox">
+                    <input type="checkbox" id="ragEnabled">
+                    启用 RAG（聊天时自动检索知识库）
+                </label>
+
+                <div class="actions">
+                    <button class="btn primary" id="saveRagBtn" type="button">保存 RAG 配置</button>
+                    <button class="btn secondary" id="rebuildRagBtn" type="button">重建索引</button>
+                </div>
+
+                <div class="status" id="ragStatus" hidden></div>
+
+                <div class="field" style="margin-top: 24px;">
+                    <label for="knowledgeTitle">新增知识标题（可选）</label>
+                    <input id="knowledgeTitle" type="text" maxlength="80" placeholder="例如 我的项目说明" autocomplete="off">
+                </div>
+
+                <div class="field">
+                    <label for="knowledgeContent">知识内容</label>
+                    <textarea id="knowledgeContent" rows="6" placeholder="把希望 AI 记住的资料粘贴到这里，加入后会自动切分并建立索引..."></textarea>
+                </div>
+
+                <div class="actions" style="margin-top: 0;">
+                    <button class="btn secondary" id="addKnowledgeBtn" type="button">加入知识库</button>
+                </div>
+
+                <p class="hint">知识文件保存在 <code>data/knowledge/</code>，索引保存在 <code>data/rag_index.json</code>。</p>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const backendSelect = document.getElementById('backend');
+        const baseUrlInput = document.getElementById('baseUrl');
+        const apiKeyInput = document.getElementById('apiKey');
+        const clearKeyCheckbox = document.getElementById('clearKey');
+        const modelInput = document.getElementById('model');
+        const modelList = document.getElementById('modelList');
+        const backendHint = document.getElementById('backendHint');
+        const keyHint = document.getElementById('keyHint');
+        const currentStatus = document.getElementById('currentStatus');
+        const statusDot = document.getElementById('statusDot');
+        const statusBox = document.getElementById('status');
+        const fetchBtn = document.getElementById('fetchModels');
+        const saveBtn = document.getElementById('saveBtn');
+        const clearBtn = document.getElementById('clearBtn');
+        const friendNameInput = document.getElementById('friendName');
+        const sendKeySelect = document.getElementById('sendKey');
+        const friendPromptInput = document.getElementById('friendPrompt');
+        const friendStatusBox = document.getElementById('friendStatus');
+        const saveFriendBtn = document.getElementById('saveFriendBtn');
+        const compressPercentInput = document.getElementById('compressPercent');
+        const personaPercentInput = document.getElementById('personaPercent');
+        const memoryPercentInput = document.getElementById('memoryPercent');
+        const memoryStatusBox = document.getElementById('memoryStatus');
+        const memoryStatusHint = document.getElementById('memoryStatusHint');
+        const saveMemoryBtn = document.getElementById('saveMemoryBtn');
+        const compressMemoryBtn = document.getElementById('compressMemoryBtn');
+        const embeddingModelInput = document.getElementById('embeddingModel');
+        const ragEnabledCheckbox = document.getElementById('ragEnabled');
+        const ragStatusBox = document.getElementById('ragStatus');
+        const saveRagBtn = document.getElementById('saveRagBtn');
+        const rebuildRagBtn = document.getElementById('rebuildRagBtn');
+        const knowledgeTitleInput = document.getElementById('knowledgeTitle');
+        const knowledgeContentInput = document.getElementById('knowledgeContent');
+        const addKnowledgeBtn = document.getElementById('addKnowledgeBtn');
+
+        const BACKENDS = {
+            ollama: {
+                url: 'http://127.0.0.1:11434',
+                hint: '需要先安装并启动 Ollama，模型通过 ollama pull 下载。'
+            },
+            lmstudio: {
+                url: 'http://127.0.0.1:1234',
+                hint: '在 LM Studio 中加载模型，并开启本地服务器（默认端口 1234）。'
+            },
+            openai: {
+                url: '',
+                hint: '任何 OpenAI 兼容服务：vLLM、llama.cpp、LocalAI、DeepSeek、OpenAI 等。'
+            }
+        };
+
+        let previousBackend = null;
+        let apiKeySaved = false;
+
+        function setStatus(message, type = 'info') {
+            statusBox.hidden = false;
+            statusBox.className = `status ${type}`;
+            statusBox.textContent = message;
+        }
+
+        function clearStatus() {
+            statusBox.hidden = true;
+            statusBox.textContent = '';
+        }
+
+        async function requestJson(url, options = {}) {
+            const response = await fetch(url, options);
+            let data;
+            try {
+                data = await response.json();
+            } catch (error) {
+                throw new Error(`服务器返回了无法解析的内容（HTTP ${response.status}）`);
+            }
+            if (!response.ok && data.success !== false) {
+                throw new Error(data.error || `HTTP ${response.status}`);
+            }
+            return data;
+        }
+
+        function updateBackendUi() {
+            const backend = backendSelect.value;
+            const config = BACKENDS[backend];
+            backendHint.textContent = config.hint;
+            baseUrlInput.placeholder = config.url || 'https://api.example.com 或 http://127.0.0.1:8000';
+
+            if (!baseUrlInput.value || (previousBackend && baseUrlInput.value === BACKENDS[previousBackend].url)) {
+                baseUrlInput.value = config.url;
+            }
+            previousBackend = backend;
+        }
+
+        function updateCurrentStatus(data) {
+            const current = data.current;
+            if (current) {
+                const model = current.model_path || '未知模型';
+                const base = current.base_url ? ` · ${current.base_url}` : '';
+                currentStatus.textContent = `已启用：${current.type} · ${model}${base}`;
+                statusDot.className = 'dot ok';
+            } else {
+                currentStatus.textContent = '尚未配置 LLM，请填写下方信息后保存。';
+                statusDot.className = 'dot warn';
+            }
+        }
+
+        async function loadConfig() {
+            try {
+                const data = await requestJson('/api/llm/config');
+                const config = data.config || {};
+                const current = data.current;
+
+                let backend = config.backend;
+                if (!backend && current && BACKENDS[current.type]) {
+                    backend = current.type;
+                }
+                backendSelect.value = backend || 'ollama';
+                previousBackend = null;
+                baseUrlInput.value = config.base_url || (current && current.base_url) || '';
+                modelInput.value = config.model || (current && current.model_path) || '';
+
+                if (apiKeyInput.value === '' && config.api_key_set) {
+                    apiKeyInput.placeholder = '已保存密钥，留空保持不变';
+                    keyHint.textContent = '已保存密钥；如需更换请输入新密钥，留空则保持不变。';
+                    apiKeySaved = true;
+                }
+                clearKeyCheckbox.disabled = !config.api_key_set;
+
+                updateBackendUi();
+                updateCurrentStatus(data);
+            } catch (error) {
+                statusDot.className = 'dot warn';
+                currentStatus.textContent = '读取配置失败';
+                setStatus(`读取配置失败：${error.message}`, 'error');
+            }
+        }
+
+        async function fetchModels() {
+            clearStatus();
+            const backend = backendSelect.value;
+            const baseUrl = baseUrlInput.value.trim();
+            if (!baseUrl) {
+                setStatus('请先填写接口地址', 'error');
+                return;
+            }
+
+            fetchBtn.disabled = true;
+            setStatus('正在获取模型列表...', 'info');
+            try {
+                const data = await requestJson('/api/llm/models', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        backend: backend,
+                        base_url: baseUrl,
+                        api_key: apiKeyInput.value.trim()
+                    })
+                });
+                if (!data.success) {
+                    throw new Error(data.error || '获取失败');
+                }
+
+                const models = data.models || [];
+                modelList.innerHTML = '';
+                models.forEach(name => {
+                    const option = document.createElement('option');
+                    option.value = name;
+                    modelList.appendChild(option);
+                });
+
+                if (!modelInput.value && models.length > 0) {
+                    modelInput.value = models[0];
+                }
+
+                if (models.length === 0) {
+                    setStatus('服务已连接，但没有找到模型。请先在服务端加载或下载模型。', 'error');
+                } else {
+                    setStatus(`找到 ${models.length} 个模型，可从输入框下拉选择。`, 'success');
+                }
+            } catch (error) {
+                setStatus(`获取模型失败：${error.message}`, 'error');
+            } finally {
+                fetchBtn.disabled = false;
+            }
+        }
+
+        async function saveConfig() {
+            clearStatus();
+            const backend = backendSelect.value;
+            const baseUrl = baseUrlInput.value.trim();
+            const model = modelInput.value.trim();
+
+            if (!baseUrl) {
+                setStatus('请填写接口地址', 'error');
+                return;
+            }
+            if (backend === 'openai' && !model) {
+                setStatus('OpenAI 兼容接口必须选择或填写模型 ID', 'error');
+                return;
+            }
+
+            saveBtn.disabled = true;
+            setStatus('正在保存并测试连接...', 'info');
+            try {
+                const data = await requestJson('/api/llm/config', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        backend: backend,
+                        base_url: baseUrl,
+                        model: model,
+                        api_key: apiKeyInput.value.trim(),
+                        clear_api_key: clearKeyCheckbox.checked
+                    })
+                });
+                if (!data.success) {
+                    throw new Error(data.error || '保存失败');
+                }
+
+                apiKeyInput.value = '';
+                apiKeySaved = Boolean(data.config && data.config.api_key_set);
+                clearKeyCheckbox.checked = false;
+                clearKeyCheckbox.disabled = !apiKeySaved;
+                if (apiKeySaved) {
+                    apiKeyInput.placeholder = '已保存密钥，留空保持不变';
+                }
+
+                updateCurrentStatus({ current: data.current });
+                setStatus('保存成功，正在返回聊天页面...', 'success');
+                setTimeout(() => { window.location.href = '/'; }, 800);
+            } catch (error) {
+                setStatus(`保存失败：${error.message}`, 'error');
+            } finally {
+                saveBtn.disabled = false;
+            }
+        }
+
+        async function clearConfig() {
+            if (!window.confirm('确定要清除已保存的 LLM 配置吗？清除后将无法聊天，直到重新配置。')) {
+                return;
+            }
+            clearStatus();
+            clearBtn.disabled = true;
+            try {
+                const data = await requestJson('/api/llm/clear', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({})
+                });
+                if (!data.success) {
+                    throw new Error(data.error || '清除失败');
+                }
+                apiKeyInput.value = '';
+                apiKeySaved = false;
+                clearKeyCheckbox.checked = false;
+                clearKeyCheckbox.disabled = true;
+                modelInput.value = '';
+                modelList.innerHTML = '';
+                keyHint.textContent = '密钥只保存在本机配置文件中，不会通过接口返回。';
+                updateCurrentStatus({ current: null });
+                setStatus('配置已清除。', 'success');
+            } catch (error) {
+                setStatus(`清除失败：${error.message}`, 'error');
+            } finally {
+                clearBtn.disabled = false;
+            }
+        }
+
+        function setFriendStatus(message, type = 'info') {
+            friendStatusBox.hidden = false;
+            friendStatusBox.className = `status ${type}`;
+            friendStatusBox.textContent = message;
+        }
+
+        function clearFriendStatus() {
+            friendStatusBox.hidden = true;
+            friendStatusBox.textContent = '';
+        }
+
+        async function loadFriend() {
+            try {
+                const data = await requestJson('/api/friend');
+                friendNameInput.value = data.name || '';
+                sendKeySelect.value = data.send_key || 'ctrl+enter';
+                friendPromptInput.value = data.system_prompt || '';
+            } catch (error) {
+                setFriendStatus(`加载朋友设定失败：${error.message}`, 'error');
+            }
+        }
+
+        async function saveFriend() {
+            clearFriendStatus();
+            const name = friendNameInput.value.trim();
+            const systemPrompt = friendPromptInput.value.trim();
+
+            if (!systemPrompt) {
+                setFriendStatus('系统提示词不能为空。', 'error');
+                return;
+            }
+
+            saveFriendBtn.disabled = true;
+            try {
+                const data = await requestJson('/api/friend', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        name,
+                        system_prompt: systemPrompt,
+                        send_key: sendKeySelect.value
+                    })
+                });
+                if (!data.success) {
+                    throw new Error(data.error || '保存失败');
+                }
+                friendNameInput.value = data.name || name;
+                sendKeySelect.value = data.send_key || 'ctrl+enter';
+                setFriendStatus('朋友设定已保存。', 'success');
+            } catch (error) {
+                setFriendStatus(`保存朋友设定失败：${error.message}`, 'error');
+            } finally {
+                saveFriendBtn.disabled = false;
+            }
+        }
+
+        function setMemoryStatus(message, type = 'info') {
+            memoryStatusBox.hidden = false;
+            memoryStatusBox.className = `status ${type}`;
+            memoryStatusBox.textContent = message;
+        }
+
+        function renderMemoryStatus(status = {}, note = '') {
+            const parts = [];
+            parts.push(`本次会话 ${status.mainline_messages ?? 0} 条 / 约 ${status.mainline_tokens ?? 0} tokens`);
+            if (status.trigger_tokens) {
+                parts.push(`触发阈值 ${status.trigger_tokens} tokens`);
+            } else {
+                parts.push('上下文窗口未知');
+            }
+            parts.push(`深度归档 ${status.archive_records ?? 0} 份`);
+            parts.push(`行为调整 ${status.persona_adjustments ?? 0} 条`);
+            if (status.persona_budget_tokens != null) {
+                parts.push(`人格约 ${status.persona_block_tokens ?? 0}/${status.persona_budget_tokens} tokens`);
+            } else {
+                parts.push(`人格约 ${status.persona_block_tokens ?? 0} tokens（预算未知）`);
+            }
+            if (status.memory_budget_tokens != null) {
+                parts.push(`记忆约 ${status.memory_block_tokens ?? 0}/${status.memory_budget_tokens} tokens`);
+            } else {
+                parts.push(`记忆约 ${status.memory_block_tokens ?? 0} tokens（预算未知）`);
+            }
+            const text = note ? `${parts.join(' · ')}\n${note}` : parts.join(' · ');
+            setMemoryStatus(text, note ? 'success' : 'info');
+        }
+
+        async function loadMemorySettings() {
+            try {
+                const data = await requestJson('/api/memory/settings');
+                compressPercentInput.value = data.compress_percent ?? 10;
+                personaPercentInput.value = data.persona_percent ?? 20;
+                memoryPercentInput.value = data.memory_percent ?? 20;
+                memoryStatusHint.textContent = data.context_window_tokens
+                    ? `上下文窗口由后端返回：${data.context_window_tokens} tokens。`
+                    : '后端未返回上下文窗口，百分比和自动压缩暂不可用。';
+                renderMemoryStatus(data.status || {});
+            } catch (error) {
+                setMemoryStatus(`读取记忆设置失败：${error.message}`, 'error');
+            }
+        }
+
+        function readMemoryNumber(input, label, minimum, maximum) {
+            const value = Number.parseInt(input.value, 10);
+            if (!Number.isInteger(value) || value < minimum || value > maximum) {
+                throw new Error(`${label}必须是 ${minimum}-${maximum} 之间的整数`);
+            }
+            return value;
+        }
+
+        async function saveMemorySettings() {
+            let compressPercent;
+            let personaPercent;
+            let memoryPercent;
+            try {
+                compressPercent = readMemoryNumber(compressPercentInput, '压缩百分比阈值', 1, 100);
+                personaPercent = readMemoryNumber(personaPercentInput, '人格占比', 1, 100);
+                memoryPercent = readMemoryNumber(memoryPercentInput, '记忆占比', 1, 100);
+            } catch (error) {
+                setMemoryStatus(error.message, 'error');
+                return;
+            }
+
+            saveMemoryBtn.disabled = true;
+            setMemoryStatus('正在保存记忆设定...', 'info');
+            try {
+                const data = await requestJson('/api/memory/settings', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        compress_percent: compressPercent,
+                        persona_percent: personaPercent,
+                        memory_percent: memoryPercent
+                    })
+                });
+                if (!data.success) {
+                    throw new Error(data.error || '保存失败');
+                }
+                compressPercentInput.value = data.compress_percent;
+                personaPercentInput.value = data.persona_percent;
+                memoryPercentInput.value = data.memory_percent;
+                renderMemoryStatus(data.status || {}, '记忆设定已保存。');
+            } catch (error) {
+                setMemoryStatus(`保存记忆设定失败：${error.message}`, 'error');
+            } finally {
+                saveMemoryBtn.disabled = false;
+            }
+        }
+
+        async function compressMemory() {
+            compressMemoryBtn.disabled = true;
+            setMemoryStatus('正在归档当前会话并写入深度记忆...', 'info');
+            try {
+                const data = await requestJson('/api/memory/compress', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({})
+                });
+                if (!data.success) {
+                    throw new Error(data.error || '压缩失败');
+                }
+                renderMemoryStatus(data.status || {}, data.message || '');
+                if (!data.compressed) {
+                    setMemoryStatus(data.message || '会话消息还不够多，暂不需要压缩。', 'info');
+                }
+            } catch (error) {
+                setMemoryStatus(`归档当前会话失败：${error.message}`, 'error');
+            } finally {
+                compressMemoryBtn.disabled = false;
+            }
+        }
+
+        function setCardCollapsed(card, header, collapsed) {
+            card.classList.toggle('collapsed', collapsed);
+            header.setAttribute('aria-expanded', String(!collapsed));
+        }
+
+        function setupCollapsibleCards() {
+            document.querySelectorAll('.card').forEach(card => {
+                const header = card.querySelector('.card-header');
+                const body = card.querySelector('.card-body');
+                if (!header || !body) return;
+
+                const storageKey = `aifriend-settings-collapsed-${body.id || 'card'}`;
+                let collapsed = false;
+                try {
+                    collapsed = window.localStorage.getItem(storageKey) === '1';
+                } catch (error) {
+                    collapsed = false;
+                }
+
+                setCardCollapsed(card, header, collapsed);
+                header.addEventListener('click', () => {
+                    const next = !card.classList.contains('collapsed');
+                    setCardCollapsed(card, header, next);
+                    try {
+                        window.localStorage.setItem(storageKey, next ? '1' : '0');
+                    } catch (error) {
+                        // localStorage 不可用时忽略
+                    }
+                });
+            });
+        }
+
+        function formatTime(timestamp) {
+            if (!timestamp) return '';
+            const date = new Date(timestamp);
+            if (Number.isNaN(date.getTime())) return timestamp;
+            return date.toLocaleString('zh-CN', { hour12: false });
+        }
+
+        function setRagStatus(message, type = 'info') {
+            ragStatusBox.hidden = false;
+            ragStatusBox.className = `status ${type}`;
+            ragStatusBox.textContent = message;
+        }
+
+        function renderRagStatus(status = {}, note = '') {
+            const active = Boolean(status.rag_enabled && status.enabled);
+            const parts = [
+                active
+                    ? 'RAG 已启用'
+                    : (status.rag_enabled ? 'RAG 已配置（等待 LLM 后端可用）' : 'RAG 未启用'),
+            ];
+            if (status.embedding_model) {
+                parts.push(`模型：${status.embedding_model}`);
+            }
+            parts.push(`文档：${status.documents ?? 0}`);
+            parts.push(`片段：${status.chunks ?? 0}`);
+            if (status.updated_at) {
+                parts.push(`更新：${formatTime(status.updated_at)}`);
+            }
+
+            const text = note ? `${parts.join(' · ')}\n${note}` : parts.join(' · ');
+            if (status.last_error) {
+                setRagStatus(`${text}\n错误：${status.last_error}`, 'error');
+            } else if (active) {
+                setRagStatus(text, 'success');
+            } else {
+                setRagStatus(text, 'info');
+            }
+        }
+
+        async function loadRagStatus() {
+            try {
+                const data = await requestJson('/api/rag/status');
+                const status = data.status || {};
+                embeddingModelInput.value = status.embedding_model || '';
+                ragEnabledCheckbox.checked = Boolean(status.rag_enabled);
+                renderRagStatus(status);
+            } catch (error) {
+                setRagStatus(`读取 RAG 状态失败：${error.message}`, 'error');
+            }
+        }
+
+        async function saveRagConfig() {
+            const embeddingModel = embeddingModelInput.value.trim();
+            const enabled = ragEnabledCheckbox.checked;
+            if (enabled && !embeddingModel) {
+                setRagStatus('启用 RAG 前请填写 Embedding 模型。', 'error');
+                return;
+            }
+
+            saveRagBtn.disabled = true;
+            setRagStatus('正在保存 RAG 配置...', 'info');
+            try {
+                const data = await requestJson('/api/rag/config', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        embedding_model: embeddingModel,
+                        rag_enabled: enabled
+                    })
+                });
+                if (!data.success) {
+                    throw new Error(data.error || '保存失败');
+                }
+                renderRagStatus(data.status || {}, '配置已保存。首次聊天或点击「重建索引」时建立向量索引。');
+            } catch (error) {
+                setRagStatus(`保存 RAG 配置失败：${error.message}`, 'error');
+            } finally {
+                saveRagBtn.disabled = false;
+            }
+        }
+
+        async function rebuildRag() {
+            rebuildRagBtn.disabled = true;
+            setRagStatus('正在重建索引，可能需要一段时间...', 'info');
+            try {
+                const data = await requestJson('/api/rag/rebuild', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({})
+                });
+                if (!data.success) {
+                    renderRagStatus(data.status || {});
+                    setRagStatus(`重建索引失败：${data.error || '未知错误'}`, 'error');
+                    return;
+                }
+                renderRagStatus(data.status || {}, '索引已重建。');
+            } catch (error) {
+                setRagStatus(`重建索引失败：${error.message}`, 'error');
+            } finally {
+                rebuildRagBtn.disabled = false;
+            }
+        }
+
+        async function addKnowledge() {
+            const title = knowledgeTitleInput.value.trim();
+            const content = knowledgeContentInput.value.trim();
+            if (!content) {
+                setRagStatus('知识内容不能为空。', 'error');
+                return;
+            }
+
+            addKnowledgeBtn.disabled = true;
+            setRagStatus('正在保存知识并建立索引...', 'info');
+            try {
+                const data = await requestJson('/api/rag/add', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ title: title, content: content })
+                });
+                if (!data.success) {
+                    renderRagStatus(data.status || {});
+                    setRagStatus(`加入知识库失败：${data.error || '未知错误'}`, 'error');
+                    return;
+                }
+                knowledgeTitleInput.value = '';
+                knowledgeContentInput.value = '';
+                const status = data.status || {};
+                renderRagStatus(
+                    status,
+                    Number(status.chunks || 0) > 0
+                        ? '已加入知识库并更新索引。'
+                        : '已保存知识文档，启用 RAG 后将建立索引。'
+                );
+            } catch (error) {
+                setRagStatus(`加入知识库失败：${error.message}`, 'error');
+            } finally {
+                addKnowledgeBtn.disabled = false;
+            }
+        }
+
+        backendSelect.addEventListener('change', () => {
+            updateBackendUi();
+            modelList.innerHTML = '';
+            clearStatus();
+        });
+        fetchBtn.addEventListener('click', fetchModels);
+        saveBtn.addEventListener('click', saveConfig);
+        clearBtn.addEventListener('click', clearConfig);
+
+        saveFriendBtn.addEventListener('click', saveFriend);
+
+        saveMemoryBtn.addEventListener('click', saveMemorySettings);
+        compressMemoryBtn.addEventListener('click', compressMemory);
+
+        saveRagBtn.addEventListener('click', saveRagConfig);
+        rebuildRagBtn.addEventListener('click', rebuildRag);
+        addKnowledgeBtn.addEventListener('click', addKnowledge);
+
+        setupCollapsibleCards();
+        loadConfig();
+        loadFriend();
+        loadMemorySettings();
+        loadRagStatus();
+    </script>
+</body>
+</html>
