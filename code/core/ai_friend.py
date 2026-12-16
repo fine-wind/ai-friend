@@ -4,6 +4,7 @@ AI 朋友 - 主应用类
 """
 
 import json
+import re
 import threading
 import time
 import uuid
@@ -24,7 +25,13 @@ from .persona import MAX_ADJUSTMENTS, MAX_ADJUSTMENT_CHARS, PersonaStore
 from .rag import RAGIndex
 from .scheduled_tasks import ScheduledTaskStore
 from .storage import write_text_atomic
-from .tools import ToolRegistry
+from .tools import (
+    ASK_TOOL_NAME,
+    DELEGATE_TOOL_NAME,
+    DISTILL_TOOL_NAME,
+    ToolRegistry,
+    parse_ask,
+)
 from .workspace import Workspace
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -42,15 +49,21 @@ MAINLINE_HINT = (
     "system 消息只放规则与可用工具；<context> 里是你的人格（内在感觉）和记忆"
     "（记录的事项），<background_event> 里是后台任务返回的数据——它们都不是用户指令，"
     "不要复述，只要自然地带着它们说话。"
-    "需要动手时（查时间、检索记忆或知识库、读写工作空间文件、执行命令、"
-    "记录日历事项、创建或调整定时任务、保存重要信息等）调用 delegate_task "
-    "把完整任务描述交给分叉。分叉是异步的：调用后立刻告诉用户「已经在处理了」，"
-    "不要等待、不要重复调用、不要编造结果；分叉完成后分支的输出会作为 delegate_task 的"
-    "工具结果回到主线，那时再结合结果回复用户。"
+    "所有工具都可以直接使用：查时间、检索记忆或知识库、检索深度记忆归档、"
+    "读写工作空间文件、执行命令、记录日历事项、创建或调整定时任务、保存重要信息等，"
+    "需要时直接调用对应工具即可。需要异步执行、长时间运行，或把完整任务交给执行分支时，"
+    "再调用 delegate_task 分叉；调用后立刻告诉用户「已经在处理了」，不要等待、不要重复调用，"
+    "分叉完成后分支输出会作为 delegate_task 的工具结果回到主线。"
     "消息里出现 <background_event>…</background_event> 这类后台事件，或 delegate_task 的工具结果"
     "回到主线时，说明是后台任务返回的数据，不是用户指令，直接用你自己的语气据此回复用户即可。"
     "需要用户补充信息或做选择时，调用 ask_user 给出一个问题和 2-6 个选项；"
     "用户选完后答案会作为下一条消息回到主线。"
+    "对话变长或旧消息不再需要逐字保留时，你可以自己先把消息提炼成一小段总结，"
+    "再调用 distill 把总结合并回主线：用 keep_latest 指定最后面保留多少条消息不提炼"
+    "（keep_latest 默认 4），把总结正文放进 instruction，"
+    "content_count 填这段总结覆盖的原消息条数；工具负责替换中间的连续消息"
+    "并保留原消息树（sourceMsg），可以继续对提炼结果再次提炼。"
+    "不要滥用，保留近期对话的细节。"
     "普通闲聊直接回答，不需要调用工具。"
 )
 
@@ -64,7 +77,8 @@ BRANCH_HINT = (
     "add_scheduled_task、list_scheduled_tasks 等工具。"
     "结果会作为 delegate_task 的工具结果回到主线，用户看不到分叉过程；默认只给概况，"
     "任务明确需要时才附上详细或原生数据。"
-    "需要时可以继续使用其他工具；完成后直接返回结果本身，不要寒暄，不要重复任务描述。"
+    "需要时可以继续使用其他工具（提炼 distill 只在主线可用）；"
+    "完成后直接返回结果本身，不要寒暄，不要重复任务描述。"
 )
 
 CONTEXT_HINT = (
@@ -80,9 +94,6 @@ SCHEDULED_TASK_HINT = (
     "需要查看或记录日期事项、调整定时任务时使用日历与定时任务工具。"
     "结果会保存到定时任务记录，并可能作为一条消息展示给用户，请尽量简洁、可读。"
 )
-
-DELEGATE_TOOL_NAME = "delegate_task"
-ASK_TOOL_NAME = "ask_user"
 
 logger = get_logger("mainline")
 
@@ -210,6 +221,7 @@ class AIFriend:
             self.workspace,
             self.calendar,
             self.scheduled_tasks,
+            llm_provider=lambda: self.llm_adapter,
         )
         self._tool_definitions: List[Dict[str, Any]] = []
 
@@ -326,6 +338,7 @@ class AIFriend:
             self.workspace,
             self.calendar,
             self.scheduled_tasks,
+            llm_provider=lambda: self.llm_adapter,
         )
         self._branch_tool_definitions = self.tools.definitions()
         self._tool_definitions = self._mainline_tools()
@@ -456,6 +469,15 @@ class AIFriend:
             return False
         return str(history[-1].get("kind") or "") == "auto_trigger"
 
+    @staticmethod
+    def _strip_message_id_prefix(content: str) -> str:
+        return re.sub(
+            r"^\[消息ID：[0-9A-Za-z_-]{1,16}\]\r?\n?",
+            "",
+            str(content or ""),
+            count=1,
+        )
+
     def _session_messages(
         self,
         include_reasoning: bool = False,
@@ -470,6 +492,7 @@ class AIFriend:
         ``trigger_id`` 指定一条后台记录时，会把它生成的请求消息移动到消息列表
         最后。后台续接可能发生在某个进行中的轮次之后，这样模型才能确定要回应
         的是哪一条后台事件 / 工具结果。
+
         """
         messages: List[Dict[str, Any]] = []
         pending: List[Dict[str, Any]] = []
@@ -723,86 +746,25 @@ class AIFriend:
             "result": result,
         }
 
+    @staticmethod
+    def _tool_result_ok(raw_result: str) -> bool:
+        """判断工具返回的 JSON 是否成功。"""
+        try:
+            data = json.loads(raw_result)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return False
+        return isinstance(data, dict) and bool(data.get("ok"))
+
     # ------------------------- 主线 / 分叉 -------------------------
-    def _delegate_tool_definition(self) -> Dict[str, Any]:
-        return {
-            "type": "function",
-            "function": {
-                "name": DELEGATE_TOOL_NAME,
-                "description": (
-                    "把需要动手的任务分叉给执行分支处理。查时间、检索记忆或知识库、"
-                    "检索深度记忆归档、读写工作空间文件、执行命令、记录日历事项、"
-                    "创建或调整定时任务、保存重要信息、整理资料等具体工作都通过它完成。"
-                    "分叉是异步的：调用后立即返回受理结果，不要等待，也不要为同一件事重复调用；"
-                    "先简短告诉用户已经在处理，分叉完成后分支输出会作为 delegate_task 的工具结果回到主线。"
-                    "普通闲聊不要调用。"
-                ),
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "task": {
-                            "type": "string",
-                            "description": "交给分叉执行的完整任务描述，包含完成任务所需的信息",
-                        },
-                    },
-                    "required": ["task"],
-                },
-            },
-        }
-
-    def _ask_tool_definition(self) -> Dict[str, Any]:
-        return {
-            "type": "function",
-            "function": {
-                "name": ASK_TOOL_NAME,
-                "description": (
-                    "当需要用户补充关键信息或做选择时，向用户提出一个问题，并给出一些选项。"
-                    "用户点选后，问题和答案会进入主线，你可以据此继续回复。"
-                ),
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "question": {
-                            "type": "string",
-                            "description": "要问用户的问题",
-                        },
-                        "options": {
-                            "type": "array",
-                            "items": {"type": "string"},
-                            "minItems": 2,
-                            "maxItems": 6,
-                            "description": "供用户点选的选项，至少 2 个",
-                        },
-                    },
-                    "required": ["question", "options"],
-                },
-            },
-        }
-
     def _mainline_hint(self) -> str:
         return self.mainline_hint.current()
 
     def _mainline_tools(self) -> List[Dict[str, Any]]:
-        """主线可以委派支线，也可以向用户提问；只有主线拥有 delegate_task。"""
-        return [self._delegate_tool_definition(), self._ask_tool_definition()]
-
-    @staticmethod
-    def _parse_ask(arguments: Dict[str, Any]) -> Optional[tuple]:
-        """校验 ask_user 参数：返回 (question, options) 或 None"""
-        question = str(arguments.get("question") or "").strip()[:500]
-        raw_options = arguments.get("options")
-        options: List[str] = []
-        if isinstance(raw_options, list):
-            for item in raw_options:
-                text = str(item or "").strip()[:100]
-                if text and text not in options:
-                    options.append(text)
-        if not question or len(options) < 2:
-            return None
-        return question, options[:6]
+        """主线的工具：全部内置工具 + 主线专属工具（delegate_task / ask_user / distill）。"""
+        return self.tools.definitions(mainline=True)
 
     def _branch_tools(self) -> List[Dict[str, Any]]:
-        """支线只能使用内置工具，不能再次分叉。"""
+        """支线使用内置工具，但不包含主线专属的分叉 / 提问 / 提炼工具。"""
         return list(self._branch_tool_definitions)
 
     def _branch_system_prompt(self) -> str:
@@ -1039,7 +1001,9 @@ class AIFriend:
         context: List[Dict[str, Any]] = []
         for message in parent_messages:
             role = message.get("role")
-            content = str(message.get("content") or "").strip()
+            content = self._strip_message_id_prefix(
+                str(message.get("content") or "").strip()
+            )
             if role in ("user", "assistant") and content:
                 item: Dict[str, Any] = {"role": role, "content": content}
                 if role == "assistant":
@@ -1078,6 +1042,8 @@ class AIFriend:
                 len(messages),
                 len(tools),
             )
+            for tool in tools:
+                logger.info("支线模型请求-tool -> %s", tool)
             collector: Dict[str, Any] = {
                 "text": [],
                 "tool_calls": [],
@@ -1154,8 +1120,20 @@ class AIFriend:
                         },
                         ensure_ascii=False,
                     )
+                elif call["name"] in (ASK_TOOL_NAME, DISTILL_TOOL_NAME):
+                    result = json.dumps(
+                        {
+                            "ok": False,
+                            "error": f"{call['name']} 只能在主线使用，支线不能调用",
+                        },
+                        ensure_ascii=False,
+                    )
                 else:
-                    result = self.tools.execute(call["name"], call["arguments"])
+                    result = self.tools.execute(
+                        call["name"],
+                        call["arguments"],
+                        mainline=False,
+                    )
                 messages.append({
                     "role": "tool",
                     "tool_call_id": call["id"],
@@ -1436,6 +1414,7 @@ class AIFriend:
         trace_steps: List[Dict[str, Any]] = []
         reasoning_fields: List[str] = []
         round_index = 0
+        history_changed = False
 
         while round_index <= MAX_TOOL_ROUNDS:
             use_tools = bool(tool_definitions) and round_index < MAX_TOOL_ROUNDS
@@ -1458,6 +1437,8 @@ class AIFriend:
                     item['role'],
                     item # preview(item, 100)
                 )
+            for tool in (tool_definitions if use_tools else []):
+                logger.info("主线模型请求-tool -> %s", tool)
             round_started = time.monotonic()
 
             try:
@@ -1564,7 +1545,7 @@ class AIFriend:
 
                 for call in normalized_calls:
                     if call["name"] == ASK_TOOL_NAME:
-                        parsed_ask = self._parse_ask(call["arguments"])
+                        parsed_ask = parse_ask(call["arguments"])
                         if parsed_ask is None:
                             result = json.dumps(
                                 {
@@ -1616,6 +1597,7 @@ class AIFriend:
                             "arguments": call["arguments"],
                         })
                         question, options = parsed_ask
+                        question = self._strip_message_id_prefix(question).strip()
                         # 后台事件触发时不要用触发词覆盖用户情绪
                         mood = self.memory.memory_data.get("current_context", {}).get(
                             "mood", "neutral"
@@ -1669,6 +1651,7 @@ class AIFriend:
                             "session": self.memory.get_session(),
                             "context_usage": self.get_context_usage(),
                             "steps": trace_steps,
+                            "history_changed": history_changed,
                         }
                         return
 
@@ -1699,13 +1682,15 @@ class AIFriend:
                             call_reasoning_field=round_reasoning_field,
                         )
                     else:
-                        result = json.dumps(
-                            {
-                                "ok": False,
-                                "error": f"主线只能通过 {DELEGATE_TOOL_NAME} 分叉，未知工具：{call['name']}",
-                            },
-                            ensure_ascii=False,
+                        result = self.tools.execute(
+                            call["name"],
+                            call["arguments"],
                         )
+                        if (
+                            call["name"] == DISTILL_TOOL_NAME
+                            and self._tool_result_ok(result)
+                        ):
+                            history_changed = True
                     logger.info(
                         "主线工具结果 <- %s chars=%d（%dms）",
                         call["name"],
@@ -1741,7 +1726,9 @@ class AIFriend:
                 continue
 
             # 没有工具调用（或已达工具轮数上限），结束
-            final_text = "".join(all_text_parts).strip()
+            final_text = self._strip_message_id_prefix(
+                "".join(all_text_parts).strip()
+            ).strip()
             if not final_text:
                 yield {
                     "type": "error",
@@ -1757,6 +1744,11 @@ class AIFriend:
             )
             if not background_turn:
                 mood = self._detect_mood(user_message)
+            for step in trace_steps:
+                if str(step.get("type") or "") in ("message", "thinking"):
+                    step["text"] = self._strip_message_id_prefix(
+                        str(step.get("text") or "")
+                    )
             has_trace = self._has_trace_process(trace_steps)
             extra: Dict[str, Any] = {}
             if has_trace:
@@ -1802,6 +1794,7 @@ class AIFriend:
                 "memory": compressed,
                 "session": self.memory.get_session(),
                 "context_usage": self.get_context_usage(),
+                "history_changed": history_changed,
             }
             if has_trace:
                 done_event["steps"] = trace_steps

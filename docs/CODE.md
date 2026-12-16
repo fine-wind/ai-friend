@@ -5,7 +5,7 @@
 - **配置用 JSON**：`config/friend.json`（朋友设定 / 系统提示词）、`config/memory.json`（会话压缩、人格与记忆占比）、`config/llm.json`（LLM / Embedding / RAG）、`config/mainline_hint.json`（自定义主线指令）
 - **记忆用 Markdown**：`data/memory.md`（用户偏好、最近事件、长期事项；不记录聊天流水账）
 - **人格用 Markdown**：`data/persona.md`（从对话中沉淀的行为调整 / 内在感觉）
-- **本次会话用 JSON**：`data/main.json`（`session` + 当前会话的逐条消息；`hidden=true` 的后台事件默认不进聊天历史，页面用 `include_hidden=1` 单独展示；分叉结果以 `role=tool` + `tool_call_id` 保存，定时任务结果 / 日历提醒以 user 角色的 `<background_event>` 数据保存；带思考或工具的 AI 消息会附带 `steps` 展示步骤和 `reasoning` 思考原文）
+- **本次会话用 JSON**：`data/main.json`（`session` + 当前会话的顶层消息数组；`hidden=true` 的后台事件默认不进聊天历史，页面用 `include_hidden=1` 单独展示；分叉结果以 `role=tool` + `tool_call_id` 保存，定时任务结果 / 日历提醒以 user 角色的 `<background_event>` 数据保存；带思考或工具的 AI 消息会附带 `steps` 展示步骤和 `reasoning` 思考原文；`distill` 提炼消息以 `kind=distill` + `sourceMsg` 树保存原消息）
 - **日历事项用 JSON**：`data/calendar.json`（含 `remind_minutes` / `reminded_at` / `acknowledged_at`）
 - **定时任务用 JSON**：`data/tasks.json`（含 `next_run_at` 和最近执行记录）
 - **深度记忆归档**：`data/deep_memory/<日期>/<id>/`（`brief.md` / `overview.md` / `detail.md` / `raw.json` / `meta.json`）
@@ -36,7 +36,7 @@
 │   │   ├── scheduler.py           # 后台调度：定时任务与日历提醒
 │   │   ├── storage.py             # JSON/文本原子写入、Markdown 解析
 │   │   ├── rag.py                 # Embedding 索引与向量检索
-│   │   ├── tools.py               # 内置工具注册表
+│   │   ├── tools.py               # 内置工具注册表（按类型分组，含 distill 提炼）
 │   │   └── workspace.py           # 工作空间文件与命令工具
 │   ├── models/
 │   │   └── llm_adapter.py         # 流式对话、工具调用、Embeddings 适配器
@@ -128,6 +128,7 @@ SSE 事件（`/api/chat/stream`）：`thinking`、`delta`、`context`、`tool_st
 - 主线调用 `ask_user` 时会发 `ask` 事件（带 `question` / `options`），`done` 里 `awaiting_answer=true`。
 - 会话归档触发时会发 `memory` 事件（带 `messages_archived` / `brief` / `behavior_changes` / `memory_items` / `session_started`），随后才是 `done`。
 - `done` 事件带 `context_usage` 和 `session`（当前会话 ID）。
+- `done` 事件带 `history_changed`：本轮调用过 `distill` 时为 `true`，聊天页据此刷新历史以展示新的原消息树。
 - 回复进行中聊天页只在客户端维护一条待发送消息，多条发送按换行合并；当前回复结束后才调用 `/api/chat/stream`。
 
 全局推送事件（`/api/events`）：
@@ -144,5 +145,6 @@ SSE 事件（`/api/chat/stream`）：`thinking`、`delta`、`context`、`tool_st
 - 等待：`wait`（参数 `milliseconds`，单次最多 120000 毫秒）
 - 日历：`add_calendar_event`（含 `remind_minutes`）、`list_calendar_events`、`update_calendar_event`、`delete_calendar_event`
 - 定时任务：`add_scheduled_task`、`list_scheduled_tasks`、`update_scheduled_task`、`delete_scheduled_task`
+- 主线额外可用（分叉不可用）：`delegate_task`、`ask_user`、`distill`。主线可以直接使用全部内置工具；`distill` 的调用方通过 `instruction` 传入自己生成的总结正文、用 `content_count` 说明覆盖的原消息条数，工具用 `keep_latest` 保留最后若干条消息并替换前面的连续消息为总结，原消息递归保存在 `sourceMsg` 中。消息 ID 只在程序内部使用，不暴露给模型。
 
 ## [测试看此文档](RUN.md)

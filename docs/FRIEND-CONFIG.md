@@ -145,6 +145,7 @@ system 只放规则与工具，人格和记忆放在紧随其后的 `<context>` 
 - 用户消息在发送时立即写入，AI 回复在生成完成后写入；刷新页面不会丢已发送的消息
 - 询问消息会额外带 `options`（选项）和 `answered`（是否已回答）；未回答的提问刷新后仍可继续选择
 - 带思考或工具的 AI 消息会带 `steps`（展示步骤：`thinking` / `message` / `tool_call` / `tool_result`），以及 `reasoning` / `reasoning_field`（思考原文，供带 tools 的请求回传）；手工改写消息正文会清掉这些字段
+- `distill` 提炼出的消息带 `kind: "distill"`、`sourceMsg` 数组（被替换的原消息，递归保存，可多层嵌套）、`instruction`（调用方生成的总结正文）和 `content_count`（提炼覆盖的原消息条数）；`steps` 记录总结正文。只有顶层消息进入模型上下文，`sourceMsg` 仅用于页面展示和保留原文
 - 消息可能带 `turn_id`，用于刷新页面后把“已从历史加载的消息”和“正在续接的 SSE 回复”去重
 - 分叉完成后的分支输出是 `delegate_task` 的工具结果：`hidden: true`、`role: "tool"`、`kind: "branch_result"`，附带原 `tool_call_id`、`tool_name`、`tool_arguments`（以及可选的 `tool_call_reasoning` / 字段名）。拼请求时会补出配对的 assistant `tool_calls`
 - 定时任务结果（`kind=scheduled_task`）和日历提醒（`kind=calendar_reminder`）不是工具，保存为 `role: "user"` 的后台数据；拼请求时包成 `<background_event kind="...">`，`system` 只放规则与工具

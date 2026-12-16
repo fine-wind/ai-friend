@@ -870,6 +870,31 @@ class WebAPITestCase(unittest.TestCase):
         self.assertEqual(data["history"][3]["kind"], "auto_trigger")
         self.assertTrue(data["history"][3]["hidden"])
 
+    def test_history_returns_distill_source_tree(self):
+        friend = web_interface._friend
+        friend.memory.append_message("user", "消息A")
+        entries = [
+            friend.memory.append_message("user", "消息B"),
+            friend.memory.append_message("ai", "消息C"),
+        ]
+        friend.memory.distill_messages(
+            [entry["id"][:8] for entry in entries],
+            "提炼后的总结",
+        )
+
+        _, data = self._get_json("/api/history?limit=50")
+        history = data["history"]
+        self.assertEqual(
+            [entry["content"] for entry in history],
+            ["消息A", "提炼后的总结"],
+        )
+        distilled = history[1]
+        self.assertEqual(distilled["kind"], "distill")
+        self.assertEqual(
+            [entry["content"] for entry in distilled["sourceMsg"]],
+            ["消息B", "消息C"],
+        )
+
     def test_calendar_reminder_ack_and_history_flags(self):
         friend = web_interface._friend
         event = friend.calendar.add_event(

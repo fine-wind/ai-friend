@@ -47,6 +47,7 @@
 旧文件不会被读取或自动迁移。
 """
 
+import copy
 import json
 import re
 import threading
@@ -73,6 +74,15 @@ BACKGROUND_EVENT_KINDS = {
     "scheduled_task",
     "calendar_reminder",
 }
+
+_LEAKED_MESSAGE_ID_RE = re.compile(
+    r"^\[消息ID：[0-9A-Za-z_-]{1,16}\]\r?\n?"
+)
+
+
+def _strip_leaked_message_id(text: Any) -> str:
+    """去掉模型复读到正文开头的消息编号标记（标记只应存在于模型请求里）。"""
+    return _LEAKED_MESSAGE_ID_RE.sub("", str(text or ""), count=1)
 
 _CORE_KEYS = {
     "version",
@@ -141,6 +151,9 @@ def _normalize_trace_steps(raw: Any) -> Optional[List[Dict[str, Any]]]:
             text = item.get("text")
             if not isinstance(text, str) or not text:
                 continue
+            text = _strip_leaked_message_id(text)
+            if not text:
+                continue
             steps.append({"type": kind, "text": text})
         elif kind == "tool_call":
             name = str(item.get("name") or "").strip()
@@ -166,6 +179,149 @@ def _normalize_trace_steps(raw: Any) -> Optional[List[Dict[str, Any]]]:
                 "result": result,
             })
     return steps or None
+
+
+def _normalize_history_entry(
+    item: Any,
+    depth: int = 0,
+) -> Optional[Dict[str, Any]]:
+    """整理一条主线消息；提炼消息的 ``sourceMsg`` 树会递归整理。"""
+    if not isinstance(item, dict):
+        return None
+    role = str(item.get("role") or "").strip()
+    content = str(item.get("content") or "")
+    if role in ("ai", "assistant"):
+        content = _strip_leaked_message_id(content)
+    if not role or not content:
+        return None
+    entry: Dict[str, Any] = {
+        "id": str(item.get("id") or uuid.uuid4()),
+        "timestamp": str(item.get("timestamp") or ""),
+        "role": role,
+        "content": content,
+    }
+    raw_options = item.get("options")
+    if isinstance(raw_options, list):
+        options = [
+            str(option).strip()
+            for option in raw_options
+            if str(option).strip()
+        ]
+        if options:
+            entry["options"] = options
+            entry["answered"] = bool(item.get("answered", False))
+    if item.get("turn_id"):
+        entry["turn_id"] = str(item["turn_id"])
+    if item.get("hidden"):
+        entry["hidden"] = True
+    for key in (
+        "kind",
+        "archive_id",
+        "brief",
+        "event_id",
+        "task_id",
+        "tool_call_id",
+        "tool_name",
+        "tool_call_reasoning",
+        "tool_call_reasoning_field",
+        "instruction",
+    ):
+        if item.get(key):
+            entry[key] = str(item[key])
+    if isinstance(item.get("tool_arguments"), dict):
+        entry["tool_arguments"] = dict(item["tool_arguments"])
+    if item.get("content_count") is not None:
+        try:
+            entry["content_count"] = int(item["content_count"])
+        except (TypeError, ValueError):
+            pass
+    # 兼容旧数据：后台任务输出曾经以 system 角色保存，读取时归为后台数据，
+    # 避免把分支结果 / 定时任务结果 / 日历提醒送进 system。
+    if (
+        entry.get("role") == "system"
+        and entry.get("kind") in BACKGROUND_EVENT_KINDS
+    ):
+        entry["role"] = "user"
+    steps = _normalize_trace_steps(item.get("steps"))
+    if steps:
+        entry["steps"] = steps
+    reasoning = item.get("reasoning")
+    if isinstance(reasoning, str) and reasoning:
+        entry["reasoning"] = reasoning
+        entry["reasoning_field"] = str(
+            item.get("reasoning_field") or "reasoning_content"
+        )
+    # 提炼消息：原消息按树形嵌套保存在 sourceMsg 里（递归）。
+    raw_sources = item.get("sourceMsg")
+    if isinstance(raw_sources, list) and depth < 20:
+        sources: List[Dict[str, Any]] = []
+        for raw_source in raw_sources:
+            normalized = _normalize_history_entry(raw_source, depth + 1)
+            if normalized is not None:
+                sources.append(normalized)
+        if sources:
+            entry["sourceMsg"] = sources
+    return entry
+
+
+def _iter_source_messages(entry: Any, depth: int = 0):
+    """深度优先遍历一条消息的 sourceMsg 树，逐条产出被提炼掉的原消息。
+
+    与 _normalize_history_entry 共用 20 层深度上限，避免异常数据导致无限递归。
+    """
+    if not isinstance(entry, dict) or depth >= 20:
+        return
+    sources = entry.get("sourceMsg")
+    if not isinstance(sources, list):
+        return
+    for source in sources:
+        if not isinstance(source, dict):
+            continue
+        yield {
+            "content": str(source.get("content", "")),
+            "role": str(source.get("role", "unknown")),
+            "timestamp": str(source.get("timestamp", "")),
+            "depth": depth + 1,
+            "summary_id": str(entry.get("id", "")),
+            "summary_brief": str(entry.get("brief", "")),
+        }
+        yield from _iter_source_messages(source, depth + 1)
+
+
+def _clean_message_token(raw: Any) -> str:
+    """去掉模型复制消息编号时可能带上的装饰符。"""
+    text = str(raw or "").strip()
+    text = re.sub(
+        r"^(?:消息\s*ID\s*[:：]|消息ID\s*[:：]|msg\s*[:：])",
+        "",
+        text,
+        flags=re.I,
+    )
+    return text.strip().strip("[]【】<>#\"'“”‘’ \t\r\n").strip()
+
+
+def _resolve_message_position(history: List[Dict[str, Any]], token: str) -> int:
+    """按完整 id 或唯一前缀找到顶层消息的位置。"""
+    needle = _clean_message_token(token).lower()
+    if not needle:
+        raise ValueError("消息编号不能为空")
+    exact = [
+        index
+        for index, entry in enumerate(history)
+        if str(entry.get("id") or "").lower() == needle
+    ]
+    if exact:
+        return exact[0]
+    matches = [
+        index
+        for index, entry in enumerate(history)
+        if str(entry.get("id") or "").lower().startswith(needle)
+    ]
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        raise ValueError(f"消息编号前缀不唯一：{token}")
+    raise ValueError(f"找不到消息：{token}")
 
 
 def _split_sections(text: str) -> Dict[str, List[str]]:
@@ -410,64 +566,9 @@ class MemoryManager:
             return []
         history: List[Dict[str, Any]] = []
         for item in messages:
-            if not isinstance(item, dict):
-                continue
-            role = str(item.get("role") or "").strip()
-            content = str(item.get("content") or "")
-            if not role or not content:
-                continue
-            entry: Dict[str, Any] = {
-                "id": str(item.get("id") or uuid.uuid4()),
-                "timestamp": str(item.get("timestamp") or ""),
-                "role": role,
-                "content": content,
-            }
-            raw_options = item.get("options")
-            if isinstance(raw_options, list):
-                options = [
-                    str(option).strip()
-                    for option in raw_options
-                    if str(option).strip()
-                ]
-                if options:
-                    entry["options"] = options
-                    entry["answered"] = bool(item.get("answered", False))
-            if item.get("turn_id"):
-                entry["turn_id"] = str(item["turn_id"])
-            if item.get("hidden"):
-                entry["hidden"] = True
-            for key in (
-                "kind",
-                "archive_id",
-                "brief",
-                "event_id",
-                "task_id",
-                "tool_call_id",
-                "tool_name",
-                "tool_call_reasoning",
-                "tool_call_reasoning_field",
-            ):
-                if item.get(key):
-                    entry[key] = str(item[key])
-            if isinstance(item.get("tool_arguments"), dict):
-                entry["tool_arguments"] = dict(item["tool_arguments"])
-            # 兼容旧数据：后台任务输出曾经以 system 角色保存，读取时归为后台数据，
-            # 避免把分支结果 / 定时任务结果 / 日历提醒送进 system。
-            if (
-                entry.get("role") == "system"
-                and entry.get("kind") in BACKGROUND_EVENT_KINDS
-            ):
-                entry["role"] = "user"
-            steps = _normalize_trace_steps(item.get("steps"))
-            if steps:
-                entry["steps"] = steps
-            reasoning = item.get("reasoning")
-            if isinstance(reasoning, str) and reasoning:
-                entry["reasoning"] = reasoning
-                entry["reasoning_field"] = str(
-                    item.get("reasoning_field") or "reasoning_content"
-                )
-            history.append(entry)
+            entry = _normalize_history_entry(item)
+            if entry is not None:
+                history.append(entry)
         return history
 
     def _write_main_history(self, history: List[Dict[str, Any]]) -> None:
@@ -526,6 +627,8 @@ class MemoryManager:
         with self._lock:
             if role == "user" and not hidden:
                 self._mark_pending_ask_answered()
+            if role in ("ai", "assistant"):
+                content = _strip_leaked_message_id(content)
             entry = self._new_entry(role, content)
             if turn_id:
                 entry["turn_id"] = turn_id
@@ -557,7 +660,7 @@ class MemoryManager:
     ) -> Dict[str, Any]:
         """记录一次提问；用户回答后由 append_message 标记为已答"""
         with self._lock:
-            entry = self._new_entry("ai", question)
+            entry = self._new_entry("ai", _strip_leaked_message_id(question))
             entry["options"] = list(options)
             entry["answered"] = False
             if turn_id:
@@ -581,6 +684,133 @@ class MemoryManager:
                 entry["answered"] = True
                 return
 
+    # ------------------------- 消息提炼（树形原消息） -------------------------
+    def resolve_distill_targets(self, message_ids: List[str]) -> Dict[str, Any]:
+        """校验要提炼的消息：必须是顶层消息里连续的一段。
+
+        返回 ``start`` / ``end``（顶层下标）、按历史顺序排列的 ``entries``
+        与 ``ids``；校验失败抛 ``ValueError``。
+        """
+        with self._lock:
+            history = self.memory_data.get("chat_history", [])
+            if not isinstance(history, list):
+                raise ValueError("对话历史不可用")
+            positions: List[int] = []
+            seen = set()
+            for raw in message_ids or []:
+                token = _clean_message_token(raw).lower()
+                if not token or token in seen:
+                    continue
+                seen.add(token)
+                position = _resolve_message_position(history, raw)
+                positions.append(position)
+            if not positions:
+                raise ValueError("没有可提炼的消息")
+            positions.sort()
+            if positions != list(range(positions[0], positions[-1] + 1)):
+                raise ValueError(
+                    "只能提炼连续的一段消息；请选择相邻的消息编号"
+                )
+            entries = [history[index] for index in positions]
+            return {
+                "start": positions[0],
+                "end": positions[-1],
+                "entries": entries,
+                "ids": [str(entry.get("id") or "") for entry in entries],
+            }
+
+    def resolve_distill_range(
+        self,
+        keep_latest: int = 0,
+    ) -> Dict[str, Any]:
+        """按「最后保留几条」选出要提炼的前缀连续消息。
+
+        消息编号是程序内部使用的，不需要（也不应该）交给模型处理。
+        """
+        try:
+            latest = int(keep_latest)
+        except (TypeError, ValueError) as e:
+            raise ValueError(
+                "keep_latest 必须是非负整数"
+            ) from e
+        if latest < 0:
+            raise ValueError("keep_latest 不能为负数")
+        with self._lock:
+            history = self.memory_data.get("chat_history", [])
+            if not isinstance(history, list):
+                raise ValueError("对话历史不可用")
+            total = len(history)
+            start = 0
+            end = total - latest - 1
+            if total == 0 or start > end:
+                raise ValueError(
+                    f"没有可提炼的消息：主线共 {total} 条，"
+                    f"保留最后 {latest} 条后为空"
+                )
+            entries = history[start:end + 1]
+            return {
+                "start": start,
+                "end": end,
+                "entries": entries,
+                "ids": [str(entry.get("id") or "") for entry in entries],
+            }
+
+    def distill_messages(
+        self,
+        message_ids: List[str],
+        summary: str,
+        *,
+        reasoning: str = "",
+        reasoning_field: str = "",
+        instruction: str = "",
+        content_count: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """用提炼结果替换连续的一段顶层消息。
+
+        原消息完整保留在新消息的 ``sourceMsg`` 里（可多层嵌套），顶层只留下
+        提炼后的摘要，模型上下文与压缩估算都只看得到摘要。``summary`` /
+        ``instruction`` 由调用方生成，``content_count`` 记录这次提炼覆盖的原消息数量。
+        """
+        text = str(summary or "").strip()
+        text = _strip_leaked_message_id(text).strip()
+        if not text:
+            raise ValueError("提炼结果不能为空")
+        with self._lock:
+            target = self.resolve_distill_targets(message_ids)
+            history = self.memory_data.get("chat_history", [])
+            entry = self._new_entry("ai", text)
+            entry["kind"] = "distill"
+            if instruction:
+                entry["instruction"] = str(instruction)
+            try:
+                count_value = (
+                    len(target["entries"])
+                    if content_count is None
+                    else int(content_count)
+                )
+            except (TypeError, ValueError):
+                count_value = len(target["entries"])
+            if count_value < 0:
+                raise ValueError("content_count 不能为负数")
+            entry["content_count"] = count_value
+            entry["sourceMsg"] = copy.deepcopy(target["entries"])
+            steps: List[Dict[str, Any]] = []
+            if reasoning:
+                steps.append({"type": "thinking", "text": str(reasoning)})
+            steps.append({"type": "message", "text": text})
+            normalized = _normalize_trace_steps(steps)
+            if normalized:
+                entry["steps"] = normalized
+            if reasoning:
+                entry["reasoning"] = str(reasoning)
+                entry["reasoning_field"] = str(
+                    reasoning_field or "reasoning_content"
+                )
+            history[target["start"]:target["end"] + 1] = [entry]
+            self.memory_data["chat_history"] = history
+            self._save_history()
+            return entry
+
     def append_chat(self, user_message: str, ai_response: str = "") -> List[Dict[str, Any]]:
         """添加一轮对话：分别记录用户消息和 AI 回复"""
         with self._lock:
@@ -589,7 +819,12 @@ class MemoryManager:
                 self._mark_pending_ask_answered()
                 entries.append(self._new_entry("user", user_message))
             if ai_response:
-                entries.append(self._new_entry("ai", ai_response))
+                entries.append(
+                    self._new_entry(
+                        "ai",
+                        _strip_leaked_message_id(ai_response),
+                    )
+                )
             if entries:
                 self.memory_data.setdefault("chat_history", []).extend(entries)
                 self._save_history()
@@ -659,6 +894,35 @@ class MemoryManager:
             if limit is None or limit <= 0:
                 return list(history)
             return list(history[-limit:])
+
+    def search_source_messages(
+        self,
+        query: str,
+        limit: int = 10,
+    ) -> List[Dict]:
+        """在提炼消息的 sourceMsg 树里检索被提炼掉的原消息。
+
+        distill 之后原文沉进 sourceMsg，顶层只剩一条摘要；而
+        get_recent_history 是纯切片，搜不到树里的内容。这个方法补上
+        这个洞，让被提炼掉的原文还能被召回。
+        """
+        needle = str(query or "").strip().lower()
+        if not needle:
+            return []
+        limit = max(1, limit)
+        with self._lock:
+            history = list(self.memory_data.get("chat_history") or [])
+        results: List[Dict[str, Any]] = []
+        # 从最近的消息往前找：越近的原文越可能还有用。
+        for entry in reversed(history):
+            if len(results) >= limit:
+                break
+            for found in _iter_source_messages(entry):
+                if needle in found["content"].lower():
+                    results.append(found)
+                    if len(results) >= limit:
+                        break
+        return results
 
     def get_visible_history(
         self,

@@ -353,7 +353,7 @@ class MemoryCompressor:
             return fallback
 
         started = time.monotonic()
-        logger.info("归档模型请求 -> messages=%d", len(victims))
+        logger.info("归档模型请求 -> messages=%d tools=0", len(victims))
         try:
             messages = [
                 {"role": "system", "content": ARCHIVE_SYSTEM_PROMPT},

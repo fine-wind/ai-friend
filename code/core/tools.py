@@ -1,25 +1,26 @@
 """
 内置工具注册表
 
-这些工具供 LLM 通过 function calling 调用：
-    - get_current_time       当前时间
-    - wait                   等待指定毫秒数
-    - search_memory          搜索记忆和对话历史
-    - save_memory            保存用户重要信息
-    - get_user_profile       用户资料与当前上下文
-    - search_knowledge_base  本地知识库语义检索（RAG）
-    - search_deep_memory     在深度记忆归档中按层级检索
-    - list_files             查看工作空间文件列表
-    - read_file              读取工作空间文件
-    - write_file             写入工作空间文件
-    - edit_file              编辑工作空间文件
-    - run_command            在工作空间中执行命令
+所有工具按类型分组，每个分组由一个方法返回 ``ToolGroup``（工具定义 + 处理函数）：
+
+    - 时间工具（time）        get_current_time / wait
+    - 记忆工具（memory）      search_memory / save_memory / get_user_profile
+    - 知识库工具（knowledge） search_knowledge_base / search_deep_memory
+    - 工作空间（workspace）   list_files / read_file / write_file / edit_file / run_command
+    - 日历工具（calendar）    add / list / update / delete_calendar_event
+    - 定时任务（tasks）       add / list / update / delete_scheduled_task
+    - 对话工具（conversation）distill（提炼，仅主线可用）
+    - 主线控制（mainline）    delegate_task / ask_user（仅主线可用）
+
+这些工具供 LLM 通过 function calling 调用。主线可以使用全部工具；分叉可以使用除
+主线专属工具（delegate_task / ask_user / distill）之外的全部工具。
 """
 
 import json
 import time
+from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .logging_utils import elapsed_ms, get_logger, preview
 from .memory import MemoryManager
@@ -27,6 +28,61 @@ from .memory import MemoryManager
 logger = get_logger("tools")
 
 MAX_WAIT_MS = 120000
+
+DELEGATE_TOOL_NAME = "delegate_task"
+ASK_TOOL_NAME = "ask_user"
+DISTILL_TOOL_NAME = "distill"
+
+DISTILL_DEFAULT_KEEP_LATEST = 4
+
+
+@dataclass
+class ToolGroup:
+    """一组同类型工具：定义与处理函数放在一起。"""
+
+    name: str
+    definitions: List[Dict[str, Any]] = field(default_factory=list)
+    handlers: Dict[str, Callable[[Dict[str, Any]], Dict[str, Any]]] = field(
+        default_factory=dict
+    )
+    mainline_only: bool = False
+
+
+def _tool(
+    name: str,
+    description: str,
+    properties: Optional[Dict[str, Any]] = None,
+    required: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    parameters: Dict[str, Any] = {
+        "type": "object",
+        "properties": properties or {},
+    }
+    if required:
+        parameters["required"] = list(required)
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": description,
+            "parameters": parameters,
+        },
+    }
+
+
+def parse_ask(arguments: Dict[str, Any]) -> Optional[Tuple[str, List[str]]]:
+    """校验 ask_user 参数：返回 (question, options) 或 None。"""
+    question = str(arguments.get("question") or "").strip()[:500]
+    raw_options = arguments.get("options")
+    options: List[str] = []
+    if isinstance(raw_options, list):
+        for item in raw_options:
+            text = str(item or "").strip()[:100]
+            if text and text not in options:
+                options.append(text)
+    if not question or len(options) < 2:
+        return None
+    return question, options[:6]
 
 
 class ToolRegistry:
@@ -40,6 +96,7 @@ class ToolRegistry:
         workspace: Optional[Any] = None,
         calendar: Optional[Any] = None,
         tasks: Optional[Any] = None,
+        llm_provider: Optional[Callable[[], Optional[Any]]] = None,
     ) -> None:
         self.memory = memory
         self.rag = rag
@@ -47,534 +104,44 @@ class ToolRegistry:
         self.workspace = workspace
         self.calendar = calendar
         self.tasks = tasks
+        # 返回当前 LLM 适配器的回调，供需要调用模型的工具使用。
+        self.llm_provider = llm_provider
 
-    def definitions(self) -> List[Dict[str, Any]]:
-        """OpenAI 风格的 tools 定义"""
-        tools: List[Dict[str, Any]] = [
-            {
-                "type": "function",
-                "function": {
-                    "name": "get_current_time",
-                    "description": "获取当前本地日期、时间和时区。当用户询问现在几点、今天日期等时使用。",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {},
-                    },
-                },
-            },
-            {
-                "type": "function",
-                "function": {
-                    "name": "wait",
-                    "description": (
-                        "等待指定毫秒数后再继续，用于需要等待外部任务或控制执行节奏的长时间任务。"
-                        "单次最多等待 120000 毫秒（2 分钟）；需要更久时可以分多次调用。"
-                    ),
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "milliseconds": {
-                                "type": "integer",
-                                "description": "要等待的毫秒数，例如 5000 表示等待 5 秒",
-                            },
-                        },
-                        "required": ["milliseconds"],
-                    },
-                },
-            },
-            {
-                "type": "function",
-                "function": {
-                    "name": "search_memory",
-                    "description": "搜索已保存的用户记忆和过去的对话记录。当需要回忆用户偏好、过去聊过的内容时使用。",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "query": {
-                                "type": "string",
-                                "description": "搜索关键词或短语",
-                            },
-                            "limit": {
-                                "type": "integer",
-                                "description": "最多返回多少条结果，默认 5",
-                            },
-                        },
-                        "required": ["query"],
-                    },
-                },
-            },
-            {
-                "type": "function",
-                "function": {
-                    "name": "save_memory",
-                    "description": "保存一条关于用户的重要事实或偏好，供以后对话使用。当用户明确让你记住某事时使用。",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "content": {
-                                "type": "string",
-                                "description": "要记住的内容，尽量简洁",
-                            },
-                        },
-                        "required": ["content"],
-                    },
-                },
-            },
-            {
-                "type": "function",
-                "function": {
-                    "name": "get_user_profile",
-                    "description": "获取用户 ID、偏好、当前情绪和对话主题等资料。",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {},
-                    },
-                },
-            },
+    def set_llm_provider(
+        self, llm_provider: Optional[Callable[[], Optional[Any]]]
+    ) -> None:
+        self.llm_provider = llm_provider
+
+    # ------------------------- 分组 -------------------------
+    def groups(self) -> List[ToolGroup]:
+        """全部工具分组；每组由独立方法返回。"""
+        return [
+            self._time_tools(),
+            self._memory_tools(),
+            self._knowledge_tools(),
+            self._workspace_tools(),
+            self._calendar_tools(),
+            self._scheduled_task_tools(),
+            self._conversation_tools(),
+            self._mainline_control_tools(),
         ]
 
-        if self.rag is not None:
-            tools.append({
-                "type": "function",
-                "function": {
-                    "name": "search_knowledge_base",
-                    "description": "在本地知识库中进行语义检索。当用户询问知识库、文档或资料中的内容时使用。",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "query": {
-                                "type": "string",
-                                "description": "检索问题或关键词",
-                            },
-                            "top_k": {
-                                "type": "integer",
-                                "description": "返回结果数量，默认 3",
-                            },
-                        },
-                        "required": ["query"],
-                    },
-                },
-            })
-
-        if self.deep_memory is not None:
-            tools.append({
-                "type": "function",
-                "function": {
-                    "name": "search_deep_memory",
-                    "description": (
-                        "在深度记忆归档中检索较早的主线信息。先用 brief 或 overview 了解概况，"
-                        "信息不足时再逐级取 detail 或 raw；最后按 "
-                        "简要 → 概况 → 详细 → 原生数据 的层次统一汇总。"
-                    ),
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "query": {
-                                "type": "string",
-                                "description": "要找的内容或关键词",
-                            },
-                            "level": {
-                                "type": "string",
-                                "enum": ["brief", "overview", "detail", "raw"],
-                                "description": "取哪一层：简要 / 概况 / 详细 / 原生数据，默认 overview",
-                            },
-                            "top_k": {
-                                "type": "integer",
-                                "description": "最多返回多少条归档，默认 3",
-                            },
-                        },
-                        "required": ["query"],
-                    },
-                },
-            })
-
-        if self.workspace is not None:
-            tools.extend([
-                {
-                    "type": "function",
-                    "function": {
-                        "name": "list_files",
-                        "description": "列出工作空间中的文件和目录。路径相对于工作空间根目录。",
-                        "parameters": {
-                            "type": "object",
-                            "properties": {
-                                "path": {
-                                    "type": "string",
-                                    "description": "目录或文件路径，默认 .",
-                                },
-                                "recursive": {
-                                    "type": "boolean",
-                                    "description": "是否递归列出子目录，默认 false",
-                                },
-                                "max_results": {
-                                    "type": "integer",
-                                    "description": "最多返回多少项，默认 200",
-                                },
-                            },
-                        },
-                    },
-                },
-                {
-                    "type": "function",
-                    "function": {
-                        "name": "read_file",
-                        "description": "读取工作空间中的文本文件。",
-                        "parameters": {
-                            "type": "object",
-                            "properties": {
-                                "path": {
-                                    "type": "string",
-                                    "description": "文件路径，相对于工作空间根目录",
-                                },
-                                "max_chars": {
-                                    "type": "integer",
-                                    "description": "最多返回多少个字符，默认 20000",
-                                },
-                            },
-                            "required": ["path"],
-                        },
-                    },
-                },
-                {
-                    "type": "function",
-                    "function": {
-                        "name": "write_file",
-                        "description": "把内容写入工作空间文件；默认不覆盖已存在的文件。",
-                        "parameters": {
-                            "type": "object",
-                            "properties": {
-                                "path": {
-                                    "type": "string",
-                                    "description": "文件路径，相对于工作空间根目录",
-                                },
-                                "content": {
-                                    "type": "string",
-                                    "description": "要写入的完整内容",
-                                },
-                                "overwrite": {
-                                    "type": "boolean",
-                                    "description": "文件已存在时是否覆盖，默认 false",
-                                },
-                            },
-                            "required": ["path", "content"],
-                        },
-                    },
-                },
-                {
-                    "type": "function",
-                    "function": {
-                        "name": "edit_file",
-                        "description": "把工作空间文件中的一段文本替换成新文本。",
-                        "parameters": {
-                            "type": "object",
-                            "properties": {
-                                "path": {
-                                    "type": "string",
-                                    "description": "文件路径，相对于工作空间根目录",
-                                },
-                                "old_string": {
-                                    "type": "string",
-                                    "description": "要替换的原文；必须能唯一匹配，或用 replace_all",
-                                },
-                                "new_string": {
-                                    "type": "string",
-                                    "description": "替换后的文本",
-                                },
-                                "replace_all": {
-                                    "type": "boolean",
-                                    "description": "是否替换所有匹配项，默认 false",
-                                },
-                            },
-                            "required": ["path", "old_string", "new_string"],
-                        },
-                    },
-                },
-                {
-                    "type": "function",
-                    "function": {
-                        "name": "run_command",
-                        "description": (
-                            "在工作空间中执行 shell 命令并返回输出。"
-                            "命令仍可访问容器内其他路径，只应在可信环境使用。"
-                        ),
-                        "parameters": {
-                            "type": "object",
-                            "properties": {
-                                "command": {
-                                    "type": "string",
-                                    "description": "要执行的命令",
-                                },
-                                "cwd": {
-                                    "type": "string",
-                                    "description": "工作目录，相对于工作空间根目录，默认 .",
-                                },
-                                "timeout_seconds": {
-                                    "type": "integer",
-                                    "description": "超时秒数，默认 30，最大 120",
-                                },
-                            },
-                            "required": ["command"],
-                        },
-                    },
-                },
-            ])
-
-        if self.calendar is not None:
-            tools.extend([
-                {
-                    "type": "function",
-                    "function": {
-                        "name": "add_calendar_event",
-                        "description": (
-                            "在日历里记录一个日期事项，例如约会、生日、截止日期。"
-                            "remind_minutes 控制提前多少分钟推送到主线，0 表示不提醒。"
-                        ),
-                        "parameters": {
-                            "type": "object",
-                            "properties": {
-                                "title": {
-                                    "type": "string",
-                                    "description": "事项标题",
-                                },
-                                "date": {
-                                    "type": "string",
-                                    "description": "日期，格式 YYYY-MM-DD",
-                                },
-                                "time": {
-                                    "type": "string",
-                                    "description": "可选，开始时间 HH:MM；不填表示全天",
-                                },
-                                "notes": {
-                                    "type": "string",
-                                    "description": "可选备注",
-                                },
-                                "remind_minutes": {
-                                    "type": "integer",
-                                    "description": (
-                                        "可选，提前多少分钟提醒，默认 15；"
-                                        "0 表示不提醒，不设上限"
-                                    ),
-                                },
-                            },
-                            "required": ["title", "date"],
-                        },
-                    },
-                },
-                {
-                    "type": "function",
-                    "function": {
-                        "name": "list_calendar_events",
-                        "description": "查看日历事项，可按日期范围或关键词筛选。",
-                        "parameters": {
-                            "type": "object",
-                            "properties": {
-                                "start": {
-                                    "type": "string",
-                                    "description": "可选，开始日期 YYYY-MM-DD",
-                                },
-                                "end": {
-                                    "type": "string",
-                                    "description": "可选，结束日期 YYYY-MM-DD",
-                                },
-                                "query": {
-                                    "type": "string",
-                                    "description": "可选，按标题或备注搜索",
-                                },
-                                "limit": {
-                                    "type": "integer",
-                                    "description": "最多返回多少条，默认 50",
-                                },
-                            },
-                        },
-                    },
-                },
-                {
-                    "type": "function",
-                    "function": {
-                        "name": "update_calendar_event",
-                        "description": "修改日历里已有的事项；只传需要修改的字段。",
-                        "parameters": {
-                            "type": "object",
-                            "properties": {
-                                "id": {
-                                    "type": "string",
-                                    "description": "事项 ID",
-                                },
-                                "title": {"type": "string", "description": "新标题"},
-                                "date": {
-                                    "type": "string",
-                                    "description": "新日期 YYYY-MM-DD",
-                                },
-                                "time": {
-                                    "type": "string",
-                                    "description": "新时间 HH:MM；传空字符串表示改为全天",
-                                },
-                                "notes": {"type": "string", "description": "新备注"},
-                                "remind_minutes": {
-                                    "type": "integer",
-                                    "description": "新提醒提前量（分钟），0 表示不提醒",
-                                },
-                            },
-                            "required": ["id"],
-                        },
-                    },
-                },
-                {
-                    "type": "function",
-                    "function": {
-                        "name": "delete_calendar_event",
-                        "description": "删除日历里的一个事项。",
-                        "parameters": {
-                            "type": "object",
-                            "properties": {
-                                "id": {
-                                    "type": "string",
-                                    "description": "事项 ID",
-                                },
-                            },
-                            "required": ["id"],
-                        },
-                    },
-                },
-            ])
-
-        if self.tasks is not None:
-            tools.extend([
-                {
-                    "type": "function",
-                    "function": {
-                        "name": "add_scheduled_task",
-                        "description": (
-                            "创建一个定时任务，到点后让 AI 在独立上下文里执行任务内容。"
-                            "例如每天早上的天气提醒。"
-                        ),
-                        "parameters": {
-                            "type": "object",
-                            "properties": {
-                                "name": {
-                                    "type": "string",
-                                    "description": "任务名称，例如「早上查天气」",
-                                },
-                                "prompt": {
-                                    "type": "string",
-                                    "description": "到点后要执行的任务内容",
-                                },
-                                "schedule": {
-                                    "type": "string",
-                                    "enum": ["daily", "weekly", "once", "interval"],
-                                    "description": (
-                                        "重复方式：daily 每天、weekly 每周、"
-                                        "once 一次性、interval 每隔 N 分钟"
-                                    ),
-                                },
-                                "time": {
-                                    "type": "string",
-                                    "description": "daily/weekly/once 的执行时间 HH:MM",
-                                },
-                                "weekdays": {
-                                    "type": "array",
-                                    "items": {"type": "integer"},
-                                    "description": (
-                                        "weekly 使用，1=周一 … 7=周日，例如 [1,3,5]"
-                                    ),
-                                },
-                                "date": {
-                                    "type": "string",
-                                    "description": "once 使用，日期 YYYY-MM-DD",
-                                },
-                                "interval_minutes": {
-                                    "type": "integer",
-                                    "description": "interval 使用，间隔分钟数（1-10080）",
-                                },
-                                "notify_chat": {
-                                    "type": "boolean",
-                                    "description": "执行后是否把结果写入聊天，默认 true",
-                                },
-                                "enabled": {
-                                    "type": "boolean",
-                                    "description": "是否启用，默认 true",
-                                },
-                            },
-                            "required": ["name", "prompt", "schedule"],
-                        },
-                    },
-                },
-                {
-                    "type": "function",
-                    "function": {
-                        "name": "list_scheduled_tasks",
-                        "description": "查看已创建的定时任务、下次执行时间和最近一次结果。",
-                        "parameters": {
-                            "type": "object",
-                            "properties": {},
-                        },
-                    },
-                },
-                {
-                    "type": "function",
-                    "function": {
-                        "name": "update_scheduled_task",
-                        "description": "修改定时任务；只传需要修改的字段。",
-                        "parameters": {
-                            "type": "object",
-                            "properties": {
-                                "id": {"type": "string", "description": "任务 ID"},
-                                "name": {"type": "string", "description": "新名称"},
-                                "prompt": {"type": "string", "description": "新任务内容"},
-                                "schedule": {
-                                    "type": "string",
-                                    "enum": ["daily", "weekly", "once", "interval"],
-                                    "description": "新的重复方式",
-                                },
-                                "time": {
-                                    "type": "string",
-                                    "description": "新的执行时间 HH:MM",
-                                },
-                                "weekdays": {
-                                    "type": "array",
-                                    "items": {"type": "integer"},
-                                    "description": "weekly 的星期列表，1=周一 … 7=周日",
-                                },
-                                "date": {
-                                    "type": "string",
-                                    "description": "once 的新日期 YYYY-MM-DD",
-                                },
-                                "interval_minutes": {
-                                    "type": "integer",
-                                    "description": "interval 的间隔分钟数",
-                                },
-                                "notify_chat": {
-                                    "type": "boolean",
-                                    "description": "执行后是否写入聊天",
-                                },
-                                "enabled": {
-                                    "type": "boolean",
-                                    "description": "是否启用",
-                                },
-                            },
-                            "required": ["id"],
-                        },
-                    },
-                },
-                {
-                    "type": "function",
-                    "function": {
-                        "name": "delete_scheduled_task",
-                        "description": "删除一个定时任务。",
-                        "parameters": {
-                            "type": "object",
-                            "properties": {
-                                "id": {"type": "string", "description": "任务 ID"},
-                            },
-                            "required": ["id"],
-                        },
-                    },
-                },
-            ])
-
+    def definitions(self, mainline: bool = False) -> List[Dict[str, Any]]:
+        """OpenAI 风格的 tools 定义；主线模式会额外包含主线专属工具。"""
+        tools: List[Dict[str, Any]] = []
+        for group in self.groups():
+            if group.mainline_only and not mainline:
+                continue
+            tools.extend(group.definitions)
         return tools
 
-    def execute(self, name: str, arguments: Dict[str, Any]) -> str:
+    def execute(
+        self,
+        name: str,
+        arguments: Dict[str, Any],
+        *,
+        mainline: bool = True,
+    ) -> str:
         """执行工具并返回 JSON 字符串；异常也会转成 JSON 错误"""
         started = time.monotonic()
         logger.info(
@@ -585,40 +152,21 @@ class ToolRegistry:
         try:
             if not isinstance(arguments, dict):
                 arguments = {}
-            handlers = {
-                "get_current_time": self._get_current_time,
-                "wait": self._wait,
-                "search_memory": self._search_memory,
-                "save_memory": self._save_memory,
-                "get_user_profile": self._get_user_profile,
-                "search_knowledge_base": self._search_knowledge_base,
-                "search_deep_memory": self._search_deep_memory,
-                "list_files": self._list_files,
-                "read_file": self._read_file,
-                "write_file": self._write_file,
-                "edit_file": self._edit_file,
-                "run_command": self._run_command,
-            }
-            if self.calendar is not None:
-                handlers.update({
-                    "add_calendar_event": self._add_calendar_event,
-                    "list_calendar_events": self._list_calendar_events,
-                    "update_calendar_event": self._update_calendar_event,
-                    "delete_calendar_event": self._delete_calendar_event,
-                })
-            if self.tasks is not None:
-                handlers.update({
-                    "add_scheduled_task": self._add_scheduled_task,
-                    "list_scheduled_tasks": self._list_scheduled_tasks,
-                    "update_scheduled_task": self._update_scheduled_task,
-                    "delete_scheduled_task": self._delete_scheduled_task,
-                })
-            handler = handlers.get(name)
-            if handler is None:
+            target: Optional[ToolGroup] = None
+            for group in self.groups():
+                if name in group.handlers:
+                    target = group
+                    break
+            if target is None:
                 result = {"ok": False, "error": f"未知工具：{name}"}
                 logger.warning("工具不存在：%s", name)
+            elif target.mainline_only and not mainline:
+                result = {
+                    "ok": False,
+                    "error": f"{name} 只能在主线使用",
+                }
             else:
-                result = handler(arguments)
+                result = target.handlers[name](arguments)
         except Exception as e:
             logger.exception("工具执行失败：%s", name)
             result = {"ok": False, "error": str(e)}
@@ -633,7 +181,541 @@ class ToolRegistry:
         logger.debug("工具结果预览：%s", preview(text, 500))
         return text
 
-    # ------------------------- 工具实现 -------------------------
+    # ------------------------- 分组：时间 / 记忆 -------------------------
+    def _time_tools(self) -> ToolGroup:
+        return ToolGroup(
+            name="time",
+            definitions=[
+                _tool(
+                    "get_current_time",
+                    "获取当前本地日期、时间和时区。当用户询问现在几点、今天日期等时使用。",
+                ),
+                _tool(
+                    "wait",
+                    "等待指定毫秒数后再继续，用于需要等待外部任务或控制执行节奏的长时间任务。"
+                    "单次最多等待 120000 毫秒（2 分钟）；需要更久时可以分多次调用。",
+                    {
+                        "milliseconds": {
+                            "type": "integer",
+                            "description": "要等待的毫秒数，例如 5000 表示等待 5 秒",
+                        },
+                    },
+                    ["milliseconds"],
+                ),
+            ],
+            handlers={
+                "get_current_time": self._get_current_time,
+                "wait": self._wait,
+            },
+        )
+
+    def _memory_tools(self) -> ToolGroup:
+        return ToolGroup(
+            name="memory",
+            definitions=[
+                _tool(
+                    "search_memory",
+                    "搜索已保存的用户记忆和过去的对话记录。当需要回忆用户偏好、过去聊过的内容时使用。",
+                    {
+                        "query": {
+                            "type": "string",
+                            "description": "搜索关键词或短语",
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "description": "最多返回多少条结果，默认 5",
+                        },
+                    },
+                    ["query"],
+                ),
+                _tool(
+                    "save_memory",
+                    "保存一条关于用户的重要事实或偏好，供以后对话使用。当用户明确让你记住某事时使用。",
+                    {
+                        "content": {
+                            "type": "string",
+                            "description": "要记住的内容，尽量简洁",
+                        },
+                    },
+                    ["content"],
+                ),
+                _tool(
+                    "get_user_profile",
+                    "获取用户 ID、偏好、当前情绪和对话主题等资料。",
+                ),
+            ],
+            handlers={
+                "search_memory": self._search_memory,
+                "save_memory": self._save_memory,
+                "get_user_profile": self._get_user_profile,
+            },
+        )
+
+    # ------------------------- 分组：知识库 -------------------------
+    def _knowledge_tools(self) -> ToolGroup:
+        definitions: List[Dict[str, Any]] = []
+        handlers: Dict[str, Callable[[Dict[str, Any]], Dict[str, Any]]] = {}
+        if self.rag is not None:
+            definitions.append(
+                _tool(
+                    "search_knowledge_base",
+                    "在本地知识库中进行语义检索。当用户询问知识库、文档或资料中的内容时使用。",
+                    {
+                        "query": {
+                            "type": "string",
+                            "description": "检索问题或关键词",
+                        },
+                        "top_k": {
+                            "type": "integer",
+                            "description": "返回结果数量，默认 3",
+                        },
+                    },
+                    ["query"],
+                )
+            )
+            handlers["search_knowledge_base"] = self._search_knowledge_base
+        if self.deep_memory is not None:
+            definitions.append(
+                _tool(
+                    "search_deep_memory",
+                    "在深度记忆归档中检索较早的主线信息。先用 brief 或 overview 了解概况，"
+                    "信息不足时再逐级取 detail 或 raw；最后按 "
+                    "简要 → 概况 → 详细 → 原生数据 的层次统一汇总。",
+                    {
+                        "query": {
+                            "type": "string",
+                            "description": "要找的内容或关键词",
+                        },
+                        "level": {
+                            "type": "string",
+                            "enum": ["brief", "overview", "detail", "raw"],
+                            "description": "取哪一层：简要 / 概况 / 详细 / 原生数据，默认 overview",
+                        },
+                        "top_k": {
+                            "type": "integer",
+                            "description": "最多返回多少条归档，默认 3",
+                        },
+                    },
+                    ["query"],
+                )
+            )
+            handlers["search_deep_memory"] = self._search_deep_memory
+        return ToolGroup("knowledge", definitions, handlers)
+
+    # ------------------------- 分组：工作空间 -------------------------
+    def _workspace_tools(self) -> ToolGroup:
+        if self.workspace is None:
+            return ToolGroup("workspace")
+        return ToolGroup(
+            name="workspace",
+            definitions=[
+                _tool(
+                    "list_files",
+                    "列出工作空间中的文件和目录。路径相对于工作空间根目录。",
+                    {
+                        "path": {
+                            "type": "string",
+                            "description": "目录或文件路径，默认 .",
+                        },
+                        "recursive": {
+                            "type": "boolean",
+                            "description": "是否递归列出子目录，默认 false",
+                        },
+                        "max_results": {
+                            "type": "integer",
+                            "description": "最多返回多少项，默认 200",
+                        },
+                    },
+                ),
+                _tool(
+                    "read_file",
+                    "读取工作空间中的文本文件。",
+                    {
+                        "path": {
+                            "type": "string",
+                            "description": "文件路径，相对于工作空间根目录",
+                        },
+                        "max_chars": {
+                            "type": "integer",
+                            "description": "最多返回多少个字符，默认 20000",
+                        },
+                    },
+                    ["path"],
+                ),
+                _tool(
+                    "write_file",
+                    "把内容写入工作空间文件；默认不覆盖已存在的文件。",
+                    {
+                        "path": {
+                            "type": "string",
+                            "description": "文件路径，相对于工作空间根目录",
+                        },
+                        "content": {
+                            "type": "string",
+                            "description": "要写入的完整内容",
+                        },
+                        "overwrite": {
+                            "type": "boolean",
+                            "description": "文件已存在时是否覆盖，默认 false",
+                        },
+                    },
+                    ["path", "content"],
+                ),
+                _tool(
+                    "edit_file",
+                    "把工作空间文件中的一段文本替换成新文本。",
+                    {
+                        "path": {
+                            "type": "string",
+                            "description": "文件路径，相对于工作空间根目录",
+                        },
+                        "old_string": {
+                            "type": "string",
+                            "description": "要替换的原文；必须能唯一匹配，或用 replace_all",
+                        },
+                        "new_string": {
+                            "type": "string",
+                            "description": "替换后的文本",
+                        },
+                        "replace_all": {
+                            "type": "boolean",
+                            "description": "是否替换所有匹配项，默认 false",
+                        },
+                    },
+                    ["path", "old_string", "new_string"],
+                ),
+                _tool(
+                    "run_command",
+                    "在工作空间中执行 shell 命令并返回输出。"
+                    "命令仍可访问容器内其他路径，只应在可信环境使用。",
+                    {
+                        "command": {
+                            "type": "string",
+                            "description": "要执行的命令",
+                        },
+                        "cwd": {
+                            "type": "string",
+                            "description": "工作目录，相对于工作空间根目录，默认 .",
+                        },
+                        "timeout_seconds": {
+                            "type": "integer",
+                            "description": "超时秒数，默认 30，最大 120",
+                        },
+                    },
+                    ["command"],
+                ),
+            ],
+            handlers={
+                "list_files": self._list_files,
+                "read_file": self._read_file,
+                "write_file": self._write_file,
+                "edit_file": self._edit_file,
+                "run_command": self._run_command,
+            },
+        )
+
+    # ------------------------- 分组：日历 -------------------------
+    def _calendar_tools(self) -> ToolGroup:
+        if self.calendar is None:
+            return ToolGroup("calendar")
+        return ToolGroup(
+            name="calendar",
+            definitions=[
+                _tool(
+                    "add_calendar_event",
+                    "在日历里记录一个日期事项，例如约会、生日、截止日期。"
+                    "remind_minutes 控制提前多少分钟推送到主线，0 表示不提醒。",
+                    {
+                        "title": {
+                            "type": "string",
+                            "description": "事项标题",
+                        },
+                        "date": {
+                            "type": "string",
+                            "description": "日期，格式 YYYY-MM-DD",
+                        },
+                        "time": {
+                            "type": "string",
+                            "description": "可选，开始时间 HH:MM；不填表示全天",
+                        },
+                        "notes": {
+                            "type": "string",
+                            "description": "可选备注",
+                        },
+                        "remind_minutes": {
+                            "type": "integer",
+                            "description": "可选，提前多少分钟提醒，默认 15；0 表示不提醒，不设上限",
+                        },
+                    },
+                    ["title", "date"],
+                ),
+                _tool(
+                    "list_calendar_events",
+                    "查看日历事项，可按日期范围或关键词筛选。",
+                    {
+                        "start": {
+                            "type": "string",
+                            "description": "可选，开始日期 YYYY-MM-DD",
+                        },
+                        "end": {
+                            "type": "string",
+                            "description": "可选，结束日期 YYYY-MM-DD",
+                        },
+                        "query": {
+                            "type": "string",
+                            "description": "可选，按标题或备注搜索",
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "description": "最多返回多少条，默认 50",
+                        },
+                    },
+                ),
+                _tool(
+                    "update_calendar_event",
+                    "修改日历里已有的事项；只传需要修改的字段。",
+                    {
+                        "id": {
+                            "type": "string",
+                            "description": "事项 ID",
+                        },
+                        "title": {"type": "string", "description": "新标题"},
+                        "date": {
+                            "type": "string",
+                            "description": "新日期 YYYY-MM-DD",
+                        },
+                        "time": {
+                            "type": "string",
+                            "description": "新时间 HH:MM；传空字符串表示改为全天",
+                        },
+                        "notes": {"type": "string", "description": "新备注"},
+                        "remind_minutes": {
+                            "type": "integer",
+                            "description": "新提醒提前量（分钟），0 表示不提醒",
+                        },
+                    },
+                    ["id"],
+                ),
+                _tool(
+                    "delete_calendar_event",
+                    "删除日历里的一个事项。",
+                    {
+                        "id": {
+                            "type": "string",
+                            "description": "事项 ID",
+                        },
+                    },
+                    ["id"],
+                ),
+            ],
+            handlers={
+                "add_calendar_event": self._add_calendar_event,
+                "list_calendar_events": self._list_calendar_events,
+                "update_calendar_event": self._update_calendar_event,
+                "delete_calendar_event": self._delete_calendar_event,
+            },
+        )
+
+    # ------------------------- 分组：定时任务 -------------------------
+    def _scheduled_task_tools(self) -> ToolGroup:
+        if self.tasks is None:
+            return ToolGroup("tasks")
+        return ToolGroup(
+            name="tasks",
+            definitions=[
+                _tool(
+                    "add_scheduled_task",
+                    "创建一个定时任务，到点后让 AI 在独立上下文里执行任务内容。"
+                    "例如每天早上的天气提醒。",
+                    {
+                        "name": {
+                            "type": "string",
+                            "description": "任务名称，例如「早上查天气」",
+                        },
+                        "prompt": {
+                            "type": "string",
+                            "description": "到点后要执行的任务内容",
+                        },
+                        "schedule": {
+                            "type": "string",
+                            "enum": ["daily", "weekly", "once", "interval"],
+                            "description": "重复方式：daily 每天、weekly 每周、once 一次性、interval 每隔 N 分钟",
+                        },
+                        "time": {
+                            "type": "string",
+                            "description": "daily/weekly/once 的执行时间 HH:MM",
+                        },
+                        "weekdays": {
+                            "type": "array",
+                            "items": {"type": "integer"},
+                            "description": "weekly 使用，1=周一 … 7=周日，例如 [1,3,5]",
+                        },
+                        "date": {
+                            "type": "string",
+                            "description": "once 使用，日期 YYYY-MM-DD",
+                        },
+                        "interval_minutes": {
+                            "type": "integer",
+                            "description": "interval 使用，间隔分钟数（1-10080）",
+                        },
+                        "notify_chat": {
+                            "type": "boolean",
+                            "description": "执行后是否把结果写入聊天，默认 true",
+                        },
+                        "enabled": {
+                            "type": "boolean",
+                            "description": "是否启用，默认 true",
+                        },
+                    },
+                    ["name", "prompt", "schedule"],
+                ),
+                _tool(
+                    "list_scheduled_tasks",
+                    "查看已创建的定时任务、下次执行时间和最近一次结果。",
+                ),
+                _tool(
+                    "update_scheduled_task",
+                    "修改定时任务；只传需要修改的字段。",
+                    {
+                        "id": {"type": "string", "description": "任务 ID"},
+                        "name": {"type": "string", "description": "新名称"},
+                        "prompt": {"type": "string", "description": "新任务内容"},
+                        "schedule": {
+                            "type": "string",
+                            "enum": ["daily", "weekly", "once", "interval"],
+                            "description": "新的重复方式",
+                        },
+                        "time": {
+                            "type": "string",
+                            "description": "新的执行时间 HH:MM",
+                        },
+                        "weekdays": {
+                            "type": "array",
+                            "items": {"type": "integer"},
+                            "description": "weekly 的星期列表，1=周一 … 7=周日",
+                        },
+                        "date": {
+                            "type": "string",
+                            "description": "once 的新日期 YYYY-MM-DD",
+                        },
+                        "interval_minutes": {
+                            "type": "integer",
+                            "description": "interval 的间隔分钟数",
+                        },
+                        "notify_chat": {
+                            "type": "boolean",
+                            "description": "执行后是否写入聊天",
+                        },
+                        "enabled": {
+                            "type": "boolean",
+                            "description": "是否启用",
+                        },
+                    },
+                    ["id"],
+                ),
+                _tool(
+                    "delete_scheduled_task",
+                    "删除一个定时任务。",
+                    {
+                        "id": {"type": "string", "description": "任务 ID"},
+                    },
+                    ["id"],
+                ),
+            ],
+            handlers={
+                "add_scheduled_task": self._add_scheduled_task,
+                "list_scheduled_tasks": self._list_scheduled_tasks,
+                "update_scheduled_task": self._update_scheduled_task,
+                "delete_scheduled_task": self._delete_scheduled_task,
+            },
+        )
+
+    # ------------------------- 分组：对话提炼 -------------------------
+    def _conversation_tools(self) -> ToolGroup:
+        return ToolGroup(
+            name="conversation",
+            definitions=[
+                _tool(
+                    DISTILL_TOOL_NAME,
+                    "把调用方已经生成好的提炼结果合并回主线。"
+                    "用 keep_latest 指定主线历史最后面保留多少条消息不提炼（默认 4），"
+                    "前面的连续消息会被 instruction 的提炼结果替换；"
+                    "原消息保存在 sourceMsg 原消息树里，可以继续对提炼结果再次提炼。",
+                    {
+                        "keep_latest": {
+                            "type": "integer",
+                            "description": "可选，主线历史最后面保留多少条消息不提炼，默认 4",
+                        },
+                        "instruction": {
+                            "type": "string",
+                            "description": (
+                                "必选，由调用方直接生成好的提炼结果（总结正文）。"
+                                "把这段内容合并到主线并替换被提炼的原消息。"
+                                "不要寒暄、不要标题、不要额外解释；保留关键事实、结论、决定、"
+                                "偏好、情绪和未决问题，简洁客观。"
+                            ),
+                        },
+                        "content_count": {
+                            "type": "integer",
+                            "description": (
+                                "这次提炼覆盖了多少条原消息（合并进 instruction 结果的消息数量），"
+                                "用于记录和展示"
+                            ),
+                        },
+                    },
+                    ["instruction", "content_count"],
+                )
+            ],
+            handlers={DISTILL_TOOL_NAME: self._distill},
+            mainline_only=True,
+        )
+
+    # ------------------------- 分组：主线控制 -------------------------
+    def _mainline_control_tools(self) -> ToolGroup:
+        return ToolGroup(
+            name="mainline",
+            definitions=[
+                _tool(
+                    DELEGATE_TOOL_NAME,
+                    "把需要长时间执行或适合后台处理的任务分叉给执行分支处理。"
+                    "查时间、检索记忆或知识库、检索深度记忆归档、读写工作空间文件、执行命令、"
+                    "记录日历事项、创建或调整定时任务、保存重要信息、整理资料等工作，"
+                    "主线也可以直接用工具完成；需要异步执行、长时间运行或把完整任务交给分支时再调用它。"
+                    "分叉是异步的：调用后立即返回受理结果，不要等待，也不要为同一件事重复调用；"
+                    "先简短告诉用户已经在处理，分叉完成后分支输出会作为 delegate_task 的工具结果回到主线。"
+                    "普通闲聊不要调用。",
+                    {
+                        "task": {
+                            "type": "string",
+                            "description": "交给分叉执行的完整任务描述，包含完成任务所需的信息",
+                        },
+                    },
+                    ["task"],
+                ),
+                _tool(
+                    ASK_TOOL_NAME,
+                    "当需要用户补充关键信息或做选择时，向用户提出一个问题，并给出一些选项。"
+                    "用户点选后，问题和答案会进入主线，你可以据此继续回复。",
+                    {
+                        "question": {
+                            "type": "string",
+                            "description": "要问用户的问题",
+                        },
+                        "options": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "minItems": 2,
+                            "maxItems": 6,
+                            "description": "供用户点选的选项，至少 2 个",
+                        },
+                    },
+                    ["question", "options"],
+                ),
+            ],
+            mainline_only=True,
+        )
+
+    # ------------------------- 工具实现：时间 / 记忆 -------------------------
     def _get_current_time(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         now = datetime.now().astimezone()
         return {
@@ -698,6 +780,19 @@ class ToolRegistry:
                 if len(results) >= limit:
                     break
 
+        # distill 之后原文沉进 sourceMsg 树，顶层只剩一条摘要；
+        # get_recent_history 是纯切片，搜不到树里的内容。这里补上这个洞。
+        if len(results) < limit:
+            for found in self.memory.search_source_messages(
+                query,
+                limit=limit - len(results),
+            ):
+                results.append({
+                    "source": f"sourceMsg:{found.get('role', 'unknown')}",
+                    "content": found.get("content", "")[:1000],
+                    "timestamp": found.get("timestamp", ""),
+                })
+
         return {"ok": True, "query": query, "results": results}
 
     def _save_memory(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
@@ -720,6 +815,7 @@ class ToolRegistry:
             "memories_count": len(data.get("memories", [])),
         }
 
+    # ------------------------- 工具实现：知识库 -------------------------
     def _search_knowledge_base(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         if self.rag is None:
             raise RuntimeError("知识库未启用")
@@ -768,7 +864,68 @@ class ToolRegistry:
             ),
         }
 
-    # ------------------------- 日历工具 -------------------------
+    # ------------------------- 工具实现：对话提炼 -------------------------
+    def _distill(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        if self.memory is None:
+            raise RuntimeError("对话历史不可用")
+        raw_latest = arguments.get("keep_latest", DISTILL_DEFAULT_KEEP_LATEST)
+        if raw_latest is None:
+            raw_latest = DISTILL_DEFAULT_KEEP_LATEST
+        try:
+            keep_latest = int(raw_latest)
+        except (TypeError, ValueError) as e:
+            raise ValueError(
+                "keep_latest 必须是非负整数"
+            ) from e
+        instruction = str(arguments.get("instruction") or "").strip()
+        if not instruction:
+            raise ValueError("instruction（提炼结果）不能为空")
+
+        raw_count = arguments.get("content_count")
+        if raw_count is None:
+            for alias in ("source_count", "message_count", "count"):
+                if arguments.get(alias) is not None:
+                    raw_count = arguments.get(alias)
+                    break
+        content_count: Optional[int] = None
+        if raw_count is not None:
+            try:
+                content_count = int(raw_count)
+            except (TypeError, ValueError) as e:
+                raise ValueError("content_count 必须是整数") from e
+            if content_count < 0:
+                raise ValueError("content_count 不能为负数")
+
+        target = self.memory.resolve_distill_range(keep_latest)
+        source_count = len(target["entries"])
+        if content_count is None:
+            content_count = source_count
+        entry = self.memory.distill_messages(
+            target["ids"],
+            instruction,
+            instruction=instruction,
+            content_count=content_count,
+        )
+        logger.info(
+            "提炼合并完成 -> new=%s sources=%d content=%d chars=%d",
+            entry.get("id"),
+            source_count,
+            content_count,
+            len(instruction),
+        )
+        return {
+            "ok": True,
+            "content": instruction,
+            "source_count": source_count,
+            "content_count": content_count,
+            "remaining_messages": len(self.memory.get_recent_history(0)),
+            "note": (
+                "已用提炼结果替换这段原消息；原消息保存在新消息的 sourceMsg "
+                "原消息树里，可以继续再次提炼。"
+            ),
+        }
+
+    # ------------------------- 工具实现：日历 -------------------------
     def _add_calendar_event(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         if self.calendar is None:
             raise RuntimeError("日历未启用")
@@ -820,7 +977,7 @@ class ToolRegistry:
             raise ValueError("id 不能为空")
         return self.calendar.delete_event(event_id)
 
-    # ------------------------- 定时任务工具 -------------------------
+    # ------------------------- 工具实现：定时任务 -------------------------
     def _add_scheduled_task(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         if self.tasks is None:
             raise RuntimeError("定时任务未启用")
@@ -881,7 +1038,7 @@ class ToolRegistry:
             raise ValueError("id 不能为空")
         return self.tasks.delete_task(task_id)
 
-    # ------------------------- 工作空间工具 -------------------------
+    # ------------------------- 工具实现：工作空间 -------------------------
     @staticmethod
     def _as_bool(value: Any, default: bool = False) -> bool:
         if isinstance(value, bool):

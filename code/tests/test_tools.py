@@ -15,7 +15,7 @@ from code.core.deep_memory import DeepMemoryArchive
 from code.core.calendar import CalendarStore
 from code.core.memory import MemoryManager
 from code.core.scheduled_tasks import ScheduledTaskStore
-from code.core.tools import ToolRegistry
+from code.core.tools import DISTILL_TOOL_NAME, ToolRegistry
 from code.core.workspace import Workspace
 
 
@@ -46,6 +46,207 @@ class ToolRegistryTestCase(unittest.TestCase):
         self.assertNotIn("search_deep_memory", names)
         self.assertNotIn("list_files", names)
         self.assertNotIn("run_command", names)
+
+    def test_tools_are_grouped_by_type(self):
+        groups = {group.name: group for group in self.registry.groups()}
+        for name in (
+            "time",
+            "memory",
+            "knowledge",
+            "workspace",
+            "calendar",
+            "tasks",
+            "conversation",
+            "mainline",
+        ):
+            self.assertIn(name, groups)
+        time_group = groups["time"]
+        self.assertEqual(
+            [tool["function"]["name"] for tool in time_group.definitions],
+            ["get_current_time", "wait"],
+        )
+        self.assertIn("get_current_time", time_group.handlers)
+        self.assertIn("wait", time_group.handlers)
+        memory_group = groups["memory"]
+        self.assertEqual(
+            [tool["function"]["name"] for tool in memory_group.definitions],
+            ["search_memory", "save_memory", "get_user_profile"],
+        )
+
+    def test_mainline_definitions_include_all_tools(self):
+        mainline = [
+            tool["function"]["name"]
+            for tool in self.registry.definitions(mainline=True)
+        ]
+        branch = [
+            tool["function"]["name"]
+            for tool in self.registry.definitions()
+        ]
+        for name in (
+            "get_current_time",
+            "search_memory",
+            "save_memory",
+            "get_user_profile",
+            DISTILL_TOOL_NAME,
+            "delegate_task",
+            "ask_user",
+        ):
+            self.assertIn(name, mainline)
+        for name in (DISTILL_TOOL_NAME, "delegate_task", "ask_user"):
+            self.assertNotIn(name, branch)
+        distill = next(
+            tool for tool in self.registry.definitions(mainline=True)
+            if tool["function"]["name"] == DISTILL_TOOL_NAME
+        )
+        properties = distill["function"]["parameters"]["properties"]
+        self.assertIn("keep_latest", properties)
+        self.assertIn("instruction", properties)
+        self.assertIn("content_count", properties)
+        self.assertNotIn("keep_earliest", properties)
+        self.assertNotIn("message_ids", properties)
+        self.assertIn("instruction", distill["function"]["parameters"]["required"])
+        self.assertIn("content_count", distill["function"]["parameters"]["required"])
+
+    def test_distill_merges_instruction_without_llm(self):
+        self.memory.append_message("user", "消息A")
+        self.memory.append_message("user", "消息B")
+        self.memory.append_message("ai", "消息C")
+        self.memory.append_message("user", "消息D")
+        self.memory.append_message("ai", "消息E")
+
+        result = json.loads(self.registry.execute(
+            "distill",
+            {
+                "keep_latest": 1,
+                "instruction": "提炼后的总结",
+                "content_count": 4,
+            },
+        ))
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["content"], "提炼后的总结")
+        self.assertEqual(result["source_count"], 4)
+        self.assertEqual(result["content_count"], 4)
+        self.assertNotIn("source_ids", result)
+        self.assertNotIn("short_id", result)
+
+        history = self.memory.get_recent_history(0)
+        self.assertEqual(
+            [entry["content"] for entry in history],
+            ["提炼后的总结", "消息E"],
+        )
+        distilled = history[0]
+        self.assertEqual(distilled["kind"], "distill")
+        self.assertEqual(
+            [entry["content"] for entry in distilled["sourceMsg"]],
+            ["消息A", "消息B", "消息C", "消息D"],
+        )
+        self.assertEqual(
+            [step["type"] for step in distilled["steps"]],
+            ["message"],
+        )
+        self.assertEqual(distilled["steps"][0]["text"], "提炼后的总结")
+        self.assertEqual(distilled["instruction"], "提炼后的总结")
+        self.assertEqual(distilled["content_count"], 4)
+        self.assertNotIn("reasoning", distilled)
+
+        # 再次提炼：f + e 合成新的总结，原消息树多层嵌套。
+        second = json.loads(self.registry.execute(
+            "distill",
+            {
+                "keep_latest": 0,
+                "instruction": "第二层总结",
+                "content_count": 2,
+            },
+        ))
+        self.assertTrue(second["ok"])
+        history = self.memory.get_recent_history(0)
+        self.assertEqual(len(history), 1)
+        self.assertEqual(history[0]["content"], "第二层总结")
+        nested = history[0]["sourceMsg"]
+        self.assertEqual(
+            [entry["content"] for entry in nested],
+            ["提炼后的总结", "消息E"],
+        )
+        self.assertEqual(
+            [entry["content"] for entry in nested[0]["sourceMsg"]],
+            ["消息A", "消息B", "消息C", "消息D"],
+        )
+
+        reloaded = MemoryManager(str(Path(self._tmp.name) / "memory.md"))
+        reloaded_history = reloaded.get_recent_history(0)
+        self.assertEqual(
+            [entry["content"] for entry in reloaded_history[0]["sourceMsg"][0]["sourceMsg"]],
+            ["消息A", "消息B", "消息C", "消息D"],
+        )
+
+    def test_distill_rejects_keep_range_with_no_messages(self):
+        self.memory.append_message("user", "第一条")
+        self.memory.append_message("ai", "第二条")
+
+        result = json.loads(self.registry.execute(
+            "distill",
+            {
+                "keep_latest": 2,
+                "instruction": "总结",
+                "content_count": 0,
+            },
+        ))
+        self.assertFalse(result["ok"])
+        self.assertIn("没有可提炼", result["error"])
+        self.assertEqual(len(self.memory.get_recent_history(0)), 2)
+
+        negative = json.loads(self.registry.execute(
+            "distill",
+            {"keep_latest": -1, "instruction": "总结", "content_count": 0},
+        ))
+        self.assertFalse(negative["ok"])
+        self.assertIn("负数", negative["error"])
+
+        missing_instruction = json.loads(self.registry.execute(
+            "distill",
+            {"keep_latest": 0},
+        ))
+        self.assertFalse(missing_instruction["ok"])
+        self.assertIn("instruction", missing_instruction["error"])
+
+        bad_count = json.loads(self.registry.execute(
+            "distill",
+            {
+                "keep_latest": 0,
+                "instruction": "总结",
+                "content_count": "abc",
+            },
+        ))
+        self.assertFalse(bad_count["ok"])
+        self.assertIn("content_count", bad_count["error"])
+
+    def test_distill_defaults_count_and_is_mainline_only(self):
+        for index in range(6):
+            self.memory.append_message("user", f"消息{index}")
+        result = self._execute(
+            "distill",
+            {"instruction": "总结", "keep_latest": 4},
+        )
+        self.assertTrue(result["ok"])
+        # 共 6 条，默认最后保留 4 条，前面的 2 条被合并。
+        self.assertEqual(result["source_count"], 2)
+        self.assertEqual(result["content_count"], 2)
+        self.assertEqual(
+            [entry["content"] for entry in self.memory.get_recent_history(0)],
+            ["总结", "消息2", "消息3", "消息4", "消息5"],
+        )
+
+        branch_result = json.loads(self.registry.execute(
+            "distill",
+            {
+                "keep_latest": 2,
+                "instruction": "分支总结",
+                "content_count": 1,
+            },
+            mainline=False,
+        ))
+        self.assertFalse(branch_result["ok"])
+        self.assertIn("主线", branch_result["error"])
 
     def test_definitions_include_deep_memory_when_available(self):
         archive = DeepMemoryArchive(str(Path(self._tmp.name) / "deep_memory"))
