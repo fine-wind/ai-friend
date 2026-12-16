@@ -90,6 +90,7 @@ class AIFriendTestCase(unittest.TestCase):
 
     def test_default_profile_is_loaded(self):
         self.assertEqual(self.friend.friend_name, "小伴")
+        self.assertEqual(self.friend.user_name, "用户")
         self.assertIsNotNone(self.friend.system_prompt)
         self.assertIn("朋友", self.friend.system_prompt)
         self.assertEqual(self.friend.send_key, "ctrl+enter")
@@ -135,14 +136,21 @@ class AIFriendTestCase(unittest.TestCase):
         self.assertEqual(wrapped[0]["role"], "user")
 
     def test_update_profile_applies_and_persists(self):
-        self.friend.update_profile("小虾", "你是小虾，一个直率的朋友。", send_key="enter")
+        self.friend.update_profile(
+            "小虾",
+            "你是小虾，一个直率的朋友。",
+            send_key="enter",
+            user_name="老大",
+        )
 
         self.assertEqual(self.friend.friend_name, "小虾")
+        self.assertEqual(self.friend.user_name, "老大")
         self.assertEqual(self.friend.system_prompt, "你是小虾，一个直率的朋友。")
         self.assertEqual(self.friend.send_key, "enter")
 
         reloaded = self._new_friend()
         self.assertEqual(reloaded.friend_name, "小虾")
+        self.assertEqual(reloaded.user_name, "老大")
         self.assertEqual(reloaded.system_prompt, "你是小虾，一个直率的朋友。")
         self.assertEqual(reloaded.send_key, "enter")
 
@@ -153,7 +161,10 @@ class AIFriendTestCase(unittest.TestCase):
         self.assertEqual(data["name"], "小虾")
         self.assertEqual(data["system_prompt"], "你是小虾。")
         self.assertEqual(data["send_key"], "ctrl+enter")
-        self.assertEqual(set(data), {"name", "system_prompt", "send_key"})
+        self.assertEqual(data["user_name"], "用户")
+        self.assertEqual(
+            set(data), {"name", "user_name", "system_prompt", "send_key"}
+        )
 
     def test_empty_prompt_is_rejected(self):
         with self.assertRaises(ValueError):
@@ -165,7 +176,7 @@ class AIFriendTestCase(unittest.TestCase):
         self.assertGreaterEqual(usage["used_tokens"], 0)
         self.assertEqual(
             [item["key"] for item in usage["items"]],
-            ["system", "hint", "tools", "persona", "memory", "conversation", "rag"],
+            ["system", "tools", "memory", "conversation", "rag"],
         )
         self.assertGreater(usage["items"][0]["tokens"], 0)
         self.assertIn("percent", usage["items"][0])
@@ -178,53 +189,6 @@ class AIFriendTestCase(unittest.TestCase):
         self.assertIsNone(usage["window_tokens"])
         self.assertIsNone(usage["used_percent"])
         self.assertIsNone(usage["items"][0]["percent"])
-
-    def test_mainline_hint_can_be_overridden_and_reset(self):
-        default_text = self.friend._mainline_hint()
-        detail = self.friend.update_mainline_hint("这是我自定义的主线指令")
-        self.assertEqual(self.friend._mainline_hint(), "这是我自定义的主线指令")
-        self.assertTrue(detail["customized"])
-        self.assertEqual(detail["text"], "这是我自定义的主线指令")
-        self.assertTrue(self.friend.mainline_hint.config_path.exists())
-
-        reloaded = self._new_friend()
-        self.assertEqual(reloaded._mainline_hint(), "这是我自定义的主线指令")
-
-        detail = reloaded.reset_mainline_hint()
-        self.assertFalse(detail["customized"])
-        self.assertEqual(detail["text"], default_text)
-        self.assertFalse(reloaded.mainline_hint.config_path.exists())
-
-    def test_update_persona_saves_prompt_and_adjustments(self):
-        detail = self.friend.update_persona(
-            "你是小虾，一个直率的朋友。",
-            ["回答尽量简短", "称呼我为小明"],
-        )
-
-        self.assertEqual(self.friend.system_prompt, "你是小虾，一个直率的朋友。")
-        self.assertEqual(
-            [item["text"] for item in detail["adjustments"]],
-            ["回答尽量简短", "称呼我为小明"],
-        )
-        self.assertIn("回答尽量简短", detail["rendered"])
-        self.assertNotIn("你是小虾", detail["rendered"])
-        self.assertIn("你是小虾", self.friend.build_system_block())
-        self.assertGreater(detail["tokens"], 0)
-
-        reloaded = self._new_friend()
-        self.assertEqual(reloaded.system_prompt, "你是小虾，一个直率的朋友。")
-        self.assertEqual(
-            [item["text"] for item in reloaded.persona.adjustments],
-            ["回答尽量简短", "称呼我为小明"],
-        )
-
-    def test_update_persona_rejects_invalid_input(self):
-        with self.assertRaises(ValueError):
-            self.friend.update_persona("   ", [])
-        with self.assertRaises(ValueError):
-            self.friend.update_persona("人格", ["长" * 201])
-        with self.assertRaises(ValueError):
-            self.friend.update_persona("人格", [f"调整{i}" for i in range(51)])
 
     def test_update_conversation_updates_and_deletes(self):
         self.friend.memory.append_message("user", "旧问题")
@@ -398,7 +362,7 @@ class AIFriendTestCase(unittest.TestCase):
         main = json.loads((legacy_dir / "main.json").read_text(encoding="utf-8"))
         self.assertEqual(main["messages"], [])
 
-    def test_memory_markdown_history_is_not_loaded(self):
+    def test_memory_markdown_file_is_ignored(self):
         legacy_dir = self.tmp / "legacy-md-memory"
         legacy_dir.mkdir()
         memory_md = legacy_dir / "memory.md"
@@ -410,7 +374,7 @@ class AIFriendTestCase(unittest.TestCase):
 
         memory = MemoryManager(str(memory_md))
         self.assertEqual(memory.get_recent_history(5), [])
-        self.assertEqual(memory.get_memories(), ["重要的事"])
+        self.assertEqual(memory.get_memories(), [])
         # 不迁移、不改写旧文件
         self.assertIn("## 对话历史", memory_md.read_text(encoding="utf-8"))
         main = json.loads((legacy_dir / "main.json").read_text(encoding="utf-8"))
@@ -432,11 +396,16 @@ class AIFriendTestCase(unittest.TestCase):
         self.assertEqual(self.friend.handle_message("太开心了")["mood"], "happy")
         self.assertEqual(self.friend.handle_message("今天天气不错")["mood"], "neutral")
 
-    def test_memory_editing(self):
-        self.friend.memory.add_memory("喜欢猫")
-        self.assertTrue(self.friend.edit_memory("喜欢猫", "喜欢狗"))
-        self.assertIn("喜欢狗", self.friend.read_memory())
-        self.assertFalse(self.friend.edit_memory("不存在的字符串", "x"))
+    def test_memory_is_stored_in_calendar_without_memory_file(self):
+        self.friend.memory.add_memory("喜欢猫", date="2026-12-16")
+        events = self.friend.calendar.list_events(event_type="memory")
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["title"], "喜欢猫")
+        self.assertEqual(events[0]["date"], "2026-12-16")
+        self.assertFalse(self.memory_path.exists())
+
+        reloaded = self._new_friend()
+        self.assertEqual(reloaded.memory.get_memories(), ["喜欢猫"])
 
 
 if __name__ == "__main__":

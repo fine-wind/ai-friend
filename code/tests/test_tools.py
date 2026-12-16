@@ -11,11 +11,14 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from code.core.deep_memory import DeepMemoryArchive
 from code.core.calendar import CalendarStore
 from code.core.memory import MemoryManager
 from code.core.scheduled_tasks import ScheduledTaskStore
-from code.core.tools import DISTILL_TOOL_NAME, ToolRegistry
+from code.core.tools import (
+    DISTILL_TOOL_NAME,
+    READ_DISTILL_TOOL_NAME,
+    ToolRegistry,
+)
 from code.core.workspace import Workspace
 
 
@@ -88,11 +91,17 @@ class ToolRegistryTestCase(unittest.TestCase):
             "save_memory",
             "get_user_profile",
             DISTILL_TOOL_NAME,
+            READ_DISTILL_TOOL_NAME,
             "delegate_task",
             "ask_user",
         ):
             self.assertIn(name, mainline)
-        for name in (DISTILL_TOOL_NAME, "delegate_task", "ask_user"):
+        for name in (
+            DISTILL_TOOL_NAME,
+            READ_DISTILL_TOOL_NAME,
+            "delegate_task",
+            "ask_user",
+        ):
             self.assertNotIn(name, branch)
         distill = next(
             tool for tool in self.registry.definitions(mainline=True)
@@ -107,12 +116,21 @@ class ToolRegistryTestCase(unittest.TestCase):
         self.assertIn("instruction", distill["function"]["parameters"]["required"])
         self.assertIn("content_count", distill["function"]["parameters"]["required"])
 
-    def test_distill_merges_instruction_without_llm(self):
+        read_distill = next(
+            tool for tool in self.registry.definitions(mainline=True)
+            if tool["function"]["name"] == READ_DISTILL_TOOL_NAME
+        )
+        read_properties = read_distill["function"]["parameters"]["properties"]
+        self.assertIn("time", read_properties)
+        self.assertIn("raw", read_properties)
+
+    def test_distill_saves_old_messages_and_reads_them_back(self):
         self.memory.append_message("user", "消息A")
         self.memory.append_message("user", "消息B")
         self.memory.append_message("ai", "消息C")
         self.memory.append_message("user", "消息D")
         self.memory.append_message("ai", "消息E")
+        old_session_id = self.memory.get_session()["id"]
 
         result = json.loads(self.registry.execute(
             "distill",
@@ -124,32 +142,50 @@ class ToolRegistryTestCase(unittest.TestCase):
         ))
         self.assertTrue(result["ok"])
         self.assertEqual(result["content"], "提炼后的总结")
+        self.assertTrue(result["time"])
         self.assertEqual(result["source_count"], 4)
         self.assertEqual(result["content_count"], 4)
+        self.assertEqual(result["remaining_messages"], 1)
+        self.assertNotEqual(result["session"]["id"], old_session_id)
         self.assertNotIn("source_ids", result)
         self.assertNotIn("short_id", result)
 
         history = self.memory.get_recent_history(0)
+        # 最后 1 条留在新会话里；被提炼的原消息不再塞进主线消息树。
+        self.assertEqual([entry["content"] for entry in history], ["消息E"])
+        self.assertEqual(self.memory.get_session()["id"], result["session"]["id"])
+        self.assertNotEqual(self.memory.get_session()["id"], old_session_id)
+
+        record_path = Path(self._tmp.name) / "distill" / f"{result['time']}.json"
+        self.assertTrue(record_path.is_file())
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        self.assertEqual(set(record), {"提炼", "原内容"})
+        self.assertEqual(record["提炼"], "提炼后的总结")
         self.assertEqual(
-            [entry["content"] for entry in history],
-            ["提炼后的总结", "消息E"],
-        )
-        distilled = history[0]
-        self.assertEqual(distilled["kind"], "distill")
-        self.assertEqual(
-            [entry["content"] for entry in distilled["sourceMsg"]],
+            [entry["content"] for entry in record["原内容"]],
             ["消息A", "消息B", "消息C", "消息D"],
         )
-        self.assertEqual(
-            [step["type"] for step in distilled["steps"]],
-            ["message"],
-        )
-        self.assertEqual(distilled["steps"][0]["text"], "提炼后的总结")
-        self.assertEqual(distilled["instruction"], "提炼后的总结")
-        self.assertEqual(distilled["content_count"], 4)
-        self.assertNotIn("reasoning", distilled)
 
-        # 再次提炼：f + e 合成新的总结，原消息树多层嵌套。
+        latest = self._execute("read_distill", {})
+        self.assertTrue(latest["ok"])
+        self.assertEqual(latest["time"], result["time"])
+        self.assertEqual(latest["content"], "提炼后的总结")
+        self.assertTrue(latest["is_latest"])
+        self.assertEqual(latest["message_count"], 4)
+
+        exact = self._execute("read_distill", {"time": result["time"]})
+        self.assertEqual(exact["content"], "提炼后的总结")
+        self.assertTrue(exact["is_latest"])
+        self.assertNotIn("raw", exact)
+
+        raw = self._execute("read_distill", {"raw": True})
+        self.assertTrue(raw["ok"])
+        self.assertEqual(
+            [entry["content"] for entry in raw["raw"]],
+            ["消息A", "消息B", "消息C", "消息D"],
+        )
+
+        # 再次提炼：保存第二份记录，新会话继续换新。
         second = json.loads(self.registry.execute(
             "distill",
             {
@@ -159,25 +195,76 @@ class ToolRegistryTestCase(unittest.TestCase):
             },
         ))
         self.assertTrue(second["ok"])
-        history = self.memory.get_recent_history(0)
-        self.assertEqual(len(history), 1)
-        self.assertEqual(history[0]["content"], "第二层总结")
-        nested = history[0]["sourceMsg"]
+        self.assertEqual(second["source_count"], 1)
+        self.assertEqual(self.memory.get_recent_history(0), [])
         self.assertEqual(
-            [entry["content"] for entry in nested],
-            ["提炼后的总结", "消息E"],
+            len(list((Path(self._tmp.name) / "distill").glob("*.json"))),
+            2,
         )
+        self.assertNotEqual(second["time"], result["time"])
+
+        # 指定读取第一次，默认读取最近一次。
+        first_read = self._execute(
+            "read_distill", {"time": result["time"]}
+        )
+        self.assertEqual(first_read["content"], "提炼后的总结")
+        self.assertFalse(first_read["is_latest"])
+        latest_second = self._execute("read_distill", {})
+        self.assertEqual(latest_second["content"], "第二层总结")
+        self.assertTrue(latest_second["is_latest"])
+        raw_second = self._execute("read_distill", {"raw": True})
         self.assertEqual(
-            [entry["content"] for entry in nested[0]["sourceMsg"]],
-            ["消息A", "消息B", "消息C", "消息D"],
+            [entry["content"] for entry in raw_second["raw"]],
+            ["消息E"],
         )
 
         reloaded = MemoryManager(str(Path(self._tmp.name) / "memory.md"))
-        reloaded_history = reloaded.get_recent_history(0)
+        self.assertEqual(reloaded.get_recent_history(0), [])
         self.assertEqual(
-            [entry["content"] for entry in reloaded_history[0]["sourceMsg"][0]["sourceMsg"]],
-            ["消息A", "消息B", "消息C", "消息D"],
+            reloaded.get_session()["id"],
+            second["session"]["id"],
         )
+
+    def test_read_distill_errors_and_aliases(self):
+        missing = self._execute("read_distill", {})
+        self.assertFalse(missing["ok"])
+        self.assertIn("还没有提炼记录", missing["error"])
+
+        self.memory.append_message("user", "消息A")
+        self.memory.append_message("ai", "消息B")
+        saved = self._execute(
+            "distill",
+            {"instruction": "总结", "keep_latest": 0, "content_count": 2},
+        )
+        self.assertTrue(saved["ok"])
+        # file 参数和 .json 后缀也能定位同一条记录
+        by_file = self._execute(
+            "read_distill", {"file": saved["file"]}
+        )
+        self.assertEqual(by_file["content"], "总结")
+        by_name = self._execute(
+            "read_distill", {"time": f"{saved['time']}.json"}
+        )
+        self.assertEqual(by_name["content"], "总结")
+
+        not_found = self._execute(
+            "read_distill", {"time": "20990101-000000"}
+        )
+        self.assertFalse(not_found["ok"])
+        self.assertIn("找不到", not_found["error"])
+
+        raw_mode = self._execute(
+            "read_distill", {"mode": "raw", "time": saved["time"]}
+        )
+        self.assertEqual(
+            [entry["content"] for entry in raw_mode["raw"]],
+            ["消息A", "消息B"],
+        )
+        specific_without_time = self._execute(
+            "read_distill", {"mode": "specific"}
+        )
+        self.assertFalse(specific_without_time["ok"])
+        self.assertIn("time", specific_without_time["error"])
 
     def test_distill_rejects_keep_range_with_no_messages(self):
         self.memory.append_message("user", "第一条")
@@ -233,7 +320,7 @@ class ToolRegistryTestCase(unittest.TestCase):
         self.assertEqual(result["content_count"], 2)
         self.assertEqual(
             [entry["content"] for entry in self.memory.get_recent_history(0)],
-            ["总结", "消息2", "消息3", "消息4", "消息5"],
+            ["消息2", "消息3", "消息4", "消息5"],
         )
 
         branch_result = json.loads(self.registry.execute(
@@ -248,33 +335,9 @@ class ToolRegistryTestCase(unittest.TestCase):
         self.assertFalse(branch_result["ok"])
         self.assertIn("主线", branch_result["error"])
 
-    def test_definitions_include_deep_memory_when_available(self):
-        archive = DeepMemoryArchive(str(Path(self._tmp.name) / "deep_memory"))
-        registry = ToolRegistry(self.memory, None, archive)
-        names = [tool["function"]["name"] for tool in registry.definitions()]
-        self.assertIn("search_deep_memory", names)
-
-    def test_search_deep_memory(self):
-        archive = DeepMemoryArchive(str(Path(self._tmp.name) / "deep_memory"))
-        archive.add_record(
-            brief="用户喜欢喝咖啡",
-            overview="用户提到自己喜欢喝咖啡，通常在早上喝。",
-            detail="- 用户喜欢咖啡\n- 通常在早上喝",
-            raw=[{"role": "user", "content": "我喜欢早上喝咖啡"}],
-            topic="咖啡偏好",
-        )
-        registry = ToolRegistry(self.memory, None, archive)
-        result = json.loads(registry.execute(
-            "search_deep_memory", {"query": "咖啡", "level": "overview"}
-        ))
-        self.assertTrue(result["ok"])
-        self.assertEqual(result["level"], "overview")
-        self.assertEqual(result["results"][0]["topic"], "咖啡偏好")
-        self.assertIn("咖啡", result["results"][0]["content"])
-
     def test_workspace_tools(self):
         workspace = Workspace(str(Path(self._tmp.name) / "work"))
-        registry = ToolRegistry(self.memory, None, None, workspace)
+        registry = ToolRegistry(self.memory, workspace=workspace)
         names = [tool["function"]["name"] for tool in registry.definitions()]
         for name in ("list_files", "read_file", "write_file", "edit_file", "run_command"):
             self.assertIn(name, names)
@@ -351,6 +414,7 @@ class ToolRegistryTestCase(unittest.TestCase):
             {"title": "和家人吃饭", "date": "2026-12-20", "time": "19:00"},
         ))
         self.assertTrue(added["ok"])
+        self.assertEqual(added["event"]["type"], "user")
         event_id = added["event"]["id"]
 
         listed = json.loads(registry.execute(
@@ -362,9 +426,34 @@ class ToolRegistryTestCase(unittest.TestCase):
 
         updated = json.loads(registry.execute(
             "update_calendar_event",
-            {"id": event_id, "time": "20:00"},
+            {"id": event_id, "time": "20:00", "type": "friend"},
         ))
         self.assertEqual(updated["event"]["time"], "20:00")
+        self.assertEqual(updated["event"]["type"], "friend")
+
+        friend_only = json.loads(registry.execute(
+            "list_calendar_events",
+            {"type": "friend"},
+        ))
+        self.assertEqual(friend_only["count"], 1)
+        user_only = json.loads(registry.execute(
+            "list_calendar_events",
+            {"type": "user"},
+        ))
+        self.assertEqual(user_only["count"], 0)
+
+        custom = json.loads(registry.execute(
+            "add_calendar_event",
+            {"title": "学习计划", "date": "2026-12-21", "type": "学习"},
+        ))
+        self.assertTrue(custom["ok"])
+        self.assertEqual(custom["event"]["type"], "学习")
+        custom_only = json.loads(registry.execute(
+            "list_calendar_events",
+            {"type": "学习"},
+        ))
+        self.assertEqual(custom_only["count"], 1)
+        self.assertEqual(custom_only["events"][0]["title"], "学习计划")
 
         deleted = json.loads(registry.execute(
             "delete_calendar_event",
@@ -415,19 +504,68 @@ class ToolRegistryTestCase(unittest.TestCase):
         self.assertTrue(deleted["ok"])
 
     def test_save_and_search_memory(self):
-        saved = self._execute("save_memory", {"content": "用户喜欢喝咖啡"})
+        saved = self._execute(
+            "save_memory",
+            {"content": "用户喜欢喝咖啡", "date": "2026-12-15"},
+        )
         self.assertTrue(saved["ok"])
+        self.assertEqual(saved["date"], "2026-12-15")
         self.assertIn("用户喜欢喝咖啡", self.memory.get_memories())
 
         result = self._execute("search_memory", {"query": "咖啡"})
         self.assertTrue(result["ok"])
         self.assertTrue(any("咖啡" in item["content"] for item in result["results"]))
+        self.assertTrue(
+            any(item.get("date") == "2026-12-15" for item in result["results"])
+        )
+        self.assertFalse(result["results"][0]["truncated"])
 
     def test_search_memory_finds_chat_history(self):
         self.memory.append_chat("我昨天去了动物园", "听起来不错")
         result = self._execute("search_memory", {"query": "动物园"})
         self.assertTrue(result["ok"])
         self.assertTrue(any("动物园" in item["content"] for item in result["results"]))
+
+    def test_search_memory_splits_multiple_terms(self):
+        self.memory.add_memory("用户喜欢喝咖啡", date="2026-12-15")
+        self.memory.add_memory("用户早上习惯喝茶", date="2026-12-15")
+        self.memory.add_memory("User likes COFFEE", date="2026-12-15")
+
+        result = self._execute("search_memory", {"query": "用户,咖啡"})
+        self.assertEqual(result["terms"], ["用户", "咖啡"])
+        self.assertEqual(len(result["results"]), 1)
+        self.assertIn("咖啡", result["results"][0]["content"])
+
+        english = self._execute("search_memory", {"query": "coffee USER"})
+        self.assertEqual(english["terms"], ["coffee", "user"])
+        self.assertEqual(len(english["results"]), 1)
+        self.assertIn("COFFEE", english["results"][0]["content"])
+
+    def test_search_memory_marks_truncated_content(self):
+        long_content = "咖啡" + "很长的内容" * 500
+        self.memory.add_memory(long_content, date="2026-12-15")
+        result = self._execute("search_memory", {"query": "咖啡"})
+        item = result["results"][0]
+        self.assertTrue(item["truncated"])
+        self.assertTrue(item["content"].endswith("…（已截断）"))
+        self.assertLess(len(item["content"]), len(long_content))
+
+    def test_search_memory_marks_has_more(self):
+        for index in range(3):
+            self.memory.add_memory(f"测试记忆{index}", date="2026-12-15")
+        limited = self._execute(
+            "search_memory",
+            {"query": "测试记忆", "limit": 2},
+        )
+        self.assertEqual(len(limited["results"]), 2)
+        self.assertTrue(limited["has_more"])
+
+        complete = self._execute(
+            "search_memory",
+            {"query": "测试记忆", "limit": 5},
+        )
+        self.assertEqual(len(complete["results"]), 3)
+        self.assertFalse(complete["has_more"])
 
     def test_get_user_profile(self):
         self.memory.update_context(mood="happy")

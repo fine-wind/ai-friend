@@ -14,6 +14,7 @@ LLM 后端、模型和密钥请在启动后的网页「设置」中配置，无�
 
 import argparse
 import sys
+from datetime import datetime
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -21,6 +22,20 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from code.web.web_interface import run_server  # noqa: E402
+from code.core.logging_utils import configure_logging, get_logger  # noqa: E402
+
+
+def _log_timezone() -> None:
+    """启动时把时区打进日志：提醒/日历都按本地时间算，时区错了能一眼看出来。"""
+    logger = get_logger("main")
+    now = datetime.now().astimezone()
+    offset = now.strftime("%z")
+    logger.info(
+        "本地时区：%s（UTC%s），当前时间 %s",
+        now.tzname() or "未知",
+        f"{offset[:3]}:{offset[3:]}" if offset else "?",
+        now.strftime("%Y-%m-%d %H:%M:%S"),
+    )
 
 
 def _port(value: str) -> int:
@@ -46,6 +61,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
+    configure_logging()
+    _log_timezone()
     run_server(
         host=args.host,
         port=args.port,

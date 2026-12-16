@@ -41,45 +41,179 @@
 
         .back-link:hover { background: rgba(255, 255, 255, 0.26); }
 
-        .card {
-            background: rgba(255, 255, 255, 0.97);
-            border-radius: 18px;
-            padding: 26px;
-            box-shadow: 0 12px 40px rgba(0, 0, 0, 0.16);
+        .page-tip {
+            color: rgba(255, 255, 255, 0.86);
+            font-size: 0.86rem;
+            margin: -6px 4px 16px;
         }
 
-        .card + .card { margin-top: 20px; }
+        .card-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 16px;
+            align-items: start;
+        }
+
+        .card-grid.has-expanded { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+
+        .card {
+            display: flex;
+            flex-direction: column;
+            background: rgba(255, 255, 255, 0.97);
+            border: 1px solid rgba(255, 255, 255, 0.72);
+            border-radius: 18px;
+            box-shadow: 0 10px 30px rgba(31, 41, 55, 0.14);
+            overflow: hidden;
+            transition: box-shadow 0.2s ease;
+        }
+
+        /* 收起的卡片按黄金比例 1.618:1 展示，展开时保持整行宽度。 */
+        .card.collapsed { aspect-ratio: 1.618 / 1; }
+
+        .card:hover { box-shadow: 0 14px 38px rgba(31, 41, 55, 0.2); }
+        .card.expanded {
+            grid-column: 1 / -1;
+            order: -1;
+            box-shadow: 0 16px 44px rgba(31, 41, 55, 0.22);
+        }
 
         .card-header {
             width: 100%;
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 12px;
-            padding: 0;
+            flex: 1;
+            display: grid;
+            grid-template-columns: auto minmax(0, 1fr);
+            grid-template-rows: auto 1fr;
+            grid-template-areas:
+                "icon meta"
+                "heading heading";
+            align-items: start;
+            gap: 14px 8px;
+            padding: 18px;
             border: none;
             background: transparent;
             color: #2d3748;
             font-family: inherit;
-            font-size: 1.1rem;
-            font-weight: 600;
             text-align: left;
             cursor: pointer;
+            transition: background 0.15s ease;
         }
 
-        .card-header:hover { color: #5a67d8; }
+        .card-header:hover { background: rgba(102, 126, 234, 0.06); }
 
-        .card-header .chevron {
-            color: #a0aec0;
-            font-size: 0.85rem;
-            transition: transform 0.2s ease;
+        .card-header:focus-visible {
+            outline: 3px solid rgba(102, 126, 234, 0.35);
+            outline-offset: -3px;
         }
 
-        .card.collapsed .card-header .chevron { transform: rotate(-90deg); }
+        .card.expanded .card-header {
+            flex: 0 0 auto;
+            grid-template-columns: auto minmax(0, 1fr) auto;
+            grid-template-rows: auto;
+            grid-template-areas: "icon heading meta";
+            align-items: center;
+            gap: 14px;
+            padding: 16px 20px;
+        }
 
-        .card-body { padding-top: 16px; }
+        .card-icon {
+            grid-area: icon;
+            width: 40px;
+            height: 40px;
+            flex: 0 0 auto;
+            display: grid;
+            place-items: center;
+            border-radius: 12px;
+            background: #eef1fc;
+            font-size: 1.2rem;
+            line-height: 1;
+        }
+
+        .card-heading {
+            grid-area: heading;
+            align-self: end;
+            min-width: 0;
+            display: flex;
+            flex-direction: column;
+            gap: 3px;
+        }
+
+        .card.expanded .card-heading { align-self: center; }
+
+        .card-title {
+            font-size: 1.05rem;
+            font-weight: 650;
+            line-height: 1.3;
+            color: #2d3748;
+        }
+
+        .card-desc {
+            font-size: 0.8rem;
+            font-weight: 400;
+            line-height: 1.35;
+            color: #718096;
+        }
+
+        .card-meta {
+            grid-area: meta;
+            justify-self: end;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex: 0 1 auto;
+            min-width: 0;
+        }
+
+        .card-summary {
+            max-width: 190px;
+            padding: 4px 9px;
+            border-radius: 999px;
+            background: #eef1fc;
+            color: #5a67d8;
+            font-size: 0.76rem;
+            font-weight: 500;
+            line-height: 1.35;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .card-summary.muted { background: #f1f3f8; color: #718096; }
+
+        .chevron {
+            width: 28px;
+            height: 28px;
+            flex: 0 0 auto;
+            display: grid;
+            place-items: center;
+            border-radius: 50%;
+            background: #f1f3f8;
+            color: #718096;
+            font-size: 0.9rem;
+            line-height: 1;
+            transition: transform 0.2s ease, background 0.2s ease, color 0.2s ease;
+        }
+
+        .card-header:hover .chevron { background: #e2e8ff; color: #4c51bf; }
+        .card.collapsed .chevron { transform: rotate(-90deg); }
+
+        .card-body {
+            margin: 0 20px;
+            padding: 18px 0 22px;
+            border-top: 1px solid #edf0f7;
+            animation: cardReveal 0.18s ease;
+        }
 
         .card.collapsed .card-body { display: none; }
+
+        @keyframes cardReveal {
+            from { opacity: 0; transform: translateY(-4px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+            .card-body { animation: none; }
+            .chevron { transition: none; }
+        }
 
         .current {
             display: flex;
@@ -208,8 +342,31 @@
         .status.error { background: #fff5f5; color: #9b2c2c; border: 1px solid #fed7d7; }
         .status.info { background: #ebf8ff; color: #2a69ac; border: 1px solid #bee3f8; }
 
+        @media (max-width: 760px) {
+            .card-grid.has-expanded .card-header { padding: 14px; gap: 10px 8px; }
+            .card-grid.has-expanded .card-icon { width: 34px; height: 34px; font-size: 1rem; }
+            .card-grid.has-expanded .card-desc { display: none; }
+        }
+
         @media (max-width: 560px) {
-            .card { padding: 20px 16px; }
+            .card-grid,
+            .card-grid.has-expanded { grid-template-columns: minmax(0, 1fr); }
+            .card.collapsed { aspect-ratio: auto; }
+            .card.expanded { grid-column: auto; order: 0; }
+            .card-header {
+                flex: 0 0 auto;
+                grid-template-columns: auto minmax(0, 1fr) auto;
+                grid-template-rows: auto;
+                grid-template-areas: "icon heading meta";
+                align-items: center;
+                gap: 10px;
+                padding: 14px 16px;
+            }
+            .card-heading { align-self: center; }
+            .card-icon { width: 34px; height: 34px; font-size: 1rem; }
+            .card-desc { display: none; }
+            .card-summary { max-width: 110px; }
+            .card-body { margin: 0 16px; padding: 16px 0 20px; }
             .row { flex-direction: column; }
             .row .btn { width: 100%; }
         }
@@ -225,10 +382,20 @@
             </div>
         </div>
 
-        <div class="card">
-            <button class="card-header" type="button" aria-expanded="true" aria-controls="friendBody">
-                <span>朋友设定</span>
-                <span class="chevron" aria-hidden="true">▾</span>
+        <p class="page-tip">点击卡片展开设置，再次点击收起。</p>
+
+        <div class="card-grid" id="cardGrid">
+        <div class="card collapsed">
+            <button class="card-header" type="button" aria-expanded="false" aria-controls="friendBody">
+                <span class="card-icon" aria-hidden="true">🧑</span>
+                <span class="card-heading">
+                    <span class="card-title">朋友设定</span>
+                    <span class="card-desc">名称、提示词与发送快捷键</span>
+                </span>
+                <span class="card-meta">
+                    <span class="card-summary muted" id="friendCardSummary">未设置</span>
+                    <span class="chevron" aria-hidden="true">▾</span>
+                </span>
             </button>
             <div class="card-body" id="friendBody">
                 <p class="hint" style="margin-bottom: 18px;">一个容器只运行一个朋友。这里保存它的名称和系统提示词，保存后立即生效。</p>
@@ -236,6 +403,12 @@
                 <div class="field">
                     <label for="friendName">朋友名称</label>
                     <input id="friendName" type="text" maxlength="80" placeholder="例如 小伴" autocomplete="off">
+                </div>
+
+                <div class="field">
+                    <label for="userName">你的名称</label>
+                    <input id="userName" type="text" maxlength="80" placeholder="例如 老大" autocomplete="off">
+                    <p class="hint">用于日程等地方区分并显示你的事项；不填时显示「用户」。</p>
                 </div>
 
                 <div class="field">
@@ -260,29 +433,23 @@
             </div>
         </div>
 
-        <div class="card">
-            <button class="card-header" type="button" aria-expanded="true" aria-controls="memoryBody">
-                <span>记忆与人格</span>
-                <span class="chevron" aria-hidden="true">▾</span>
+        <div class="card collapsed">
+            <button class="card-header" type="button" aria-expanded="false" aria-controls="memoryBody">
+                <span class="card-icon" aria-hidden="true">🧠</span>
+                <span class="card-heading">
+                    <span class="card-title">记忆</span>
+                    <span class="card-desc">上下文中的记忆占比</span>
+                </span>
+                <span class="card-meta">
+                    <span class="card-summary muted" id="memoryCardSummary">未设置</span>
+                    <span class="chevron" aria-hidden="true">▾</span>
+                </span>
             </button>
             <div class="card-body" id="memoryBody">
                 <p class="hint" style="margin-bottom: 18px;">
-                    达到阈值后会把**当前会话**整段归档：按「简要 / 概况 / 详细 / 原生数据」
-                    四级存进 <code>data/deep_memory/</code>，要点写进人格与记忆，然后开始一个新会话。
-                    发给模型的上下文固定按「系统提示词 + 工具 + 人格 + 记忆 + 本次会话」拼装。
+                    记忆按下面的百分比限制注入上下文。发给模型的上下文固定按
+                    「系统提示词 + 工具 + 记忆 + 本次会话」拼装。
                 </p>
-
-                <div class="field">
-                    <label for="compressPercent">会话压缩阈值（上下文百分比）</label>
-                    <input id="compressPercent" type="number" min="1" max="100" step="1" value="10">
-                    <p class="hint">默认 10%。上下文窗口由后端返回；达到该比例时归档当前会话。后端未返回窗口时暂不自动压缩。</p>
-                </div>
-
-                <div class="field">
-                    <label for="personaPercent">人格（内在感觉）在上下文中的百分比</label>
-                    <input id="personaPercent" type="number" min="1" max="100" step="1" value="20">
-                    <p class="hint">默认 20%。从对话里沉淀的行为调整最多占这么多上下文；超出时优先保留较新的感受。</p>
-                </div>
 
                 <div class="field">
                     <label for="memoryPercent">记忆（记录的事项）在上下文中的百分比</label>
@@ -292,7 +459,6 @@
 
                 <div class="actions">
                     <button class="btn primary" id="saveMemoryBtn" type="button">保存记忆设定</button>
-                    <button class="btn secondary" id="compressMemoryBtn" type="button">立即归档当前会话</button>
                 </div>
 
                 <div class="status" id="memoryStatus" hidden></div>
@@ -300,10 +466,17 @@
             </div>
         </div>
 
-        <div class="card">
-            <button class="card-header" type="button" aria-expanded="true" aria-controls="llmBody">
-                <span>LLM 后端</span>
-                <span class="chevron" aria-hidden="true">▾</span>
+        <div class="card collapsed">
+            <button class="card-header" type="button" aria-expanded="false" aria-controls="llmBody">
+                <span class="card-icon" aria-hidden="true">⚡</span>
+                <span class="card-heading">
+                    <span class="card-title">LLM 后端</span>
+                    <span class="card-desc">模型服务地址、密钥与模型</span>
+                </span>
+                <span class="card-meta">
+                    <span class="card-summary muted" id="llmCardSummary">未配置</span>
+                    <span class="chevron" aria-hidden="true">▾</span>
+                </span>
             </button>
             <div class="card-body" id="llmBody">
                 <div class="current">
@@ -356,10 +529,17 @@
             </div>
         </div>
 
-        <div class="card">
-            <button class="card-header" type="button" aria-expanded="true" aria-controls="ragBody">
-                <span>Embedding / RAG</span>
-                <span class="chevron" aria-hidden="true">▾</span>
+        <div class="card collapsed">
+            <button class="card-header" type="button" aria-expanded="false" aria-controls="ragBody">
+                <span class="card-icon" aria-hidden="true">📚</span>
+                <span class="card-heading">
+                    <span class="card-title">Embedding / RAG</span>
+                    <span class="card-desc">向量检索与知识库维护</span>
+                </span>
+                <span class="card-meta">
+                    <span class="card-summary muted" id="ragCardSummary">未启用</span>
+                    <span class="chevron" aria-hidden="true">▾</span>
+                </span>
             </button>
             <div class="card-body" id="ragBody">
                 <p class="hint" style="margin-bottom: 18px;">
@@ -402,6 +582,7 @@
                 <p class="hint">知识文件保存在 <code>data/knowledge/</code>，索引保存在 <code>data/rag_index.json</code>。</p>
             </div>
         </div>
+        </div>
     </div>
 
     <script>
@@ -420,17 +601,15 @@
         const saveBtn = document.getElementById('saveBtn');
         const clearBtn = document.getElementById('clearBtn');
         const friendNameInput = document.getElementById('friendName');
+        const userNameInput = document.getElementById('userName');
         const sendKeySelect = document.getElementById('sendKey');
         const friendPromptInput = document.getElementById('friendPrompt');
         const friendStatusBox = document.getElementById('friendStatus');
         const saveFriendBtn = document.getElementById('saveFriendBtn');
-        const compressPercentInput = document.getElementById('compressPercent');
-        const personaPercentInput = document.getElementById('personaPercent');
         const memoryPercentInput = document.getElementById('memoryPercent');
         const memoryStatusBox = document.getElementById('memoryStatus');
         const memoryStatusHint = document.getElementById('memoryStatusHint');
         const saveMemoryBtn = document.getElementById('saveMemoryBtn');
-        const compressMemoryBtn = document.getElementById('compressMemoryBtn');
         const embeddingModelInput = document.getElementById('embeddingModel');
         const ragEnabledCheckbox = document.getElementById('ragEnabled');
         const ragStatusBox = document.getElementById('ragStatus');
@@ -439,6 +618,11 @@
         const knowledgeTitleInput = document.getElementById('knowledgeTitle');
         const knowledgeContentInput = document.getElementById('knowledgeContent');
         const addKnowledgeBtn = document.getElementById('addKnowledgeBtn');
+        const cardGrid = document.getElementById('cardGrid');
+        const friendCardSummary = document.getElementById('friendCardSummary');
+        const memoryCardSummary = document.getElementById('memoryCardSummary');
+        const llmCardSummary = document.getElementById('llmCardSummary');
+        const ragCardSummary = document.getElementById('ragCardSummary');
 
         const BACKENDS = {
             ollama: {
@@ -457,6 +641,12 @@
 
         let previousBackend = null;
         let apiKeySaved = false;
+
+        function setCardSummary(element, text, muted = false) {
+            element.textContent = text;
+            element.title = text;
+            element.classList.toggle('muted', muted);
+        }
 
         function setStatus(message, type = 'info') {
             statusBox.hidden = false;
@@ -502,9 +692,11 @@
                 const base = current.base_url ? ` · ${current.base_url}` : '';
                 currentStatus.textContent = `已启用：${current.type} · ${model}${base}`;
                 statusDot.className = 'dot ok';
+                setCardSummary(llmCardSummary, `${current.type} · ${model}`);
             } else {
                 currentStatus.textContent = '尚未配置 LLM，请填写下方信息后保存。';
                 statusDot.className = 'dot warn';
+                setCardSummary(llmCardSummary, '未配置', true);
             }
         }
 
@@ -535,6 +727,7 @@
             } catch (error) {
                 statusDot.className = 'dot warn';
                 currentStatus.textContent = '读取配置失败';
+                setCardSummary(llmCardSummary, '读取失败', true);
                 setStatus(`读取配置失败：${error.message}`, 'error');
             }
         }
@@ -681,13 +874,22 @@
             friendStatusBox.textContent = '';
         }
 
+        function renderFriendSummary(data = {}) {
+            const name = data.name || '未命名';
+            const sendKey = data.send_key === 'enter' ? 'Enter 发送' : 'Ctrl+Enter 发送';
+            setCardSummary(friendCardSummary, `${name} · ${sendKey}`, !data.name);
+        }
+
         async function loadFriend() {
             try {
                 const data = await requestJson('/api/friend');
                 friendNameInput.value = data.name || '';
+                userNameInput.value = data.user_name || '';
                 sendKeySelect.value = data.send_key || 'ctrl+enter';
                 friendPromptInput.value = data.system_prompt || '';
+                renderFriendSummary(data);
             } catch (error) {
+                setCardSummary(friendCardSummary, '读取失败', true);
                 setFriendStatus(`加载朋友设定失败：${error.message}`, 'error');
             }
         }
@@ -695,6 +897,7 @@
         async function saveFriend() {
             clearFriendStatus();
             const name = friendNameInput.value.trim();
+            const userName = userNameInput.value.trim();
             const systemPrompt = friendPromptInput.value.trim();
 
             if (!systemPrompt) {
@@ -709,6 +912,7 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
                         name,
+                        user_name: userName,
                         system_prompt: systemPrompt,
                         send_key: sendKeySelect.value
                     })
@@ -717,7 +921,9 @@
                     throw new Error(data.error || '保存失败');
                 }
                 friendNameInput.value = data.name || name;
+                userNameInput.value = data.user_name || '';
                 sendKeySelect.value = data.send_key || 'ctrl+enter';
+                renderFriendSummary(data);
                 setFriendStatus('朋友设定已保存。', 'success');
             } catch (error) {
                 setFriendStatus(`保存朋友设定失败：${error.message}`, 'error');
@@ -735,18 +941,6 @@
         function renderMemoryStatus(status = {}, note = '') {
             const parts = [];
             parts.push(`本次会话 ${status.mainline_messages ?? 0} 条 / 约 ${status.mainline_tokens ?? 0} tokens`);
-            if (status.trigger_tokens) {
-                parts.push(`触发阈值 ${status.trigger_tokens} tokens`);
-            } else {
-                parts.push('上下文窗口未知');
-            }
-            parts.push(`深度归档 ${status.archive_records ?? 0} 份`);
-            parts.push(`行为调整 ${status.persona_adjustments ?? 0} 条`);
-            if (status.persona_budget_tokens != null) {
-                parts.push(`人格约 ${status.persona_block_tokens ?? 0}/${status.persona_budget_tokens} tokens`);
-            } else {
-                parts.push(`人格约 ${status.persona_block_tokens ?? 0} tokens（预算未知）`);
-            }
             if (status.memory_budget_tokens != null) {
                 parts.push(`记忆约 ${status.memory_block_tokens ?? 0}/${status.memory_budget_tokens} tokens`);
             } else {
@@ -756,17 +950,22 @@
             setMemoryStatus(text, note ? 'success' : 'info');
         }
 
+        function renderMemorySummary(data = {}) {
+            const memory = data.memory_percent ?? 20;
+            setCardSummary(memoryCardSummary, `记忆 ${memory}%`);
+        }
+
         async function loadMemorySettings() {
             try {
                 const data = await requestJson('/api/memory/settings');
-                compressPercentInput.value = data.compress_percent ?? 10;
-                personaPercentInput.value = data.persona_percent ?? 20;
                 memoryPercentInput.value = data.memory_percent ?? 20;
                 memoryStatusHint.textContent = data.context_window_tokens
                     ? `上下文窗口由后端返回：${data.context_window_tokens} tokens。`
-                    : '后端未返回上下文窗口，百分比和自动压缩暂不可用。';
+                    : '后端未返回上下文窗口，百分比暂不可用。';
                 renderMemoryStatus(data.status || {});
+                renderMemorySummary(data);
             } catch (error) {
+                setCardSummary(memoryCardSummary, '读取失败', true);
                 setMemoryStatus(`读取记忆设置失败：${error.message}`, 'error');
             }
         }
@@ -780,12 +979,8 @@
         }
 
         async function saveMemorySettings() {
-            let compressPercent;
-            let personaPercent;
             let memoryPercent;
             try {
-                compressPercent = readMemoryNumber(compressPercentInput, '压缩百分比阈值', 1, 100);
-                personaPercent = readMemoryNumber(personaPercentInput, '人格占比', 1, 100);
                 memoryPercent = readMemoryNumber(memoryPercentInput, '记忆占比', 1, 100);
             } catch (error) {
                 setMemoryStatus(error.message, 'error');
@@ -799,18 +994,15 @@
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
-                        compress_percent: compressPercent,
-                        persona_percent: personaPercent,
                         memory_percent: memoryPercent
                     })
                 });
                 if (!data.success) {
                     throw new Error(data.error || '保存失败');
                 }
-                compressPercentInput.value = data.compress_percent;
-                personaPercentInput.value = data.persona_percent;
                 memoryPercentInput.value = data.memory_percent;
                 renderMemoryStatus(data.status || {}, '记忆设定已保存。');
+                renderMemorySummary(data);
             } catch (error) {
                 setMemoryStatus(`保存记忆设定失败：${error.message}`, 'error');
             } finally {
@@ -818,59 +1010,93 @@
             }
         }
 
-        async function compressMemory() {
-            compressMemoryBtn.disabled = true;
-            setMemoryStatus('正在归档当前会话并写入深度记忆...', 'info');
-            try {
-                const data = await requestJson('/api/memory/compress', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({})
-                });
-                if (!data.success) {
-                    throw new Error(data.error || '压缩失败');
-                }
-                renderMemoryStatus(data.status || {}, data.message || '');
-                if (!data.compressed) {
-                    setMemoryStatus(data.message || '会话消息还不够多，暂不需要压缩。', 'info');
-                }
-            } catch (error) {
-                setMemoryStatus(`归档当前会话失败：${error.message}`, 'error');
-            } finally {
-                compressMemoryBtn.disabled = false;
-            }
-        }
-
         function setCardCollapsed(card, header, collapsed) {
             card.classList.toggle('collapsed', collapsed);
+            card.classList.toggle('expanded', !collapsed);
             header.setAttribute('aria-expanded', String(!collapsed));
         }
 
+        function syncCardGridMode() {
+            if (!cardGrid) return;
+            cardGrid.classList.toggle(
+                'has-expanded',
+                Boolean(cardGrid.querySelector('.card.expanded'))
+            );
+        }
+
+        function setCardExpanded(card, expanded) {
+            const header = card.querySelector('.card-header');
+            const body = card.querySelector('.card-body');
+            if (!header || !body) return;
+
+            if (expanded) {
+                document.querySelectorAll('.card').forEach(other => {
+                    if (other === card) return;
+                    const otherHeader = other.querySelector('.card-header');
+                    const otherBody = other.querySelector('.card-body');
+                    if (!otherHeader || !otherBody) return;
+                    setCardCollapsed(other, otherHeader, true);
+                });
+            }
+
+            setCardCollapsed(card, header, !expanded);
+            syncCardGridMode();
+        }
+
+        function getHashTargetCard() {
+            let id = (window.location.hash || '').slice(1);
+            try {
+                id = decodeURIComponent(id);
+            } catch (error) {
+                return null;
+            }
+            if (!id) return null;
+            const body = document.getElementById(id);
+            const card = body && body.closest('.card');
+            if (!card || !cardGrid || !cardGrid.contains(card)) return null;
+            return card;
+        }
+
+        function openCardFromHash(behavior = 'smooth') {
+            const card = getHashTargetCard();
+            if (!card) return false;
+            setCardExpanded(card, true);
+            card.scrollIntoView({ block: 'start', behavior });
+            return true;
+        }
+
+        function isPageReload() {
+            try {
+                const entries = window.performance.getEntriesByType('navigation');
+                return Boolean(entries.length && entries[0].type === 'reload');
+            } catch (error) {
+                return false;
+            }
+        }
+
         function setupCollapsibleCards() {
-            document.querySelectorAll('.card').forEach(card => {
+            const cards = Array.from(document.querySelectorAll('.card'));
+            cards.forEach(card => {
                 const header = card.querySelector('.card-header');
                 const body = card.querySelector('.card-body');
                 if (!header || !body) return;
 
-                const storageKey = `aifriend-settings-collapsed-${body.id || 'card'}`;
-                let collapsed = false;
-                try {
-                    collapsed = window.localStorage.getItem(storageKey) === '1';
-                } catch (error) {
-                    collapsed = false;
-                }
-
-                setCardCollapsed(card, header, collapsed);
+                setCardCollapsed(card, header, true);
                 header.addEventListener('click', () => {
-                    const next = !card.classList.contains('collapsed');
-                    setCardCollapsed(card, header, next);
-                    try {
-                        window.localStorage.setItem(storageKey, next ? '1' : '0');
-                    } catch (error) {
-                        // localStorage 不可用时忽略
-                    }
+                    setCardExpanded(card, card.classList.contains('collapsed'));
                 });
             });
+
+            const hashCard = getHashTargetCard();
+            if (hashCard && !isPageReload()) {
+                setCardExpanded(hashCard, true);
+                window.requestAnimationFrame(() => {
+                    hashCard.scrollIntoView({ block: 'start', behavior: 'auto' });
+                });
+            }
+
+            syncCardGridMode();
+            window.addEventListener('hashchange', () => openCardFromHash());
         }
 
         function formatTime(timestamp) {
@@ -910,6 +1136,19 @@
             } else {
                 setRagStatus(text, 'info');
             }
+
+            if (status.last_error) {
+                setCardSummary(ragCardSummary, '索引异常');
+            } else if (active) {
+                setCardSummary(
+                    ragCardSummary,
+                    status.embedding_model ? `已启用 · ${status.embedding_model}` : '已启用'
+                );
+            } else if (status.rag_enabled) {
+                setCardSummary(ragCardSummary, '等待后端');
+            } else {
+                setCardSummary(ragCardSummary, '未启用', true);
+            }
         }
 
         async function loadRagStatus() {
@@ -920,6 +1159,7 @@
                 ragEnabledCheckbox.checked = Boolean(status.rag_enabled);
                 renderRagStatus(status);
             } catch (error) {
+                setCardSummary(ragCardSummary, '读取失败', true);
                 setRagStatus(`读取 RAG 状态失败：${error.message}`, 'error');
             }
         }
@@ -1025,7 +1265,6 @@
         saveFriendBtn.addEventListener('click', saveFriend);
 
         saveMemoryBtn.addEventListener('click', saveMemorySettings);
-        compressMemoryBtn.addEventListener('click', compressMemory);
 
         saveRagBtn.addEventListener('click', saveRagConfig);
         rebuildRagBtn.addEventListener('click', rebuildRag);

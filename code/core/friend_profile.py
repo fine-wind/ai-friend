@@ -5,12 +5,14 @@
 
     {
       "name": "小伴",
+      "user_name": "用户",
       "system_prompt": "你是一个温暖、体贴的 AI 朋友……",
       "send_key": "ctrl+enter"
     }
 
 `send_key` 控制聊天页发送快捷键：`ctrl+enter`（默认）或 `enter`。
-记忆压缩、主线人格占比等设置单独保存在 `config/memory.json`。
+`user_name` 是用户自己的称呼，用于日程等地方区分并显示用户的事项。
+记忆占比等设置单独保存在 `config/memory.json`。
 旧文件不会被读取或自动迁移。
 """
 
@@ -22,6 +24,7 @@ from .storage import read_json, write_json
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_PROFILE_PATH = PROJECT_ROOT / "config" / "friend.json"
 DEFAULT_NAME = "小伴"
+DEFAULT_USER_NAME = "用户"
 DEFAULT_SEND_KEY = "ctrl+enter"
 SEND_KEY_OPTIONS = ("ctrl+enter", "enter")
 
@@ -45,6 +48,7 @@ class FriendProfile:
     def __init__(self, profile_path: Optional[str] = None) -> None:
         self.profile_path = Path(profile_path) if profile_path else DEFAULT_PROFILE_PATH
         self.name = DEFAULT_NAME
+        self.user_name = DEFAULT_USER_NAME
         self.system_prompt = DEFAULT_SYSTEM_PROMPT
         self.send_key = DEFAULT_SEND_KEY
         self.reload()
@@ -57,13 +61,15 @@ class FriendProfile:
 
         data = read_json(self.profile_path)
         if not isinstance(data, dict):
-            print(f"朋友资料格式不正确：{self.profile_path}，将使用默认人设")
+            print(f"朋友资料格式不正确：{self.profile_path}，将使用默认资料")
             return
 
         name = str(data.get("name") or "").strip()
+        user_name = str(data.get("user_name") or "").strip()
         prompt = str(data.get("system_prompt") or "").strip()
         if name:
             self.name = name[:80]
+        self.user_name = user_name[:80] if user_name else DEFAULT_USER_NAME
         if prompt:
             self.system_prompt = prompt
         self.send_key = self._parse_send_key(data.get("send_key"))
@@ -75,13 +81,22 @@ class FriendProfile:
 
     def _write_default(self) -> None:
         try:
-            self.save(self.name, self.system_prompt, self.send_key)
+            self.save(self.name, self.system_prompt, self.send_key, self.user_name)
         except OSError as e:
             print(f"写入默认朋友资料失败：{e}")
 
-    def save(self, name: str, system_prompt: str, send_key: Optional[str] = None) -> None:
+    def save(
+        self,
+        name: str,
+        system_prompt: str,
+        send_key: Optional[str] = None,
+        user_name: Optional[str] = None,
+    ) -> None:
         """保存朋友资料到 JSON 文件"""
         name = (name or "").strip() or DEFAULT_NAME
+        if user_name is None:
+            user_name = self.user_name
+        user_name = (user_name or "").strip() or DEFAULT_USER_NAME
         system_prompt = (system_prompt or "").strip()
         if not system_prompt:
             raise ValueError("系统提示词不能为空")
@@ -93,6 +108,7 @@ class FriendProfile:
             raise ValueError("send_key 必须是 ctrl+enter 或 enter")
 
         self.name = name[:80]
+        self.user_name = user_name[:80]
         self.system_prompt = system_prompt
         self.send_key = send_key
 
@@ -100,6 +116,7 @@ class FriendProfile:
             self.profile_path,
             {
                 "name": self.name,
+                "user_name": self.user_name,
                 "system_prompt": self.system_prompt,
                 "send_key": self.send_key,
             },
@@ -108,6 +125,7 @@ class FriendProfile:
     def to_dict(self) -> Dict[str, Any]:
         return {
             "name": self.name,
+            "user_name": self.user_name,
             "system_prompt": self.system_prompt,
             "send_key": self.send_key,
         }

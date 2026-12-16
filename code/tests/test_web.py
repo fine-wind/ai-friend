@@ -176,9 +176,10 @@ class WebAPITestCase(unittest.TestCase):
         self.assertIn("LLM 后端", text)
         self.assertIn("朋友设定", text)
         self.assertIn("发送消息快捷键", text)
-        self.assertIn("记忆与人格", text)
-        self.assertIn("会话压缩阈值", text)
+        self.assertIn("上下文中的记忆占比", text)
         self.assertIn("记忆（记录的事项）在上下文中的百分比", text)
+        self.assertNotIn("人格", text)
+        self.assertNotIn("会话压缩阈值", text)
         self.assertIn("Embedding / RAG", text)
         self.assertIn('class="card-header"', text)
         self.assertIn('href="/planner"', text)
@@ -194,7 +195,7 @@ class WebAPITestCase(unittest.TestCase):
         self.assertEqual(data["status"], "ok")
         self.assertIn("friend_name", data)
         self.assertIn("memory", data)
-        self.assertIn("trigger_tokens", data["memory"])
+        self.assertNotIn("trigger_tokens", data["memory"])
         self.assertIn("workspace", data)
         self.assertIn("root", data["workspace"])
         self.assertTrue(data["has_llm"])
@@ -442,6 +443,7 @@ class WebAPITestCase(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(data["success"])
         self.assertTrue(data["name"])
+        self.assertEqual(data["user_name"], "用户")
         self.assertIn("朋友", data["system_prompt"])
 
     def test_save_friend_profile(self):
@@ -449,6 +451,7 @@ class WebAPITestCase(unittest.TestCase):
             "/api/friend",
             {
                 "name": "小虾",
+                "user_name": "老大",
                 "system_prompt": "你是小虾，一个直率、爱开玩笑的朋友。",
                 "send_key": "enter",
             },
@@ -457,11 +460,13 @@ class WebAPITestCase(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(data["success"])
         self.assertEqual(data["name"], "小虾")
+        self.assertEqual(data["user_name"], "老大")
         self.assertEqual(data["send_key"], "enter")
         self.assertEqual(
-            set(data), {"success", "name", "system_prompt", "send_key"}
+            set(data), {"success", "name", "user_name", "system_prompt", "send_key"}
         )
         self.assertEqual(web_interface._friend.friend_name, "小虾")
+        self.assertEqual(web_interface._friend.user_name, "老大")
         self.assertEqual(web_interface._friend.send_key, "enter")
         self.assertEqual(
             web_interface._friend.system_prompt,
@@ -471,10 +476,14 @@ class WebAPITestCase(unittest.TestCase):
         path = web_interface._friend.profile.profile_path
         reloaded = FriendProfile(str(path))
         self.assertEqual(reloaded.name, "小虾")
+        self.assertEqual(reloaded.user_name, "老大")
         self.assertEqual(reloaded.system_prompt, "你是小虾，一个直率、爱开玩笑的朋友。")
         saved = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual(saved["send_key"], "enter")
-        self.assertEqual(set(saved), {"name", "system_prompt", "send_key"})
+        self.assertEqual(saved["user_name"], "老大")
+        self.assertEqual(
+            set(saved), {"name", "user_name", "system_prompt", "send_key"}
+        )
 
     def test_friend_save_validates_fields(self):
         status, data = self._post(
@@ -509,6 +518,17 @@ class WebAPITestCase(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertFalse(data["success"])
 
+        status, data = self._post(
+            "/api/friend",
+            {
+                "name": "用户名称过长",
+                "user_name": "u" * 81,
+                "system_prompt": "有效提示词",
+            },
+        )
+        self.assertEqual(status, 400)
+        self.assertFalse(data["success"])
+
     def test_context_usage(self):
         status, data = self._get_json("/api/context/usage")
         self.assertEqual(status, 200)
@@ -521,15 +541,13 @@ class WebAPITestCase(unittest.TestCase):
         keys = [item["key"] for item in context["items"]]
         self.assertEqual(
             keys,
-            ["system", "hint", "tools", "persona", "memory", "conversation", "rag"],
+            ["system", "tools", "memory", "conversation", "rag"],
         )
 
     def test_context_detail_all_keys(self):
         for key in (
             "system",
-            "persona",
             "memory",
-            "hint",
             "tools",
             "conversation",
             "rag",
@@ -550,106 +568,12 @@ class WebAPITestCase(unittest.TestCase):
         else:
             self.fail("未知的上下文条目应返回 400")
 
-    def test_context_persona_save(self):
+    def test_removed_context_persona_route(self):
         status, data = self._post(
             "/api/context/persona",
-            {
-                "system_prompt": "你是小虾，一个直率的朋友。",
-                "adjustments": ["回答尽量简短", "称呼我为小明"],
-            },
+            {"system_prompt": "x", "adjustments": []},
         )
-        self.assertEqual(status, 200)
-        self.assertTrue(data["success"])
-        detail = data["detail"]
-        self.assertEqual(detail["system_prompt"], "你是小虾，一个直率的朋友。")
-        self.assertEqual(
-            [item["text"] for item in detail["adjustments"]],
-            ["回答尽量简短", "称呼我为小明"],
-        )
-        self.assertIn("context", data)
-        self.assertEqual(
-            web_interface._friend.system_prompt,
-            "你是小虾，一个直率的朋友。",
-        )
-        self.assertEqual(
-            [item["text"] for item in web_interface._friend.persona.adjustments],
-            ["回答尽量简短", "称呼我为小明"],
-        )
-        persona_text = web_interface._friend.persona.persona_path.read_text(
-            encoding="utf-8"
-        )
-        self.assertIn("回答尽量简短", persona_text)
-
-    def test_context_persona_blocked_while_busy(self):
-        with web_interface._turn_lock:
-            web_interface._current_turn = web_interface.ChatTurn("busy-turn")
-        try:
-            status, data = self._post(
-                "/api/context/persona",
-                {"system_prompt": "人格", "adjustments": []},
-            )
-        finally:
-            with web_interface._turn_lock:
-                web_interface._current_turn = None
-
-        self.assertEqual(status, 409)
-        self.assertTrue(data["busy"])
-
-    def test_context_persona_validation(self):
-        status, data = self._post(
-            "/api/context/persona",
-            {"system_prompt": "   ", "adjustments": []},
-        )
-        self.assertEqual(status, 400)
-        self.assertFalse(data["success"])
-
-        status, data = self._post(
-            "/api/context/persona",
-            {"system_prompt": "人格", "adjustments": ["长" * 201]},
-        )
-        self.assertEqual(status, 400)
-        self.assertFalse(data["success"])
-
-        status, data = self._post(
-            "/api/context/persona",
-            {"system_prompt": "人格", "adjustments": "not-a-list"},
-        )
-        self.assertEqual(status, 400)
-        self.assertFalse(data["success"])
-
-    def test_context_hint_save_and_reset(self):
-        status, data = self._post(
-            "/api/context/hint",
-            {"text": "这是我自定义的主线指令"},
-        )
-        self.assertEqual(status, 200)
-        self.assertTrue(data["success"])
-        self.assertTrue(data["detail"]["customized"])
-        self.assertEqual(
-            web_interface._friend._mainline_hint(),
-            "这是我自定义的主线指令",
-        )
-        self.assertGreater(data["detail"]["tokens"], 0)
-
-        status, data = self._post("/api/context/hint", {"reset": True})
-        self.assertEqual(status, 200)
-        self.assertTrue(data["success"])
-        self.assertFalse(data["detail"]["customized"])
-        self.assertEqual(
-            data["detail"]["text"],
-            data["detail"]["default_text"],
-        )
-        self.assertEqual(
-            web_interface._friend._mainline_hint(),
-            data["detail"]["default_text"],
-        )
-        self.assertFalse(
-            web_interface._friend.mainline_hint.config_path.exists()
-        )
-
-    def test_context_hint_validation(self):
-        status, data = self._post("/api/context/hint", {"text": 123})
-        self.assertEqual(status, 400)
+        self.assertEqual(status, 404)
         self.assertFalse(data["success"])
 
     def test_context_conversation_save(self):
@@ -732,6 +656,12 @@ class WebAPITestCase(unittest.TestCase):
         self.assertIn("日历", text)
         self.assertIn("定时任务", text)
         self.assertIn('id="calendarGrid"', text)
+        self.assertIn("默认选中今天", text)
+        self.assertIn("day-cell.selected", text)
+        self.assertIn('value="memory"', text)
+        self.assertIn('id="eventTypeOther"', text)
+        self.assertIn('id="dayModal"', text)
+        self.assertIn('id="addEventFromDayBtn"', text)
         self.assertIn('id="taskModal"', text)
 
     def test_calendar_api_crud(self):
@@ -746,6 +676,7 @@ class WebAPITestCase(unittest.TestCase):
         )
         self.assertEqual(status, 200)
         self.assertTrue(data["success"])
+        self.assertEqual(data["event"]["type"], "user")
         event_id = data["event"]["id"]
 
         status, data = self._get_json("/api/calendar/events?month=2026-12")
@@ -870,31 +801,6 @@ class WebAPITestCase(unittest.TestCase):
         self.assertEqual(data["history"][3]["kind"], "auto_trigger")
         self.assertTrue(data["history"][3]["hidden"])
 
-    def test_history_returns_distill_source_tree(self):
-        friend = web_interface._friend
-        friend.memory.append_message("user", "消息A")
-        entries = [
-            friend.memory.append_message("user", "消息B"),
-            friend.memory.append_message("ai", "消息C"),
-        ]
-        friend.memory.distill_messages(
-            [entry["id"][:8] for entry in entries],
-            "提炼后的总结",
-        )
-
-        _, data = self._get_json("/api/history?limit=50")
-        history = data["history"]
-        self.assertEqual(
-            [entry["content"] for entry in history],
-            ["消息A", "提炼后的总结"],
-        )
-        distilled = history[1]
-        self.assertEqual(distilled["kind"], "distill")
-        self.assertEqual(
-            [entry["content"] for entry in distilled["sourceMsg"]],
-            ["消息B", "消息C"],
-        )
-
     def test_calendar_reminder_ack_and_history_flags(self):
         friend = web_interface._friend
         event = friend.calendar.add_event(
@@ -944,6 +850,88 @@ class WebAPITestCase(unittest.TestCase):
         status, data = self._post(
             "/api/calendar/events/update",
             {"id": "missing", "title": "新标题"},
+        )
+        self.assertEqual(status, 400)
+        self.assertFalse(data["success"])
+
+    def test_calendar_event_type_api(self):
+        status, data = self._post(
+            "/api/calendar/events",
+            {"title": "用户事项", "date": "2026-12-20"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(data["event"]["type"], "user")
+
+        status, data = self._post(
+            "/api/calendar/events",
+            {"title": "朋友事项", "date": "2026-12-20", "type": "friend"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(data["event"]["type"], "friend")
+        friend_id = data["event"]["id"]
+
+        _, data = self._get_json("/api/calendar/events?month=2026-12")
+        self.assertEqual(len(data["events"]), 2)
+        _, data = self._get_json("/api/calendar/events?month=2026-12&type=friend")
+        self.assertEqual(len(data["events"]), 1)
+        self.assertEqual(data["events"][0]["id"], friend_id)
+
+        _, data = self._post(
+            "/api/calendar/events/update",
+            {"id": friend_id, "type": "user"},
+        )
+        self.assertEqual(data["event"]["type"], "user")
+        _, data = self._get_json("/api/calendar/events?month=2026-12&type=friend")
+        self.assertEqual(data["events"], [])
+
+        status, data = self._post(
+            "/api/calendar/events",
+            {"title": "工作事项", "date": "2026-12-20", "type": "工作"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(data["event"]["type"], "工作")
+        _, data = self._get_json("/api/calendar/events?month=2026-12&type=%E5%B7%A5%E4%BD%9C")
+        self.assertEqual(len(data["events"]), 1)
+        self.assertEqual(data["events"][0]["title"], "工作事项")
+
+        status, data = self._post(
+            "/api/calendar/events",
+            {"title": "超长分类", "date": "2026-12-20", "type": "类" * 41},
+        )
+        self.assertEqual(status, 400)
+        self.assertFalse(data["success"])
+
+    def test_calendar_memory_api_and_delete_only_in_calendar(self):
+        friend = web_interface._friend
+        friend.memory.add_memory("日历上的记忆", date="2026-12-16")
+
+        status, data = self._get_json("/api/calendar/events?month=2026-12")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(data["memories"]), 1)
+        self.assertEqual(len(data["events"]), 1)
+        self.assertEqual(data["events"][0]["type"], "memory")
+        memory = data["memories"][0]
+        self.assertEqual(memory["date"], "2026-12-16")
+        self.assertEqual(memory["content"], "日历上的记忆")
+        self.assertTrue(memory["id"])
+        self.assertFalse(friend.memory.memory_path.exists())
+
+        # 其他接口不提供删除记忆
+        status, data = self._post("/api/memory/delete", {"id": memory["id"]})
+        self.assertEqual(status, 404)
+        self.assertFalse(data["success"])
+
+        status, data = self._post(
+            "/api/calendar/memories/delete",
+            {"id": memory["id"]},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(data["success"])
+        self.assertEqual(friend.memory.get_memories(), [])
+
+        status, data = self._post(
+            "/api/calendar/memories/delete",
+            {"id": memory["id"]},
         )
         self.assertEqual(status, 400)
         self.assertFalse(data["success"])
@@ -1055,35 +1043,34 @@ class WebAPITestCase(unittest.TestCase):
         status, data = self._get_json("/api/memory/settings")
         self.assertEqual(status, 200)
         self.assertTrue(data["success"])
-        self.assertEqual(data["compress_percent"], 10)
-        self.assertEqual(data["persona_percent"], 20)
-        self.assertIn("trigger_tokens", data)
+        self.assertEqual(data["memory_percent"], 20)
+        self.assertNotIn("persona_percent", data)
+        self.assertNotIn("compress_percent", data)
+        self.assertNotIn("trigger_tokens", data)
         self.assertIn("status", data)
 
         status, data = self._post(
             "/api/memory/settings",
             {
-                "compress_percent": 15,
-                "persona_percent": 25,
+                "memory_percent": 30,
             },
         )
         self.assertEqual(status, 200)
         self.assertTrue(data["success"])
-        self.assertEqual(data["compress_percent"], 15)
-        self.assertEqual(data["persona_percent"], 25)
+        self.assertEqual(data["memory_percent"], 30)
         self.assertEqual(
-            web_interface._friend.memory_settings.data["persona_percent"], 25
+            web_interface._friend.memory_settings.data["memory_percent"], 30
         )
 
     def test_memory_settings_validate_ranges(self):
         status, data = self._post(
-            "/api/memory/settings", {"compress_percent": 0}
+            "/api/memory/settings", {"memory_percent": 0}
         )
         self.assertEqual(status, 400)
         self.assertFalse(data["success"])
 
         status, data = self._post(
-            "/api/memory/settings", {"persona_percent": 101}
+            "/api/memory/settings", {"memory_percent": 101}
         )
         self.assertEqual(status, 400)
         self.assertFalse(data["success"])
@@ -1092,11 +1079,15 @@ class WebAPITestCase(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertFalse(data["success"])
 
-    def test_manual_compress_requires_enough_history(self):
+    def test_removed_memory_compress_route(self):
         status, data = self._post("/api/memory/compress", {})
-        self.assertEqual(status, 200)
-        self.assertTrue(data["success"])
-        self.assertFalse(data["compressed"])
+        self.assertEqual(status, 404)
+        self.assertFalse(data["success"])
+
+    def test_removed_context_hint_route(self):
+        status, data = self._post("/api/context/hint", {"text": "x"})
+        self.assertEqual(status, 404)
+        self.assertFalse(data["success"])
 
     def test_old_prompt_routes_removed(self):
         status, data = self._post("/api/prompts/save", {"id": "x", "content": "y"})

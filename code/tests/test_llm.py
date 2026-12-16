@@ -95,6 +95,16 @@ class StubHandler(BaseHTTPRequestHandler):
                 "function": {"arguments": "{}"},
             }]}}]})
             self._sse({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]})
+        elif payload.get("model") == "dsml-model":
+            for piece in (
+                "\n\n<｜｜DS",
+                "ML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"run_command\">\n",
+                "<｜｜DSML｜｜ parameter name=\"command\" string=\"true\">"
+                "echo hi</｜｜DSML｜｜ parameter>\n",
+                "</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>",
+            ):
+                self._sse({"choices": [{"delta": {"content": piece}}]})
+            self._sse({"choices": [{"delta": {}, "finish_reason": "stop"}]})
         elif payload.get("model") == "reasoning-model":
             self._sse({"choices": [{"delta": {"reasoning_content": "先想"}}]})
             self._sse({"choices": [{"delta": {"reasoning": "一下"}}]})
@@ -231,6 +241,51 @@ class LLMAdapterTestCase(unittest.TestCase):
         self.assertEqual(call["id"], "call_1")
         self.assertEqual(call["name"], "get_current_time")
         self.assertEqual(call["arguments"], {})
+
+    def test_openai_compatible_recovers_leaked_dsml_tool_call(self):
+        adapter = OpenAICompatibleAdapter("dsml-model", self.base, "k")
+
+        events = list(adapter.stream_chat(
+            [{"role": "user", "content": "执行一条命令"}],
+            tools=[{"type": "function", "function": {"name": "run_command"}}],
+        ))
+        text = "".join(event["text"] for event in events if event["type"] == "text")
+        tool_events = [event for event in events if event["type"] == "tool_calls"]
+
+        self.assertEqual(text, "")
+        self.assertEqual(len(tool_events), 1)
+        call = tool_events[0]["tool_calls"][0]
+        self.assertEqual(call["name"], "run_command")
+        self.assertEqual(call["arguments"], {"command": "echo hi"})
+
+    def test_tool_history_is_sanitized_when_tools_omitted(self):
+        adapter = OpenAICompatibleAdapter("stub-model", self.base, "k")
+        messages = [
+            {"role": "user", "content": "执行 echo first"},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {
+                        "name": "run_command",
+                        "arguments": json.dumps({"command": "echo first"}),
+                    },
+                }],
+            },
+            {"role": "tool", "tool_call_id": "call_1", "content": "first"},
+            {"role": "user", "content": "继续"},
+        ]
+
+        list(adapter.stream_chat(messages, tools=None))
+
+        sent = StubHandler.captured["body"]["messages"]
+        self.assertNotIn("tools", StubHandler.captured["body"])
+        self.assertFalse(any(message.get("role") == "tool" for message in sent))
+        self.assertFalse(any(message.get("tool_calls") for message in sent))
+        self.assertTrue(any("run_command" in message.get("content", "") for message in sent))
+        self.assertTrue(any("[工具结果]" in message.get("content", "") for message in sent))
 
     def test_context_window_from_openai_models(self):
         adapter = OpenAICompatibleAdapter("stub-model", self.base, "k")

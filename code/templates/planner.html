@@ -159,6 +159,11 @@
         .day-cell:hover { border-color: #b9c3f0; background: #f6f8ff; }
         .day-cell.other-month { background: #f8f9fc; color: #a0aec0; }
         .day-cell.today { border-color: #667eea; box-shadow: inset 0 0 0 1px #667eea; }
+        .day-cell.selected {
+            border-color: #5a67d8;
+            background: #eef2ff;
+            box-shadow: 0 0 0 2px rgba(102, 126, 234, 0.28);
+        }
 
         .day-number {
             font-size: 0.8rem;
@@ -198,11 +203,20 @@
 
         .event-chip:hover { background: #e0e7ff; }
 
+        .event-chip.friend { background: #fff4e5; color: #b7791f; }
+        .event-chip.friend:hover { background: #ffebd2; }
+
+        .event-chip.memory { background: #e6fffa; color: #2c7a7b; }
+        .event-chip.memory:hover { background: #cef7f0; }
+        .event-chip.custom { background: #f3e8ff; color: #6b46c1; }
+        .event-chip.custom:hover { background: #e9d8fd; }
+
         .more-events {
             font-size: 0.68rem;
             color: #718096;
             padding-left: 4px;
         }
+        .calendar-hint { margin-top: 8px; }
 
         .agenda { margin-top: 22px; }
 
@@ -233,6 +247,23 @@
 
         .agenda-item + .agenda-item { margin-top: 8px; }
         .agenda-item:hover { border-color: #b9c3f0; background: #f6f8ff; }
+
+        .day-modal-head-actions {
+            display: flex;
+            align-items: center;
+            justify-content: flex-end;
+            gap: 8px;
+            margin-left: auto;
+            flex-wrap: wrap;
+        }
+
+        .day-event-list {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .day-event-list .agenda-item + .agenda-item { margin-top: 0; }
 
         .agenda-date {
             flex: 0 0 auto;
@@ -326,6 +357,32 @@
         .badge.off { background: #f7fafc; color: #718096; }
         .badge.success { background: #f0fff4; color: #276749; }
         .badge.error { background: #fff5f5; color: #c53030; }
+
+        .type-badge {
+            display: inline-block;
+            margin-left: 4px;
+            padding: 0 6px;
+            border-radius: 999px;
+            font-size: 0.66rem;
+            font-weight: 500;
+            vertical-align: 1px;
+        }
+        .type-badge.type-user { background: #ebf4ff; color: #2b6cb0; }
+        .type-badge.type-friend { background: #fff4e5; color: #b7791f; }
+        .type-badge.type-memory { background: #e6fffa; color: #2c7a7b; }
+        .type-badge.type-custom { background: #f3e8ff; color: #6b46c1; }
+
+        .toolbar-actions { display: flex; align-items: center; gap: 8px; }
+
+        .filter-select {
+            border: 1px solid #d6dbe8;
+            border-radius: 10px;
+            padding: 8px 10px;
+            background: white;
+            color: #2d3748;
+            font-family: inherit;
+            font-size: 0.86rem;
+        }
 
         .task-meta {
             margin-top: 5px;
@@ -488,6 +545,32 @@
 
         .weekday-picker input { accent-color: #667eea; }
 
+        .type-picker { display: flex; flex-wrap: wrap; gap: 8px; }
+        .type-other { margin-top: 10px; }
+
+        .type-picker label {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            margin-bottom: 0;
+            padding: 8px 12px;
+            border: 1px solid #d6dbe8;
+            border-radius: 10px;
+            background: white;
+            font-size: 0.86rem;
+            font-weight: 500;
+            cursor: pointer;
+            user-select: none;
+        }
+
+        .type-picker label:has(input:checked) {
+            border-color: #667eea;
+            background: #f3f5ff;
+            color: #434190;
+        }
+
+        .type-picker input { accent-color: #667eea; }
+
         .check-row {
             display: flex;
             align-items: flex-start;
@@ -573,7 +656,15 @@
                         <button class="btn" id="nextMonthBtn" type="button" aria-label="下个月">›</button>
                         <button class="btn" id="todayBtn" type="button">今天</button>
                     </div>
-                    <button class="btn primary" id="addEventBtn" type="button">＋ 新建事项</button>
+                    <div class="toolbar-actions">
+                        <select id="typeFilter" class="filter-select" aria-label="按类型筛选">
+                            <option value="all">全部事项</option>
+                            <option value="user">用户的事项</option>
+                            <option value="friend">朋友的事项</option>
+                            <option value="memory">记忆</option>
+                        </select>
+                        <button class="btn primary" id="addEventBtn" type="button">＋ 新建事项</button>
+                    </div>
                 </div>
 
                 <div class="weekdays">
@@ -581,6 +672,7 @@
                     <span>五</span><span>六</span><span>日</span>
                 </div>
                 <div class="calendar-grid" id="calendarGrid"></div>
+                <p class="muted calendar-hint">默认选中今天；点击日期先选中，再点一次选中的日期：当天有事项时打开列表，没有事项时直接新建。</p>
 
                 <div class="agenda">
                     <div class="section-head">
@@ -589,6 +681,7 @@
                     </div>
                     <div id="agendaList"></div>
                 </div>
+
             </div>
         </section>
 
@@ -603,6 +696,23 @@
         </section>
     </div>
 
+    <div class="modal" id="dayModal" hidden>
+        <div class="modal-backdrop" data-close="day"></div>
+        <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="dayModalTitle">
+            <div class="modal-head">
+                <h2 id="dayModalTitle">当天事项</h2>
+                <div class="day-modal-head-actions">
+                    <span class="muted" id="dayModalCount"></span>
+                    <button class="btn primary" id="addEventFromDayBtn" type="button">＋ 添加事项</button>
+                    <button class="modal-close" type="button" data-close="day" aria-label="关闭">✕</button>
+                </div>
+            </div>
+            <div class="modal-body">
+                <div class="day-event-list" id="dayEventList"></div>
+            </div>
+        </div>
+    </div>
+
     <div class="modal" id="eventModal" hidden>
         <div class="modal-backdrop" data-close="event"></div>
         <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="eventModalTitle">
@@ -614,6 +724,28 @@
                 <div class="field">
                     <label for="eventTitle">事项标题</label>
                     <input id="eventTitle" type="text" maxlength="200" placeholder="例如：和家人吃饭">
+                </div>
+                <div class="field">
+                    <label>事项类型</label>
+                    <div class="type-picker" id="eventType">
+                        <label>
+                            <input type="checkbox" name="eventType" value="user" checked>
+                            <span id="eventTypeUserLabel">用户 的事</span>
+                        </label>
+                        <label>
+                            <input type="checkbox" name="eventType" value="friend">
+                            <span id="eventTypeFriendLabel">朋友 的事</span>
+                        </label>
+                        <label>
+                            <input type="checkbox" name="eventType" value="memory">
+                            <span id="eventTypeMemoryLabel">记忆</span>
+                        </label>
+                    </div>
+                    <div class="type-other">
+                        <input id="eventTypeOther" type="text" maxlength="40"
+                               aria-label="其他分类" placeholder="其他分类（例如：工作、学习）">
+                    </div>
+                    <p class="field-hint">上面三项只能选一个；填写「其他分类」后会使用自定义分类并取消上面的选择。记忆事项不提醒，内容较长时完整内容放在备注里。</p>
                 </div>
                 <div class="field-row">
                     <div class="field">
@@ -733,7 +865,10 @@
         const toast = document.getElementById('toast');
 
         const eventModal = document.getElementById('eventModal');
+        const dayModal = document.getElementById('dayModal');
+        const dayEventList = document.getElementById('dayEventList');
         const taskModal = document.getElementById('taskModal');
+        const eventTypeOtherInput = document.getElementById('eventTypeOther');
 
         const today = new Date();
         const state = {
@@ -741,6 +876,11 @@
             month: today.getMonth() + 1,
             events: [],
             tasks: [],
+            typeFilter: 'all',
+            friendName: '朋友',
+            userName: '用户',
+            selectedDate: dateISO(today),
+            dayListDate: '',
             editingEvent: null,
             editingTask: null,
         };
@@ -833,6 +973,7 @@
             try {
                 const data = await apiGet(`/api/calendar/events?month=${encodeURIComponent(monthText)}`);
                 state.events = Array.isArray(data.events) ? data.events : [];
+                applyTypeNames();
                 renderCalendar();
                 renderAgenda();
             } catch (error) {
@@ -842,7 +983,127 @@
         }
 
         function eventsForDate(isoDate) {
-            return state.events.filter((event) => event.date === isoDate);
+            return visibleEvents().filter((event) => event.date === isoDate);
+        }
+
+        function syncSelectionToMonth() {
+            const prefix = `${state.year}-${pad2(state.month)}`;
+            if (state.selectedDate && state.selectedDate.startsWith(prefix)) return;
+            const todayIso = dateISO(today);
+            state.selectedDate = todayIso.startsWith(prefix) ? todayIso : '';
+        }
+
+        function visibleEvents() {
+            if (state.typeFilter === 'all') return state.events;
+            return state.events.filter((event) =>
+                (event.type || 'user') === state.typeFilter
+            );
+        }
+
+        function isFriendEvent(event) {
+            return (event && event.type) === 'friend';
+        }
+
+        function isMemoryEvent(event) {
+            return (event && event.type) === 'memory';
+        }
+
+        function typeClass(event) {
+            const type = String((event && event.type) || 'user');
+            if (type === 'memory') return 'type-memory';
+            if (type === 'friend') return 'type-friend';
+            if (type === 'user') return 'type-user';
+            return 'type-custom';
+        }
+
+        function typeLabel(event) {
+            const type = String((event && event.type) || 'user');
+            if (type === 'memory') return '记忆';
+            if (type === 'friend') return state.friendName;
+            if (type === 'user') return state.userName;
+            return type;
+        }
+
+        function eventChipClass(event) {
+            const type = String((event && event.type) || 'user');
+            if (type === 'memory') return ' memory';
+            if (type === 'friend') return ' friend';
+            if (type === 'user') return '';
+            return ' custom';
+        }
+
+        async function loadNames() {
+            try {
+                const data = await apiGet('/api/friend');
+                state.friendName = String(data.name || '').trim() || '朋友';
+                state.userName = String(data.user_name || '').trim() || '用户';
+            } catch (error) {
+                // 读取失败时保留默认名称
+            }
+            applyTypeNames();
+            renderCalendar();
+            renderAgenda();
+        }
+
+        function applyTypeNames() {
+            const filter = document.getElementById('typeFilter');
+            const labels = {
+                all: '全部事项',
+                user: `${state.userName} 的事项`,
+                friend: `${state.friendName} 的事项`,
+                memory: '记忆',
+            };
+            const values = ['all', 'user', 'friend', 'memory'];
+            state.events.forEach((event) => {
+                const type = String((event && event.type) || 'user');
+                if (!labels[type] && !values.includes(type)) values.push(type);
+            });
+            if (state.typeFilter && !values.includes(state.typeFilter)) {
+                values.push(state.typeFilter);
+            }
+            filter.innerHTML = '';
+            values.forEach((value) => {
+                const option = document.createElement('option');
+                option.value = value;
+                option.textContent = labels[value] || value;
+                filter.appendChild(option);
+            });
+            state.typeFilter = values.includes(state.typeFilter)
+                ? state.typeFilter
+                : 'all';
+            filter.value = state.typeFilter;
+            const eventType = document.getElementById('eventType');
+            const userChoice = document.getElementById('eventTypeUserLabel');
+            const friendChoice = document.getElementById('eventTypeFriendLabel');
+            if (userChoice) userChoice.textContent = `${state.userName} 的事`;
+            if (friendChoice) friendChoice.textContent = `${state.friendName} 的事`;
+        }
+
+        function eventTypeInputs() {
+            return Array.from(document.querySelectorAll('#eventType input[type="checkbox"]'));
+        }
+
+        function setEventType(type) {
+            const raw = String(type || 'user').trim();
+            const lowered = raw.toLowerCase();
+            const builtin = ['user', 'friend', 'memory'].includes(lowered)
+                ? lowered
+                : '';
+            eventTypeInputs().forEach((input) => {
+                input.checked = builtin ? input.value === builtin : false;
+            });
+            eventTypeOtherInput.value = builtin ? '' : raw;
+            if (!builtin && !raw) {
+                const userInput = eventTypeInputs().find((input) => input.value === 'user');
+                if (userInput) userInput.checked = true;
+            }
+        }
+
+        function getEventType() {
+            const custom = eventTypeOtherInput.value.trim();
+            if (custom) return custom;
+            const checked = eventTypeInputs().find((input) => input.checked);
+            return checked ? checked.value : 'user';
         }
 
         function renderCalendar() {
@@ -851,6 +1112,7 @@
             const offset = (first.getDay() + 6) % 7;
             const gridStart = new Date(state.year, state.month - 1, 1 - offset);
             const todayIso = dateISO(today);
+            const selectedIso = state.selectedDate || '';
 
             const cells = [];
             for (let index = 0; index < 42; index += 1) {
@@ -860,16 +1122,17 @@
                 const otherMonth = day.getMonth() + 1 !== state.month;
                 const events = otherMonth ? [] : eventsForDate(iso);
                 const chips = events.slice(0, 3).map((event) => `
-                    <button type="button" class="event-chip" data-event-id="${escapeHtml(event.id)}"
-                            title="${escapeHtml(event.time ? `${event.time} ${event.title}` : event.title)}">
+                    <button type="button" class="event-chip${eventChipClass(event)}" data-event-id="${escapeHtml(event.id)}"
+                            title="${escapeHtml(`${typeLabel(event)} · ${event.time ? `${event.time} ${event.title}` : event.title}`)}">
                         ${escapeHtml(event.time ? `${event.time} ${event.title}` : event.title)}
                     </button>`).join('');
                 const more = events.length > 3
                     ? `<span class="more-events">+${events.length - 3} 更多</span>`
                     : '';
                 cells.push(`
-                    <div class="day-cell${otherMonth ? ' other-month' : ''}${iso === todayIso ? ' today' : ''}"
-                         data-date="${iso}" data-other-month="${otherMonth ? '1' : '0'}">
+                    <div class="day-cell${otherMonth ? ' other-month' : ''}${iso === todayIso ? ' today' : ''}${iso === selectedIso ? ' selected' : ''}"
+                         data-date="${iso}" data-other-month="${otherMonth ? '1' : '0'}"
+                         role="gridcell" aria-selected="${iso === selectedIso ? 'true' : 'false'}">
                         <span class="day-number">${day.getDate()}</span>
                         ${chips}
                         ${more}
@@ -893,35 +1156,99 @@
                 const selectedDate = new Date(`${iso}T00:00:00`);
                 state.year = selectedDate.getFullYear();
                 state.month = selectedDate.getMonth() + 1;
+                state.selectedDate = iso;
                 loadCalendar();
+                return;
+            }
+            if (state.selectedDate !== iso) {
+                state.selectedDate = iso;
+                renderCalendar();
+                return;
+            }
+            const dayEvents = eventsForDate(iso);
+            if (dayEvents.length) {
+                openDayEventsModal(iso, dayEvents);
                 return;
             }
             openEventModal(null, iso);
         });
 
+        function openDayEventsModal(iso, events) {
+            state.dayListDate = iso;
+            document.getElementById('dayModalTitle').textContent = `${iso} 的事项`;
+            document.getElementById('dayModalCount').textContent = `共 ${events.length} 条`;
+            const sorted = [...events].sort((a, b) =>
+                `${a.time || '99:99'} ${a.title || ''}`.localeCompare(`${b.time || '99:99'} ${b.title || ''}`)
+            );
+            dayEventList.innerHTML = sorted.map((event) => {
+                const title = isMemoryEvent(event) && event.notes ? event.notes : event.title;
+                const notes = isMemoryEvent(event) && event.notes ? '' : (event.notes || '');
+                return `
+                    <button type="button" class="agenda-item" data-day-event-id="${escapeHtml(event.id)}">
+                        <span class="agenda-date">${escapeHtml(event.time || '全天')}</span>
+                        <span class="agenda-body">
+                            <span class="agenda-title">
+                                ${escapeHtml(title)}
+                                <span class="type-badge ${typeClass(event)}">${escapeHtml(typeLabel(event))}</span>
+                            </span>
+                            ${notes ? `<span class="agenda-notes">${escapeHtml(notes)}</span>` : ''}
+                        </span>
+                    </button>`;
+            }).join('');
+            openModal(dayModal);
+        }
+
+        dayEventList.addEventListener('click', (event) => {
+            const item = event.target.closest('[data-day-event-id]');
+            if (!item) return;
+            const selected = state.events.find(
+                (entry) => entry.id === item.dataset.dayEventId
+            );
+            if (!selected) return;
+            closeModal(dayModal);
+            openEventModal(selected);
+        });
+
+        document.getElementById('addEventFromDayBtn').addEventListener('click', () => {
+            const date = state.dayListDate || state.selectedDate || dateISO(today);
+            closeModal(dayModal);
+            openEventModal(null, date);
+        });
+
         function renderAgenda() {
-            const sorted = [...state.events].sort((a, b) =>
+            const sorted = [...visibleEvents()].sort((a, b) =>
                 `${a.date} ${a.time || '99:99'}`.localeCompare(`${b.date} ${b.time || '99:99'}`)
             );
             agendaCount.textContent = sorted.length ? `${sorted.length} 条` : '';
             if (!sorted.length) {
-                agendaList.innerHTML = '<div class="empty">这个月还没有事项，点上方「新建事项」或直接点日期添加。</div>';
+                const emptyText = state.typeFilter === 'all'
+                    ? '这个月还没有事项。点日期选中后，再点一次选中的日期即可新建；也可以点上方「新建事项」。'
+                    : '这个月没有符合筛选类型的事项。';
+                agendaList.innerHTML = `<div class="empty">${emptyText}</div>`;
                 return;
             }
-            agendaList.innerHTML = sorted.map((event) => `
+            agendaList.innerHTML = sorted.map((event) => {
+                const title = isMemoryEvent(event) && event.notes ? event.notes : event.title;
+                const notes = isMemoryEvent(event) && event.notes ? '' : (event.notes || '');
+                const meta = isMemoryEvent(event)
+                    ? '记忆'
+                    : `${event.remind_minutes ? `提前 ${event.remind_minutes} 分钟提醒` : '不提醒'}` +
+                      `${event.acknowledged_at ? ' · 已确认看到' : (event.reminded_at ? ' · 已提醒' : '')}`;
+                return `
                 <button type="button" class="agenda-item" data-event-id="${escapeHtml(event.id)}">
                     <span class="agenda-date">
                         ${escapeHtml(event.date.slice(5))}${event.time ? `<br>${escapeHtml(event.time)}` : ''}
                     </span>
                     <span class="agenda-body">
-                        <span class="agenda-title">${escapeHtml(event.title)}</span>
-                        ${event.notes ? `<span class="agenda-notes">${escapeHtml(event.notes)}</span>` : ''}
-                        <span class="agenda-notes">
-                            ${event.remind_minutes ? `提前 ${event.remind_minutes} 分钟提醒` : '不提醒'}
-                            ${event.acknowledged_at ? ' · 已确认看到' : (event.reminded_at ? ' · 已提醒' : '')}
+                        <span class="agenda-title">
+                            ${escapeHtml(title)}
+                            <span class="type-badge ${typeClass(event)}">${escapeHtml(typeLabel(event))}</span>
                         </span>
+                        ${notes ? `<span class="agenda-notes">${escapeHtml(notes)}</span>` : ''}
+                        <span class="agenda-notes">${meta}</span>
                     </span>
-                </button>`).join('');
+                </button>`;
+            }).join('');
         }
 
         agendaList.addEventListener('click', (event) => {
@@ -934,26 +1261,64 @@
         document.getElementById('prevMonthBtn').addEventListener('click', () => {
             state.month -= 1;
             if (state.month < 1) { state.month = 12; state.year -= 1; }
+            syncSelectionToMonth();
             loadCalendar();
         });
 
         document.getElementById('nextMonthBtn').addEventListener('click', () => {
             state.month += 1;
             if (state.month > 12) { state.month = 1; state.year += 1; }
+            syncSelectionToMonth();
             loadCalendar();
         });
 
         document.getElementById('todayBtn').addEventListener('click', () => {
             state.year = today.getFullYear();
             state.month = today.getMonth() + 1;
+            state.selectedDate = dateISO(today);
             loadCalendar();
+        });
+
+        document.getElementById('typeFilter').addEventListener('change', (changeEvent) => {
+            state.typeFilter = changeEvent.target.value;
+            renderCalendar();
+            renderAgenda();
+        });
+
+        eventTypeInputs().forEach((input) => {
+            input.addEventListener('change', () => {
+                if (input.checked) {
+                    eventTypeInputs().forEach((other) => {
+                        if (other !== input) other.checked = false;
+                    });
+                    eventTypeOtherInput.value = '';
+                } else if (
+                    !eventTypeInputs().some((other) => other.checked) &&
+                    !eventTypeOtherInput.value.trim()
+                ) {
+                    // 没有自定义分类时，始终至少保留一个内置类型
+                    input.checked = true;
+                }
+            });
+        });
+
+        eventTypeOtherInput.addEventListener('input', () => {
+            if (eventTypeOtherInput.value.trim()) {
+                eventTypeInputs().forEach((input) => { input.checked = false; });
+            } else if (!eventTypeInputs().some((input) => input.checked)) {
+                const userInput = eventTypeInputs().find((input) => input.value === 'user');
+                if (userInput) userInput.checked = true;
+            }
         });
 
         document.getElementById('addEventBtn').addEventListener('click', () => {
             const todayIso = dateISO(today);
-            const defaultDate = todayIso.startsWith(`${state.year}-${pad2(state.month)}`)
-                ? todayIso
-                : `${state.year}-${pad2(state.month)}-01`;
+            const monthPrefix = `${state.year}-${pad2(state.month)}`;
+            const defaultDate = state.selectedDate && state.selectedDate.startsWith(monthPrefix)
+                ? state.selectedDate
+                : (todayIso.startsWith(monthPrefix)
+                    ? todayIso
+                    : `${monthPrefix}-01`);
             openEventModal(null, defaultDate);
         });
 
@@ -961,6 +1326,7 @@
             state.editingEvent = event || null;
             document.getElementById('eventModalTitle').textContent = event ? '编辑事项' : '新建事项';
             document.getElementById('eventTitle').value = event ? event.title : '';
+            setEventType(event ? (event.type || 'user') : 'user');
             document.getElementById('eventDate').value = event ? event.date : (date || dateISO(today));
             document.getElementById('eventTime').value = event ? (event.time || '') : '';
             document.getElementById('eventNotes').value = event ? (event.notes || '') : '';
@@ -974,11 +1340,14 @@
 
         document.getElementById('saveEventBtn').addEventListener('click', async () => {
             const title = document.getElementById('eventTitle').value.trim();
+            const type = getEventType();
             const date = document.getElementById('eventDate').value;
             const time = document.getElementById('eventTime').value;
             const notes = document.getElementById('eventNotes').value.trim();
             const remindRaw = document.getElementById('eventRemind').value.trim();
-            const remindMinutes = remindRaw === '' ? 15 : Number.parseInt(remindRaw, 10);
+            const remindMinutes = type === 'memory'
+                ? 0
+                : (remindRaw === '' ? 15 : Number.parseInt(remindRaw, 10));
             if (!title) { showToast('事项标题不能为空', 'error'); return; }
             if (!date) { showToast('请选择日期', 'error'); return; }
             if (!Number.isInteger(remindMinutes) || remindMinutes < 0) {
@@ -986,7 +1355,7 @@
                 return;
             }
 
-            const payload = { title, date, time, notes, remind_minutes: remindMinutes };
+            const payload = { title, type, date, time, notes, remind_minutes: remindMinutes };
             try {
                 if (state.editingEvent) {
                     payload.id = state.editingEvent.id;
@@ -1281,13 +1650,16 @@
         document.querySelectorAll('[data-close]').forEach((element) => {
             element.addEventListener('click', () => {
                 const target = element.dataset.close;
-                closeModal(target === 'task' ? taskModal : eventModal);
+                if (target === 'task') closeModal(taskModal);
+                else if (target === 'day') closeModal(dayModal);
+                else closeModal(eventModal);
             });
         });
 
         document.addEventListener('keydown', (event) => {
             if (event.key !== 'Escape') return;
             if (!eventModal.hidden) { closeModal(eventModal); return; }
+            if (!dayModal.hidden) { closeModal(dayModal); return; }
             if (!taskModal.hidden) closeModal(taskModal);
         });
 
@@ -1295,7 +1667,7 @@
         async function init() {
             const hash = location.hash.replace('#', '');
             switchTab(hash === 'tasks' ? 'tasks' : 'calendar');
-            await Promise.all([loadCalendar(), loadTasks()]);
+            await Promise.all([loadNames(), loadCalendar(), loadTasks()]);
         }
 
         setInterval(() => {

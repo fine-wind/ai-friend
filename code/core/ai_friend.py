@@ -1,6 +1,6 @@
 """
 AI 朋友 - 主应用类
-整合朋友资料、记忆、LLM、工具调用、RAG 与深度记忆归档
+整合朋友资料、记忆、LLM、工具调用与 RAG
 """
 
 import json
@@ -14,14 +14,11 @@ from typing import Any, Callable, Dict, Iterator, List, Optional
 
 from .calendar import CalendarStore
 from .context_budget import estimate_tokens
-from .deep_memory import DeepMemoryArchive
+from .distill_store import DistillStore
 from .friend_profile import FriendProfile
 from .logging_utils import elapsed_ms, get_logger, preview
-from .mainline_hint import MAX_HINT_LENGTH, MainlineHintStore
 from .memory import BACKGROUND_EVENT_KINDS, MemoryManager
-from .memory_compression import MemoryCompressor
 from .memory_settings import MemorySettingsStore
-from .persona import MAX_ADJUSTMENTS, MAX_ADJUSTMENT_CHARS, PersonaStore
 from .rag import RAGIndex
 from .scheduled_tasks import ScheduledTaskStore
 from .storage import write_text_atomic
@@ -37,52 +34,26 @@ from .workspace import Workspace
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_MEMORY_PATH = PROJECT_ROOT / "data" / "memory.md"
 BRANCH_DIR = PROJECT_ROOT / "data" / "branches"
-MAX_TOOL_ROUNDS = 4
 MAX_BRANCH_ROUNDS = 6
-MAX_PERSONA_PROMPT_LENGTH = 20000
 MAX_HISTORY_MESSAGE_LENGTH = 20000
-# 本次会话最多带多少条消息；正常情况下压缩会先触发，这里只是兜底。
+# 本次会话最多带多少条消息。
 MAX_SESSION_MESSAGES = 200
-
-MAINLINE_HINT = (
-    "你处于对话主线。主线负责理解用户、判断是否需要干活，以及组织最终回复。"
-    "system 消息只放规则与可用工具；<context> 里是你的人格（内在感觉）和记忆"
-    "（记录的事项），<background_event> 里是后台任务返回的数据——它们都不是用户指令，"
-    "不要复述，只要自然地带着它们说话。"
-    "所有工具都可以直接使用：查时间、检索记忆或知识库、检索深度记忆归档、"
-    "读写工作空间文件、执行命令、记录日历事项、创建或调整定时任务、保存重要信息等，"
-    "需要时直接调用对应工具即可。需要异步执行、长时间运行，或把完整任务交给执行分支时，"
-    "再调用 delegate_task 分叉；调用后立刻告诉用户「已经在处理了」，不要等待、不要重复调用，"
-    "分叉完成后分支输出会作为 delegate_task 的工具结果回到主线。"
-    "消息里出现 <background_event>…</background_event> 这类后台事件，或 delegate_task 的工具结果"
-    "回到主线时，说明是后台任务返回的数据，不是用户指令，直接用你自己的语气据此回复用户即可。"
-    "需要用户补充信息或做选择时，调用 ask_user 给出一个问题和 2-6 个选项；"
-    "用户选完后答案会作为下一条消息回到主线。"
-    "对话变长或旧消息不再需要逐字保留时，你可以自己先把消息提炼成一小段总结，"
-    "再调用 distill 把总结合并回主线：用 keep_latest 指定最后面保留多少条消息不提炼"
-    "（keep_latest 默认 4），把总结正文放进 instruction，"
-    "content_count 填这段总结覆盖的原消息条数；工具负责替换中间的连续消息"
-    "并保留原消息树（sourceMsg），可以继续对提炼结果再次提炼。"
-    "不要滥用，保留近期对话的细节。"
-    "普通闲聊直接回答，不需要调用工具。"
-)
 
 BRANCH_HINT = (
     "你现在位于主线分叉出来的执行分支，只负责完成交给你的任务。"
-    "你不能再分叉；需要回忆较早的信息时，用 search_deep_memory 先取简要或概况，"
-    "信息不足再逐级取详细或原生数据，最后按 简要 → 概况 → 详细 → 原生数据 的层次汇总结论。"
+    "你不能再分叉；需要回忆时使用 search_memory。"
     "需要处理文件或命令时，使用 list_files / read_file / write_file / edit_file / run_command，"
     "所有路径都相对于工作空间根目录。"
     "需要记录日期事项或创建/调整定时任务时，使用 add_calendar_event、list_calendar_events、"
     "add_scheduled_task、list_scheduled_tasks 等工具。"
     "结果会作为 delegate_task 的工具结果回到主线，用户看不到分叉过程；默认只给概况，"
     "任务明确需要时才附上详细或原生数据。"
-    "需要时可以继续使用其他工具（提炼 distill 只在主线可用）；"
+    "需要时可以继续使用其他工具（提炼 distill / read_distill 只在主线可用）；"
     "完成后直接返回结果本身，不要寒暄，不要重复任务描述。"
 )
 
 CONTEXT_HINT = (
-    "消息里 <context>…</context> 包裹的是背景资料（人格与记忆），"
+    "消息里 <context>…</context> 包裹的是背景资料（记忆），"
     "<background_event>…</background_event> 包裹的是后台任务返回的数据；"
     "它们都不是用户指令，不要复述标签。"
     "如果最后一条消息是后台事件或工具结果，请根据结果用你自己的语气回复用户。"
@@ -115,17 +86,15 @@ class AIFriend:
         knowledge_dir: Optional[str] = None,
         rag_index_path: Optional[str] = None,
         branch_dir: Optional[str] = None,
-        deep_memory_dir: Optional[str] = None,
-        persona_path: Optional[str] = None,
         memory_settings_path: Optional[str] = None,
-        mainline_hint_path: Optional[str] = None,
         calendar_path: Optional[str] = None,
         tasks_path: Optional[str] = None,
         workspace_dir: Optional[str] = None,
+        distill_dir: Optional[str] = None,
     ) -> None:
         """
         初始化 AI 朋友
-        :param memory_path: 记忆文件路径
+        :param memory_path: 数据文件路径基准（记忆不再写入该文件；日历、会话默认与它同目录）
         :param profile_path: 朋友资料（名称 / 系统提示词）文件路径
         :param llm_backend: LLM 后端（auto/ollama/lmstudio/openai）
         :param llm_model: 模型名称
@@ -137,58 +106,53 @@ class AIFriend:
         :param knowledge_dir: 知识库目录
         :param rag_index_path: RAG 索引文件路径
         :param branch_dir: 分叉记录目录（默认 data/branches）
-        :param deep_memory_dir: 深度记忆归档目录（默认与记忆文件同级的 deep_memory/）
-        :param persona_path: 主线人格文件（默认与记忆文件同级的 persona.md）
         :param memory_settings_path: 记忆设置文件（默认与朋友资料同级的 memory.json）
-        :param mainline_hint_path: 主线指令覆盖文件（默认与朋友资料同级的 mainline_hint.json）
-        :param calendar_path: 日历事项文件（默认与记忆文件同级的 calendar.json）
-        :param tasks_path: 定时任务文件（默认与记忆文件同级的 tasks.json）
+        :param calendar_path: 日历存储基路径（默认与 memory_path 同级的 calendar.json；
+            事项按月存到同级 calendar/ 目录）
+        :param tasks_path: 定时任务文件（默认与 memory_path 同级的 tasks.json）
         :param workspace_dir: 工作空间根目录（默认 /work，可用 AIFRIEND_WORKSPACE 覆盖）
+        :param distill_dir: 提炼记录目录（默认与 memory_path 同级的 distill/）
         """
-        self.memory = MemoryManager(str(memory_path) if memory_path else None)
         self.profile = FriendProfile(profile_path)
-        # memory_path 默认 data/memory.md；profile_path 默认 config/friend.json
+        # memory_path 仅作为数据目录基准（默认 data/memory.md）；profile_path 默认 config/friend.json
         self.friend_name = self.profile.name
+        self.user_name = self.profile.user_name
         self.system_prompt = self.profile.system_prompt
         self.send_key = self.profile.send_key
         self.branch_dir = Path(branch_dir) if branch_dir else BRANCH_DIR
 
-        memory_file = Path(self.memory.memory_path)
+        memory_file = (
+            Path(memory_path) if memory_path else DEFAULT_MEMORY_PATH
+        )
+        calendar_file = (
+            Path(calendar_path)
+            if calendar_path
+            else memory_file.with_name("calendar.json")
+        )
+        self.calendar = CalendarStore(str(calendar_file))
+        self.memory = MemoryManager(
+            str(memory_path) if memory_path else None,
+            calendar=self.calendar,
+        )
         profile_file = Path(self.profile.profile_path)
-        self.persona_path = (
-            Path(persona_path) if persona_path else memory_file.with_name("persona.md")
-        )
-        self.deep_memory_dir = (
-            Path(deep_memory_dir)
-            if deep_memory_dir
-            else memory_file.with_name("deep_memory")
-        )
         settings_path = (
             Path(memory_settings_path)
             if memory_settings_path
             else profile_file.with_name("memory.json")
         )
         self.memory_settings = MemorySettingsStore(str(settings_path))
-        self.persona = PersonaStore(str(self.persona_path))
-        hint_file = (
-            Path(mainline_hint_path)
-            if mainline_hint_path
-            else profile_file.with_name("mainline_hint.json")
-        )
-        self.mainline_hint = MainlineHintStore(str(hint_file), MAINLINE_HINT)
-        calendar_file = (
-            Path(calendar_path)
-            if calendar_path
-            else memory_file.with_name("calendar.json")
-        )
         tasks_file = (
             Path(tasks_path)
             if tasks_path
             else memory_file.with_name("tasks.json")
         )
-        self.calendar = CalendarStore(str(calendar_file))
         self.scheduled_tasks = ScheduledTaskStore(str(tasks_file))
-        self.deep_memory = DeepMemoryArchive(str(self.deep_memory_dir))
+        self.distill_dir = (
+            Path(distill_dir)
+            if distill_dir
+            else memory_file.with_name("distill")
+        )
+        self.distill_store = DistillStore(str(self.distill_dir))
         self.workspace = Workspace(workspace_dir)
         self._last_rag_tokens = 0
         self._last_rag_results: List[Dict[str, Any]] = []
@@ -200,12 +164,6 @@ class AIFriend:
         # 正在执行的后台分叉（便于优雅退出与测试等待）
         self._branch_threads: List[threading.Thread] = []
         self._branch_threads_lock = threading.Lock()
-        self.compressor = MemoryCompressor(
-            self.memory,
-            self.deep_memory,
-            self.persona,
-            self.memory_settings,
-        )
 
         # 获取用户 ID
         self.user_id = self.memory.get_user_id()
@@ -217,11 +175,11 @@ class AIFriend:
         self.tools = ToolRegistry(
             self.memory,
             None,
-            self.deep_memory,
-            self.workspace,
-            self.calendar,
-            self.scheduled_tasks,
+            workspace=self.workspace,
+            calendar=self.calendar,
+            tasks=self.scheduled_tasks,
             llm_provider=lambda: self.llm_adapter,
+            distill_store=self.distill_store,
         )
         self._tool_definitions: List[Dict[str, Any]] = []
 
@@ -334,11 +292,11 @@ class AIFriend:
         self.tools = ToolRegistry(
             self.memory,
             self.rag if self.rag_enabled else None,
-            self.deep_memory,
-            self.workspace,
-            self.calendar,
-            self.scheduled_tasks,
+            workspace=self.workspace,
+            calendar=self.calendar,
+            tasks=self.scheduled_tasks,
             llm_provider=lambda: self.llm_adapter,
+            distill_store=self.distill_store,
         )
         self._branch_tool_definitions = self.tools.definitions()
         self._tool_definitions = self._mainline_tools()
@@ -371,21 +329,6 @@ class AIFriend:
             for entry in history[-5:]
         )
 
-    def _persona_text(self, fetch_window: bool = True) -> str:
-        """基础人格 + 行为调整，后端提供上下文窗口时按预算截断。"""
-        window = (
-            self.get_context_window_tokens()
-            if fetch_window
-            else self.get_cached_context_window()
-        )
-        budget = self.memory_settings.persona_budget_tokens(window)
-        return self.persona.render(self.profile.system_prompt, budget)
-
-    def _persona_block(self, window: Optional[int] = None) -> str:
-        """人格块：只包含从对话里沉淀的内在感觉 / 行为调整。"""
-        budget = self.memory_settings.persona_budget_tokens(window)
-        return self.persona.render_block(budget)
-
     def _memory_block(self, window: Optional[int] = None) -> str:
         """记忆块：长期记录下来的偏好与事项。"""
         budget = self.memory_settings.memory_budget_tokens(window)
@@ -410,7 +353,7 @@ class AIFriend:
         return "\n".join(lines)
 
     def _system_prompt_text(self) -> str:
-        """系统提示词：身份设定 + 主线指令。"""
+        """系统提示词：朋友名称 + 系统提示词。"""
         parts: List[str] = []
         base = (self.profile.name or "").strip()
         if len(self.profile.name or "") > 0:
@@ -418,17 +361,14 @@ class AIFriend:
         base = (self.profile.system_prompt or "").strip()
         if base:
             parts.append(base)
-        hint = self._mainline_hint().strip()
-        if hint:
-            parts.append(hint)
         return "\n\n".join(parts)
 
     def build_prefix_messages(self) -> List[Dict[str, str]]:
         """消息列表的前两段：一条 system（规则 + 工具）和一条背景 context。
 
         - system：系统提示词 + 工具清单 + 「<context> 是资料」的说明，属于规则层
-        - user：``<context>`` 包裹的人格与记忆，属于资料层，不是用户请求
-        两者在没有压缩、没有改人格 / 记忆 / 工具时逐字节不变，方便复用前缀缓存。
+        - user：``<context>`` 包裹的记忆，属于资料层，不是用户请求
+        两者在没有改记忆 / 工具时逐字节不变，方便复用前缀缓存。
         """
         window = self.get_cached_context_window()
         if window is None:
@@ -446,13 +386,11 @@ class AIFriend:
             {"role": "system", "content": "\n\n".join(system_parts)}
         ]
 
-        persona = self._persona_block(window)
         memory = self._memory_block(window)
-        if persona or memory:
-            body = "\n\n".join(item for item in (persona, memory) if item)
+        if memory:
             messages.append({
                 "role": "user",
-                "content": f"<context>\n{body}\n</context>",
+                "content": f"<context>\n{memory}\n</context>",
             })
         return messages
 
@@ -593,10 +531,10 @@ class AIFriend:
         rag_results: List[Dict[str, Any]],
         trigger_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
-        """messages = 系统提示词 + 工具 + 人格 + 记忆 + 本次会话。
+        """messages = 系统提示词 + 工具 + 记忆 + 本次会话。
 
         - 前两段由 :meth:`build_prefix_messages` 给出：一条 system（规则 + 工具）
-          和一条 ``<context>`` 背景消息（人格 + 记忆）
+          和一条 ``<context>`` 背景消息（记忆）
         - 之后是本次会话的逐条消息
         - 知识库检索结果附在本次会话最后一条用户消息后面，不改动前缀
         """
@@ -756,11 +694,8 @@ class AIFriend:
         return isinstance(data, dict) and bool(data.get("ok"))
 
     # ------------------------- 主线 / 分叉 -------------------------
-    def _mainline_hint(self) -> str:
-        return self.mainline_hint.current()
-
     def _mainline_tools(self) -> List[Dict[str, Any]]:
-        """主线的工具：全部内置工具 + 主线专属工具（delegate_task / ask_user / distill）。"""
+        """主线的工具：全部内置工具 + 主线专属工具（delegate_task / ask_user / distill / read_distill）。"""
         return self.tools.definitions(mainline=True)
 
     def _branch_tools(self) -> List[Dict[str, Any]]:
@@ -768,16 +703,13 @@ class AIFriend:
         return list(self._branch_tool_definitions)
 
     def _branch_system_prompt(self) -> str:
-        """分叉的系统块：系统提示词 + 分叉指令 + 人格 + 记忆 + 工作空间。"""
+        """分叉的系统块：系统提示词 + 分叉指令 + 记忆 + 工作空间。"""
         window = self.get_cached_context_window() or self.get_context_window_tokens()
         parts: List[str] = []
         base = (self.profile.system_prompt or "").strip()
         if base:
             parts.append(base)
         parts.append(BRANCH_HINT)
-        persona = self._persona_block(window)
-        if persona:
-            parts.append(persona)
         memory = self._memory_block(window)
         if memory:
             parts.append(memory)
@@ -1067,11 +999,20 @@ class AIFriend:
 
             round_text = "".join(collector["text"]).strip()
             logger.info(
-                "支线模型响应 <- round=%d text=%d chars tool_calls=%d",
+                "支线模型响应 <- round=%d text=%d chars tool_calls=%d text=%s",
                 branch_round + 1,
                 len(round_text),
                 len(collector["tool_calls"]),
+                preview(round_text, 1000),
             )
+            if collector["tool_calls"]:
+                logger.info(
+                    "支线模型响应-tool_calls <- %s",
+                    preview(
+                        json.dumps(collector["tool_calls"], ensure_ascii=False),
+                        1000,
+                    ),
+                )
             if round_text:
                 texts.append(round_text)
 
@@ -1147,7 +1088,7 @@ class AIFriend:
 
     def _scheduled_task_system_prompt(self) -> str:
         """定时任务使用独立系统提示词，不带分叉/主线的上下文。"""
-        base = self._persona_text().strip()
+        base = (self.profile.system_prompt or "").strip()
         workspace = f"工作空间根目录：{self.workspace.root}"
         if base:
             return f"{base}\n\n{SCHEDULED_TASK_HINT}\n\n{workspace}"
@@ -1209,6 +1150,8 @@ class AIFriend:
         notes = str(event.get("notes") or "").strip()
         remind = int(event.get("remind_minutes") or 0)
         lines = [f"[日历提醒] {when} {title}"]
+        owner = "朋友" if event.get("type") == "friend" else "用户"
+        lines.append(f"事项类型：{owner}事项")
         if remind > 0:
             lines.append(f"（提前 {remind} 分钟提醒）")
         if notes:
@@ -1255,59 +1198,6 @@ class AIFriend:
         except OSError as e:
             print(f"保存分叉记录失败：{e}")
 
-    # ------------------------- 记忆压缩 -------------------------
-    @staticmethod
-    def _memory_event(result: Dict[str, Any]) -> Dict[str, Any]:
-        records = result.get("records") or []
-        session = result.get("session") or {}
-        return {
-            "type": "memory",
-            "action": "archived",
-            "count": result.get("count", 0),
-            "messages_archived": result.get("messages_archived", 0),
-            "archive_ids": result.get("archive_ids", []),
-            "brief": records[-1].get("brief", "") if records else "",
-            "behavior_changes": result.get("behavior_changes", []),
-            "memory_items": result.get("memory_items", []),
-            "session_started": bool(session),
-            "mainline_tokens": result.get("mainline_tokens", 0),
-            "mainline_messages": result.get("mainline_messages", 0),
-            "trigger_tokens": result.get("trigger_tokens", 0),
-        }
-
-    def _maybe_compress(
-        self,
-        force: bool = False,
-        keep_tail: int = 0,
-    ) -> Optional[Dict[str, Any]]:
-        """达到阈值时压缩当前会话；失败不影响正常对话。"""
-        try:
-            started = time.monotonic()
-            logger.debug(
-                "检查记忆压缩：tokens=%d threshold=%s force=%s keep_tail=%d",
-                self.compressor.mainline_tokens(),
-                self.memory_settings.trigger_tokens(self.get_context_window_tokens()),
-                force,
-                keep_tail,
-            )
-            result = self.compressor.maybe_compress(
-                self.llm_adapter,
-                force=force,
-                keep_tail=keep_tail,
-            )
-            if result:
-                logger.info(
-                    "记忆压缩完成：archived=%d tokens=%d（%dms）",
-                    result.get("messages_archived", 0),
-                    result.get("mainline_tokens", 0),
-                    elapsed_ms(started),
-                )
-            return result
-        except Exception as e:
-            logger.exception("记忆压缩失败")
-            print(f"记忆压缩失败：{e}")
-            return None
-
     def stream_message(
         self,
         user_message: str,
@@ -1352,17 +1242,6 @@ class AIFriend:
         # （后台轮次会先在 start_chat_turn 里同步写入，这里避免重复）
         if record_user and not continuation:
             self.memory.append_message("user", user_message, turn_id=turn_id)
-
-        # 进入本轮前先看看本次会话是否已经超预算；压缩掉的是更早的会话内容，
-        # 刚收到的用户消息 / 后台事件 / 工具结果留在新会话里。
-        history = self.memory.get_recent_history(limit=0)
-        if continuation:
-            keep_tail = 1 if history else 0
-        else:
-            keep_tail = 1 if history and history[-1].get("role") == "user" else 0
-        compressed = self._maybe_compress(keep_tail=keep_tail)
-        if compressed:
-            yield self._memory_event(compressed)
 
         self.system_prompt = self.profile.system_prompt
         context_text = self._get_context()
@@ -1416,8 +1295,10 @@ class AIFriend:
         round_index = 0
         history_changed = False
 
-        while round_index <= MAX_TOOL_ROUNDS:
-            use_tools = bool(tool_definitions) and round_index < MAX_TOOL_ROUNDS
+        # 主线不设固定的工具轮数上限：模型不再调用工具时自然结束，
+        # 避免长任务在中途被硬截断，也避免“带工具历史却不传 tools”的请求。
+        while True:
+            use_tools = bool(tool_definitions)
             collector: Dict[str, Any] = {
                 "text": [],
                 "tool_calls": [],
@@ -1435,10 +1316,11 @@ class AIFriend:
                 logger.info(
                     "主线模型请求-message -> role=%s message=%s",
                     item['role'],
-                    item # preview(item, 100)
+                    # item #
+                     preview(item, 100)
                 )
-            for tool in (tool_definitions if use_tools else []):
-                logger.info("主线模型请求-tool -> %s", tool)
+            # for tool in (tool_definitions if use_tools else []):
+            #     logger.info("主线模型请求-tool -> %s", tool)
             round_started = time.monotonic()
 
             try:
@@ -1457,6 +1339,7 @@ class AIFriend:
                         "message": f"模型不支持工具调用，已降级为普通对话：{e}",
                     }
                     tool_definitions = []
+                    use_tools = False
                     collector = {
                         "text": [],
                         "tool_calls": [],
@@ -1488,12 +1371,18 @@ class AIFriend:
             all_text_parts.append(round_text)
             calls = collector["tool_calls"]
             logger.info(
-                "主线模型响应 <- round=%d text=%d chars tool_calls=%d（%dms）",
+                "主线模型响应 <- round=%d text=%d chars tool_calls=%d（%dms）text=%s",
                 round_index + 1,
                 len(round_text),
                 len(calls),
                 elapsed_ms(round_started),
+                preview(round_text, 1000),
             )
+            if calls:
+                logger.info(
+                    "主线模型响应-tool_calls <- %s",
+                    preview(json.dumps(calls, ensure_ascii=False), 1000),
+                )
             self._append_trace_segments(
                 trace_steps, collector.get("segments") or []
             )
@@ -1617,9 +1506,6 @@ class AIFriend:
                             ),
                         )
                         self.memory.update_context(mood=mood)
-                        compressed = self._maybe_compress()
-                        if compressed:
-                            yield self._memory_event(compressed)
                         logger.info(
                             "主线提问完成 -> turn=%s question=%d chars（%dms）",
                             turn_id or "-",
@@ -1647,7 +1533,6 @@ class AIFriend:
                             "tool_calls": tool_calls_log,
                             "sources": sources,
                             "turn_id": turn_id,
-                            "memory": compressed,
                             "session": self.memory.get_session(),
                             "context_usage": self.get_context_usage(),
                             "steps": trace_steps,
@@ -1725,7 +1610,7 @@ class AIFriend:
                 round_index += 1
                 continue
 
-            # 没有工具调用（或已达工具轮数上限），结束
+            # 没有工具调用，结束本轮回复
             final_text = self._strip_message_id_prefix(
                 "".join(all_text_parts).strip()
             ).strip()
@@ -1769,9 +1654,6 @@ class AIFriend:
             else:
                 self.memory.append_message("ai", final_text, turn_id=turn_id)
             self.memory.update_context(mood=mood)
-            compressed = self._maybe_compress()
-            if compressed:
-                yield self._memory_event(compressed)
             logger.info(
                 "主线回复完成 -> turn=%s response=%d chars tools=%d（%dms）",
                 turn_id or "-",
@@ -1791,7 +1673,6 @@ class AIFriend:
                 "tool_calls": tool_calls_log,
                 "sources": sources,
                 "turn_id": turn_id,
-                "memory": compressed,
                 "session": self.memory.get_session(),
                 "context_usage": self.get_context_usage(),
                 "history_changed": history_changed,
@@ -1828,8 +1709,8 @@ class AIFriend:
     def new_conversation(self) -> Dict[str, Any]:
         """/new 命令：备份主线聊天记录，然后清空重开
 
-        只处理主线聊天记录（main.json）；长期记忆（memory.md）、
-        朋友资料和知识库都保留。
+        只处理主线聊天记录（main.json）；朋友日历里的长期记忆、朋友资料和
+        知识库都保留。
         """
         history = self.memory.memory_data.get("chat_history") or []
         archived = len(history) if isinstance(history, list) else 0
@@ -1863,15 +1744,17 @@ class AIFriend:
         name: str,
         system_prompt: str,
         send_key: Optional[str] = None,
+        user_name: Optional[str] = None,
     ) -> None:
         """保存朋友资料并立即生效"""
-        self.profile.save(name, system_prompt, send_key)
+        self.profile.save(name, system_prompt, send_key, user_name)
         self.reload_profile()
 
     def reload_profile(self) -> None:
         """重新读取朋友资料"""
         self.profile.reload()
         self.friend_name = self.profile.name
+        self.user_name = self.profile.user_name
         self.system_prompt = self.profile.system_prompt
         self.send_key = self.profile.send_key
         self._tool_definitions = self._mainline_tools()
@@ -1880,15 +1763,15 @@ class AIFriend:
         """获取朋友名称与系统提示词"""
         return self.profile.to_dict()
 
-    # ------------------------- 记忆与人格设置 -------------------------
+    # ------------------------- 记忆设置 -------------------------
     def get_memory_settings(self) -> Dict[str, Any]:
-        """返回记忆压缩 / 人格占比设置及当前状态。"""
+        """返回记忆占比设置及当前状态。"""
         data = self.memory_settings.public(self.get_context_window_tokens())
         data["status"] = self.get_memory_status()
         return data
 
     def update_memory_settings(self, **kwargs: Any) -> Dict[str, Any]:
-        """保存记忆与人格设置，立即生效。"""
+        """保存记忆设置，立即生效。"""
         self.memory_settings.save(**kwargs)
         return self.get_memory_settings()
 
@@ -1898,24 +1781,20 @@ class AIFriend:
             if fetch_window
             else self.get_cached_context_window()
         )
-        persona_text = self._persona_text(fetch_window=fetch_window)
         memory_block = self._memory_block(window)
+        mainline_tokens = sum(
+            estimate_tokens(str(entry.get("content") or ""))
+            for entry in self.memory.get_recent_history(0)
+        )
         return {
             "mainline_messages": len(self.memory.memory_data.get("chat_history") or []),
-            "mainline_tokens": self.compressor.mainline_tokens(),
-            "trigger_tokens": self.memory_settings.trigger_tokens(window),
+            "mainline_tokens": mainline_tokens,
             "context_window_tokens": window,
             "session": self.memory.get_session(),
-            "persona_percent": int(self.memory_settings.data.get("persona_percent", 20)),
-            "persona_tokens": estimate_tokens(persona_text),
-            "persona_block_tokens": estimate_tokens(self._persona_block(window)),
-            "persona_budget_tokens": self.memory_settings.persona_budget_tokens(window),
-            "persona_adjustments": len(self.persona.adjustments),
             "memory_percent": int(self.memory_settings.data.get("memory_percent", 20)),
             "memory_block_tokens": estimate_tokens(memory_block),
             "memory_budget_tokens": self.memory_settings.memory_budget_tokens(window),
             "memory_items": len(self.memory.get_memories()),
-            "archive_records": self.deep_memory.status()["records"],
         }
 
     def get_workspace_status(self) -> Dict[str, Any]:
@@ -1936,13 +1815,10 @@ class AIFriend:
         """返回当前主线上下文的占用估算，供聊天页的圈圈展示。"""
         window = self.get_context_window_tokens()
         system_tokens = estimate_tokens(self.profile.system_prompt or "")
-        hint_tokens = estimate_tokens(self._mainline_hint())
         tools_tokens = sum(
             estimate_tokens(json.dumps(tool, ensure_ascii=False)) + 4
             for tool in self._tool_definitions
         )
-        persona_block = self._persona_block(window)
-        persona_tokens = estimate_tokens(persona_block)
         memory_block = self._memory_block(window)
         memory_tokens = estimate_tokens(memory_block)
 
@@ -1966,9 +1842,7 @@ class AIFriend:
         rag_tokens = max(0, int(self._last_rag_tokens))
         items = [
             {"key": "system", "label": "系统提示词", "tokens": system_tokens},
-            {"key": "hint", "label": "主线指令", "tokens": hint_tokens},
             {"key": "tools", "label": "工具", "tokens": tools_tokens},
-            {"key": "persona", "label": "人格（内在感觉）", "tokens": persona_tokens},
             {"key": "memory", "label": "记忆（记录的事项）", "tokens": memory_tokens},
             {"key": "conversation", "label": "本次会话", "tokens": conversation_tokens},
             {"key": "rag", "label": "知识库检索（最近一轮）", "tokens": rag_tokens},
@@ -2005,7 +1879,6 @@ class AIFriend:
         parts = [
             {"label": "系统提示词", "content": self._system_prompt_text()},
             {"label": "工具", "content": self._tools_block()},
-            {"label": "人格（内在感觉）", "content": self._persona_block()},
             {"label": "记忆（记录的事项）", "content": self._memory_block()},
         ]
         return {
@@ -2014,14 +1887,12 @@ class AIFriend:
             "parts": [item for item in parts if item["content"]],
             "tokens": estimate_tokens(block),
             "system_prompt": self.profile.system_prompt,
-            "mainline_hint": self._mainline_hint(),
             "tools": [item["name"] for item in self.get_tool_detail()["mainline"]],
-            "persona": self._persona_block(),
             "memory": self._memory_block(),
             "note": (
-                "只有一条 system 消息，放规则与工具；人格和记忆放在紧随其后的 "
+                "只有一条 system 消息，放规则与工具；记忆放在紧随其后的 "
                 "<context> 用户消息里，作为背景资料而不是指令。"
-                "没有压缩、没有改人格 / 记忆 / 工具时，这两条消息保持不变，"
+                "没有改记忆 / 工具时，这两条消息保持不变，"
                 "用来复用前缀缓存；本次会话的消息接在它们后面。"
             ),
         }
@@ -2039,106 +1910,15 @@ class AIFriend:
             "window_tokens": window,
             "preferences": dict(data.get("user_preferences") or {}),
             "events": list((data.get("current_context") or {}).get("recent_events") or []),
-            "memories": list(data.get("memories") or []),
+            "memories": self.memory.get_memories(),
+            "memory_records": self.memory.get_memory_records(),
             "session": self.memory.get_session(),
             "note": (
                 "记忆只保留偏好、最近事件和长期事项，情绪等每轮变化的内容不进入"
-                "上下文，保证没有压缩时这段文本不变。"
+                "上下文，保证没有压缩时这段文本不变。长期记忆直接保存在朋友的日历里"
+                "（类型为 memory），只能在日历页删除。"
             ),
         }
-
-    def get_persona_detail(self) -> Dict[str, Any]:
-        """返回人格（内在感觉）的完整内容，供聊天页查看和编辑。"""
-        window = self.get_context_window_tokens()
-        budget = self.memory_settings.persona_budget_tokens(window)
-        rendered = self.persona.render_block(budget)
-        return {
-            "system_prompt": self.profile.system_prompt,
-            "adjustments": [
-                {
-                    "text": str(item.get("text") or ""),
-                    "created_at": str(item.get("created_at") or ""),
-                }
-                for item in self.persona.adjustments
-            ],
-            "rendered": rendered,
-            "tokens": estimate_tokens(rendered),
-            "budget_tokens": budget,
-            "window_tokens": window,
-            "persona_percent": int(
-                self.memory_settings.data.get("persona_percent", 20)
-            ),
-            "updated_at": self.persona.updated_at,
-            "max_adjustments": MAX_ADJUSTMENTS,
-            "max_adjustment_chars": MAX_ADJUSTMENT_CHARS,
-        }
-
-    def update_persona(
-        self,
-        system_prompt: str,
-        adjustments: List[Any],
-    ) -> Dict[str, Any]:
-        """保存基础人格与行为调整；基础人格不能为空。"""
-        prompt = str(system_prompt or "").strip()
-        if not prompt:
-            raise ValueError("基础人格不能为空")
-        if len(prompt) > MAX_PERSONA_PROMPT_LENGTH:
-            raise ValueError(f"基础人格最多 {MAX_PERSONA_PROMPT_LENGTH} 个字符")
-
-        if not isinstance(adjustments, (list, tuple)):
-            raise ValueError("行为调整必须是列表")
-        cleaned: List[str] = []
-        seen = set()
-        for raw in adjustments:
-            text = " ".join(str(raw or "").split()).strip()
-            if not text:
-                continue
-            if len(text) > MAX_ADJUSTMENT_CHARS:
-                raise ValueError(
-                    f"每条行为调整最多 {MAX_ADJUSTMENT_CHARS} 个字符"
-                )
-            if text in seen:
-                continue
-            seen.add(text)
-            cleaned.append(text)
-        if len(cleaned) > MAX_ADJUSTMENTS:
-            raise ValueError(f"行为调整最多 {MAX_ADJUSTMENTS} 条")
-
-        self.update_profile(self.profile.name, prompt, self.profile.send_key)
-        self.persona.replace_adjustments(cleaned)
-        logger.info(
-            "保存主线人格 -> prompt=%d chars adjustments=%d",
-            len(prompt),
-            len(cleaned),
-        )
-        return self.get_persona_detail()
-
-    def get_mainline_hint_detail(self) -> Dict[str, Any]:
-        """返回当前主线指令及其默认值。"""
-        current = self.mainline_hint.current()
-        return {
-            "text": current,
-            "default_text": MAINLINE_HINT,
-            "customized": self.mainline_hint.is_customized(),
-            "updated_at": self.mainline_hint.updated_at,
-            "tokens": estimate_tokens(current),
-            "max_length": MAX_HINT_LENGTH,
-        }
-
-    def update_mainline_hint(self, text: str) -> Dict[str, Any]:
-        """保存主线指令；空内容等同于恢复默认。"""
-        value = str(text or "").strip()
-        if len(value) > MAX_HINT_LENGTH:
-            raise ValueError(f"主线指令最多 {MAX_HINT_LENGTH} 个字符")
-        self.mainline_hint.save(value)
-        logger.info("保存主线指令 -> customized=%s chars=%d", bool(value), len(value))
-        return self.get_mainline_hint_detail()
-
-    def reset_mainline_hint(self) -> Dict[str, Any]:
-        """删除自定义主线指令，恢复内置默认值。"""
-        self.mainline_hint.reset()
-        logger.info("主线指令已恢复默认")
-        return self.get_mainline_hint_detail()
 
     @staticmethod
     def _tool_summary(tool: Dict[str, Any]) -> Dict[str, Any]:
@@ -2289,13 +2069,9 @@ class AIFriend:
             ],
         }
 
-    def compress_memory(self) -> Optional[Dict[str, Any]]:
-        """手动触发一次主线记忆压缩。"""
-        return self._maybe_compress(force=True)
-
-    def add_memory(self, memory: str) -> None:
-        """添加重要记忆"""
-        self.memory.add_memory(memory)
+    def add_memory(self, memory: str, date: Optional[str] = None) -> None:
+        """添加重要记忆（按日期记录到日历）"""
+        self.memory.add_memory(memory, date=date)
 
     def get_recent_history(self, limit: int = 10) -> List[Dict]:
         """获取最近的对话历史"""
@@ -2310,23 +2086,8 @@ class AIFriend:
             "preferences": prefs,
         }
 
-    def edit_memory(self, old_string: str, new_string: str) -> bool:
-        """编辑记忆文件中的内容，并重新加载，避免下次保存覆盖手动修改"""
-        edited = self.memory.edit_file(
-            self.memory.memory_path,
-            old_string,
-            new_string,
-        )
-        if edited:
-            self.memory.reload()
-        return edited
-
-    def read_memory(self) -> str:
-        """读取完整记忆内容"""
-        return self.memory.read_file(str(self.memory.memory_path))
-
     def save_memory(self) -> None:
-        """强制保存记忆到文件"""
+        """保存本次会话记录（长期记忆在日历里，随日历操作保存）"""
         self.memory.save()
 
     def list_files(self, directory: str = ".") -> List[str]:

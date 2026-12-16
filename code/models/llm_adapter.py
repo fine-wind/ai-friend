@@ -26,9 +26,10 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from ..core.logging_utils import elapsed_ms, get_logger, preview
 
@@ -286,8 +287,6 @@ def _open_request(
         getattr(response, "status", "?"),
         elapsed_ms(started),
     )
-    logger.info("LLM 响应-body %s", getattr(response, "body", "?"),
-    )
     return response
 
 
@@ -308,6 +307,13 @@ def _http_json(
         timeout=timeout,
     ) as response:
         body = response.read()
+
+    logger.info(
+        "LLM 返回结果 <- %s %s body=%s",
+        method,
+        _safe_url(url),
+        preview(body.decode("utf-8", errors="replace"), 1000),
+    )
 
     try:
         data = json.loads(body.decode("utf-8"))
@@ -355,6 +361,195 @@ def _iter_sse_data(
         response.close()
 
 
+_DSML_MARKERS = (
+    "<｜DSML｜",
+    "<｜｜DSML｜｜",
+    "<|DSML|",
+    "<||DSML||",
+)
+_DSML_TAG_RE = re.compile(r"</?[｜|]{1,2}DSML[｜|]{1,2}[^>]*>")
+_DSML_ATTR_RE = re.compile(r'([A-Za-z_][\w-]*)\s*=\s*"([^"]*)"')
+_DSML_INVOKE_RE = re.compile(
+    r"<(?P<bar>[｜|]{1,2})DSML(?P=bar)\s*invoke\b(?P<attrs>[^>]*)>(?P<body>.*?)"
+    r"</(?P=bar)DSML(?P=bar)\s*invoke\s*>",
+    re.DOTALL,
+)
+_DSML_PARAMETER_RE = re.compile(
+    r"<(?P<bar>[｜|]{1,2})DSML(?P=bar)\s*parameter\b(?P<attrs>[^>]*)>(?P<value>.*?)"
+    r"</(?P=bar)DSML(?P=bar)\s*parameter\s*>",
+    re.DOTALL,
+)
+
+
+def _find_dsml_marker(text: str) -> Optional[int]:
+    """返回泄漏的 DSML 标记最早出现的位置。"""
+    positions = [
+        index
+        for marker in _DSML_MARKERS
+        if (index := text.find(marker)) >= 0
+    ]
+    return min(positions) if positions else None
+
+
+def _partial_dsml_suffix_len(text: str) -> int:
+    """末尾可能是一个尚未收全的 DSML 标记时，返回需要暂存的字符数。"""
+    best = 0
+    for marker in _DSML_MARKERS:
+        for size in range(min(len(marker) - 1, len(text)), 0, -1):
+            if text.endswith(marker[:size]):
+                best = max(best, size)
+                break
+    return best
+
+
+def _parse_dsml_attrs(raw: str) -> Dict[str, str]:
+    return {key.lower(): value for key, value in _DSML_ATTR_RE.findall(raw or "")}
+
+
+def _parse_dsml_block(body: str) -> Dict[str, Any]:
+    """把 invoke 内部的 parameter 标签解析成工具参数字典。"""
+    arguments: Dict[str, Any] = {}
+    for match in _DSML_PARAMETER_RE.finditer(body or ""):
+        attrs = _parse_dsml_attrs(match.group("attrs"))
+        name = str(attrs.get("name") or "").strip()
+        if not name:
+            continue
+        raw_value = match.group("value")
+        if str(attrs.get("string", "true")).strip().lower() == "false":
+            try:
+                arguments[name] = json.loads(raw_value.strip())
+                continue
+            except json.JSONDecodeError:
+                pass
+        arguments[name] = raw_value
+    return arguments
+
+
+def _extract_dsml_calls(text: str) -> Tuple[List[Dict[str, Any]], str]:
+    """从泄漏到 content 的 DSML 文本里恢复工具调用，并返回去掉标记的剩余文本。"""
+    calls: List[Dict[str, Any]] = []
+    for index, match in enumerate(_DSML_INVOKE_RE.finditer(text or "")):
+        attrs = _parse_dsml_attrs(match.group("attrs"))
+        name = str(attrs.get("name") or "").strip()
+        if not name:
+            continue
+        calls.append({
+            "id": f"call_dsml_{uuid.uuid4().hex[:12]}_{index}",
+            "name": name,
+            "arguments": _parse_dsml_block(match.group("body")),
+        })
+
+    cleaned = _DSML_INVOKE_RE.sub("", text or "")
+    cleaned = _DSML_TAG_RE.sub("", cleaned)
+    marker_at = _find_dsml_marker(cleaned)
+    if marker_at is not None:
+        # 残留不完整的 DSML 标记不再展示给用户
+        cleaned = cleaned[:marker_at]
+    return calls, cleaned
+
+
+class _DSMLContentFilter:
+    """过滤流式 content 里泄漏的 DSML 工具调用标记，避免标记被当作正文展示。"""
+
+    def __init__(self) -> None:
+        self._pending = ""
+        self._capturing = False
+        self._emitted = False
+        self.calls: List[Dict[str, Any]] = []
+
+    def feed(self, chunk: str) -> List[str]:
+        if not chunk:
+            return []
+        self._pending += chunk
+        if self._capturing:
+            return []
+
+        marker_at = _find_dsml_marker(self._pending)
+        if marker_at is not None:
+            prefix = self._pending[:marker_at]
+            self._pending = self._pending[marker_at:]
+            self._capturing = True
+            return [prefix] if prefix.strip() else []
+
+        hold = _partial_dsml_suffix_len(self._pending)
+        cut = len(self._pending) - hold
+        if cut <= 0:
+            return []
+        released = self._pending[:cut]
+        if not self._emitted and not released.strip():
+            # 还没输出过正文时不急着放行空白，避免 DSML 前的换行漏给前端
+            return []
+        self._emitted = True
+        self._pending = self._pending[cut:]
+        return [released]
+
+    def finish(self) -> List[str]:
+        if not self._pending:
+            return []
+        if not self._capturing:
+            released = self._pending
+            self._pending = ""
+            return [released]
+
+        calls, cleaned = _extract_dsml_calls(self._pending)
+        self._pending = ""
+        self.calls = calls
+        return [cleaned] if cleaned.strip() else []
+
+
+def _messages_have_tool_protocol(messages: List[Dict[str, Any]]) -> bool:
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        if message.get("role") == "tool":
+            return True
+        if message.get("tool_calls"):
+            return True
+    return False
+
+
+def _strip_tool_protocol(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """不发送 tools 时，把历史里的工具协议消息转成普通文本。
+
+    DeepSeek 在请求不带 tools、但历史里仍有 assistant.tool_calls / tool 消息时，
+    会把工具调用以 DSML 标记泄漏到 content。这里把这类消息降级为普通文本，
+    既保留上下文，又避免触发泄漏。
+    """
+    sanitized: List[Dict[str, Any]] = []
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        role = message.get("role")
+        if role == "assistant" and message.get("tool_calls"):
+            content = str(message.get("content") or "").strip()
+            calls: List[str] = []
+            for call in message.get("tool_calls") or []:
+                if not isinstance(call, dict):
+                    continue
+                function = call.get("function") or {}
+                if not isinstance(function, dict):
+                    continue
+                name = str(function.get("name") or "").strip()
+                if not name:
+                    continue
+                arguments = str(function.get("arguments") or "").strip()
+                calls.append(f"{name}({arguments})" if arguments else name)
+            if calls:
+                note = "（此前调用过工具：" + "；".join(calls) + "）"
+                content = f"{content}\n{note}".strip() if content else note
+            if content:
+                sanitized.append({"role": "assistant", "content": content})
+        elif role == "tool":
+            content = str(message.get("content") or "").strip()
+            sanitized.append({
+                "role": "user",
+                "content": f"[工具结果]\n{content}",
+            })
+        else:
+            sanitized.append(dict(message))
+    return sanitized
+
+
 def _stream_openai_chat(
     base_url: str,
     api_key: str,
@@ -371,7 +566,14 @@ def _stream_openai_chat(
     LM Studio / Ollama 兼容接口用 ``reasoning``；``content`` 也可能以
     ``type=thinking`` 的分片数组返回。这里统一识别成 ``reasoning`` 事件，
     并在 ``field`` 里带上原始字段名，供工具调用时原样回传。
+
+    另外兼容个别后端把工具调用以 DSML 标记泄漏进 ``content`` 的情况：
+    会从正文里滤掉标记并恢复成 ``tool_calls`` 事件。
     """
+    if not tools and _messages_have_tool_protocol(messages):
+        logger.info("请求未携带 tools，已把历史里的工具调用消息降级为普通文本")
+        messages = _strip_tool_protocol(messages)
+
     payload: Dict[str, Any] = {
         "model": model,
         "messages": messages,
@@ -388,6 +590,9 @@ def _stream_openai_chat(
     started = time.monotonic()
     text_chars = 0
     reasoning_chars = 0
+    text_parts_all: List[str] = []
+    reasoning_parts_all: List[str] = []
+    content_filter = _DSMLContentFilter()
     logger.info(
         "模型流式请求 -> model=%s messages=%d tools=%d",
         model,
@@ -471,6 +676,7 @@ def _stream_openai_chat(
             reasoning_field = "reasoning_content"
         if reasoning:
             reasoning_chars += len(reasoning)
+            reasoning_parts_all.append(reasoning)
             yield {
                 "type": "reasoning",
                 "text": reasoning,
@@ -479,8 +685,12 @@ def _stream_openai_chat(
 
         text = "".join(text_parts)
         if text:
-            text_chars += len(text)
-            yield {"type": "text", "text": text}
+            for piece in content_filter.feed(text):
+                if not piece:
+                    continue
+                text_chars += len(piece)
+                text_parts_all.append(piece)
+                yield {"type": "text", "text": piece}
 
         for tool_call in delta.get("tool_calls") or []:
             if not isinstance(tool_call, dict):
@@ -504,15 +714,37 @@ def _stream_openai_chat(
             elif isinstance(arguments, dict):
                 acc["arguments"] = json.dumps(arguments, ensure_ascii=False)
 
+    for piece in content_filter.finish():
+        if not piece:
+            continue
+        text_chars += len(piece)
+        text_parts_all.append(piece)
+        yield {"type": "text", "text": piece}
+    dsml_calls = content_filter.calls
+    if dsml_calls:
+        logger.warning(
+            "检测到模型把工具调用泄漏为 DSML 文本，已恢复 %d 个工具调用",
+            len(dsml_calls),
+        )
+
     logger.info(
         "模型流式响应 <- model=%s reasoning=%d chars text=%d chars tool_calls=%d（%dms）",
         model,
         reasoning_chars,
         text_chars,
-        len(tool_acc),
+        len(tool_acc) + len(dsml_calls),
         elapsed_ms(started),
     )
-
+    if reasoning_parts_all:
+        logger.info(
+            "模型流式返回结果 <- reasoning=%s",
+            preview("".join(reasoning_parts_all), 2000),
+        )
+    if text_parts_all:
+        logger.info(
+            "模型流式返回结果 <- text=%s",
+            preview("".join(text_parts_all), 2000),
+        )
     calls: List[Dict[str, Any]] = []
     for index in sorted(tool_acc):
         acc = tool_acc[index]
@@ -532,7 +764,12 @@ def _stream_openai_chat(
             "arguments": arguments,
         })
 
+    calls.extend(dsml_calls)
     if calls:
+        logger.info(
+            "模型流式返回结果 <- tool_calls=%s",
+            preview(json.dumps(calls, ensure_ascii=False), 2000),
+        )
         yield {"type": "tool_calls", "tool_calls": calls}
 
 

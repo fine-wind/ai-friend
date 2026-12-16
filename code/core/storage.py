@@ -4,9 +4,9 @@
 项目只依赖 Python 标准库，这里集中处理三件事：
 
 - JSON 配置的读写：`config/friend.json`、`config/memory.json`、`config/llm.json`、`data/main.json`
-- 文本文件的原子写入：`data/memory.md`、`data/persona.md`、分叉记录等
-- 深度记忆归档（`data/deep_memory/`）同样用原子 JSON 写入
-- 解析 Markdown 里的 `- 键：值` 列表（`data/memory.md`）
+- 文本文件的原子写入：分叉记录等
+- 提炼记录（`data/distill/`）同样用原子 JSON 写入
+- 解析 Markdown 里的 `- 键：值` 列表
 """
 
 import json

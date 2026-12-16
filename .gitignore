@@ -1,0 +1,12 @@
+.env
+.env.local
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.bak
+# config/
+# work/
+# data/
+.test-tmp/
+.openidea/

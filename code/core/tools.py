@@ -5,23 +5,26 @@
 
     - 时间工具（time）        get_current_time / wait
     - 记忆工具（memory）      search_memory / save_memory / get_user_profile
-    - 知识库工具（knowledge） search_knowledge_base / search_deep_memory
+    - 知识库工具（knowledge） search_knowledge_base
     - 工作空间（workspace）   list_files / read_file / write_file / edit_file / run_command
     - 日历工具（calendar）    add / list / update / delete_calendar_event
     - 定时任务（tasks）       add / list / update / delete_scheduled_task
-    - 对话工具（conversation）distill（提炼，仅主线可用）
+    - 对话工具（conversation）distill（提炼）/ read_distill（读取提炼内容）仅主线可用
     - 主线控制（mainline）    delegate_task / ask_user（仅主线可用）
 
 这些工具供 LLM 通过 function calling 调用。主线可以使用全部工具；分叉可以使用除
-主线专属工具（delegate_task / ask_user / distill）之外的全部工具。
+主线专属工具（delegate_task / ask_user / distill / read_distill）之外的全部工具。
 """
 
 import json
+import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from .distill_store import DistillStore
 from .logging_utils import elapsed_ms, get_logger, preview
 from .memory import MemoryManager
 
@@ -32,8 +35,12 @@ MAX_WAIT_MS = 120000
 DELEGATE_TOOL_NAME = "delegate_task"
 ASK_TOOL_NAME = "ask_user"
 DISTILL_TOOL_NAME = "distill"
+READ_DISTILL_TOOL_NAME = "read_distill"
 
 DISTILL_DEFAULT_KEEP_LATEST = 4
+SEARCH_RESULT_CONTENT_LIMIT = 1000
+SEARCH_TRUNCATED_SUFFIX = "…（已截断）"
+_SEARCH_SPLIT_RE = re.compile(r"[\s,，、;；]+")
 
 
 @dataclass
@@ -85,6 +92,24 @@ def parse_ask(arguments: Dict[str, Any]) -> Optional[Tuple[str, List[str]]]:
     return question, options[:6]
 
 
+def split_search_terms(query: str) -> List[str]:
+    """把搜索词按空格/逗号/顿号/分号拆成多个关键词并去重。"""
+    terms: List[str] = []
+    for raw in _SEARCH_SPLIT_RE.split(str(query or "").lower()):
+        term = raw.strip()
+        if term and term not in terms:
+            terms.append(term)
+    return terms
+
+
+def truncate_search_content(content: str) -> Tuple[str, bool]:
+    """截断过长的搜索结果，返回（内容, 是否截断）。"""
+    text = str(content or "")
+    if len(text) <= SEARCH_RESULT_CONTENT_LIMIT:
+        return text, False
+    return text[:SEARCH_RESULT_CONTENT_LIMIT] + SEARCH_TRUNCATED_SUFFIX, True
+
+
 class ToolRegistry:
     """把本地能力暴露成 LLM 可调用的工具"""
 
@@ -92,20 +117,31 @@ class ToolRegistry:
         self,
         memory: MemoryManager,
         rag: Optional[Any] = None,
-        deep_memory: Optional[Any] = None,
         workspace: Optional[Any] = None,
         calendar: Optional[Any] = None,
         tasks: Optional[Any] = None,
         llm_provider: Optional[Callable[[], Optional[Any]]] = None,
+        distill_store: Optional[Any] = None,
     ) -> None:
         self.memory = memory
         self.rag = rag
-        self.deep_memory = deep_memory
         self.workspace = workspace
         self.calendar = calendar
         self.tasks = tasks
         # 返回当前 LLM 适配器的回调，供需要调用模型的工具使用。
         self.llm_provider = llm_provider
+        if distill_store is not None:
+            self.distill_store = distill_store
+        else:
+            memory_path = getattr(memory, "memory_path", None)
+            directory = (
+                Path(memory_path).resolve().parent / "distill"
+                if memory_path is not None
+                else None
+            )
+            self.distill_store = DistillStore(
+                str(directory) if directory is not None else None
+            )
 
     def set_llm_provider(
         self, llm_provider: Optional[Callable[[], Optional[Any]]]
@@ -215,7 +251,9 @@ class ToolRegistry:
             definitions=[
                 _tool(
                     "search_memory",
-                    "搜索已保存的用户记忆和过去的对话记录。当需要回忆用户偏好、过去聊过的内容时使用。",
+                    "搜索保存在朋友日历里的记忆事项和过去的对话记录。当需要回忆用户偏好、过去聊过的内容时使用。"
+                    "多个关键词用空格或逗号分隔，结果必须包含全部关键词（不区分大小写）；"
+                    "content 过长被截断时 truncated=true，还有更多匹配未返回时 has_more=true。",
                     {
                         "query": {
                             "type": "string",
@@ -230,11 +268,19 @@ class ToolRegistry:
                 ),
                 _tool(
                     "save_memory",
-                    "保存一条关于用户的重要事实或偏好，供以后对话使用。当用户明确让你记住某事时使用。",
+                    "保存一条关于用户的重要事实或偏好，供以后对话使用。"
+                    "记忆按日期记录在日历里，默认记在今天的日期；如果这条记忆对应其他日期，"
+                    "可以传 date（YYYY-MM-DD）。当用户明确让你记住某事时使用。"
+                    "保存只追加，不会删除已有记忆；同一内容重复保存会跳过。"
+                    "删除记忆只能在日历页由用户操作，不要尝试删除旧记忆。",
                     {
                         "content": {
                             "type": "string",
                             "description": "要记住的内容，尽量简洁",
+                        },
+                        "date": {
+                            "type": "string",
+                            "description": "可选，记录日期 YYYY-MM-DD，默认今天",
                         },
                     },
                     ["content"],
@@ -274,32 +320,6 @@ class ToolRegistry:
                 )
             )
             handlers["search_knowledge_base"] = self._search_knowledge_base
-        if self.deep_memory is not None:
-            definitions.append(
-                _tool(
-                    "search_deep_memory",
-                    "在深度记忆归档中检索较早的主线信息。先用 brief 或 overview 了解概况，"
-                    "信息不足时再逐级取 detail 或 raw；最后按 "
-                    "简要 → 概况 → 详细 → 原生数据 的层次统一汇总。",
-                    {
-                        "query": {
-                            "type": "string",
-                            "description": "要找的内容或关键词",
-                        },
-                        "level": {
-                            "type": "string",
-                            "enum": ["brief", "overview", "detail", "raw"],
-                            "description": "取哪一层：简要 / 概况 / 详细 / 原生数据，默认 overview",
-                        },
-                        "top_k": {
-                            "type": "integer",
-                            "description": "最多返回多少条归档，默认 3",
-                        },
-                    },
-                    ["query"],
-                )
-            )
-            handlers["search_deep_memory"] = self._search_deep_memory
         return ToolGroup("knowledge", definitions, handlers)
 
     # ------------------------- 分组：工作空间 -------------------------
@@ -424,11 +444,17 @@ class ToolRegistry:
                 _tool(
                     "add_calendar_event",
                     "在日历里记录一个日期事项，例如约会、生日、截止日期。"
-                    "remind_minutes 控制提前多少分钟推送到主线，0 表示不提醒。",
+                    "remind_minutes 控制提前多少分钟推送到主线，0 表示不提醒。"
+                    "type 区分事项类型：user 是用户的事项（默认），friend 是朋友自己的事项，"
+                    "也可以传其他自定义分类（例如 工作、学习）；memory 仅供记忆功能使用。",
                     {
                         "title": {
                             "type": "string",
                             "description": "事项标题",
+                        },
+                        "type": {
+                            "type": "string",
+                            "description": "可选，事项类型：user 是用户的事项，friend 是朋友自己的事项，也可以传自定义分类；默认 user",
                         },
                         "date": {
                             "type": "string",
@@ -465,6 +491,10 @@ class ToolRegistry:
                             "type": "string",
                             "description": "可选，按标题或备注搜索",
                         },
+                        "type": {
+                            "type": "string",
+                            "description": "可选，只看某一分类的事项：user 是用户的，friend 是朋友自己的，也可以传自定义分类",
+                        },
                         "limit": {
                             "type": "integer",
                             "description": "最多返回多少条，默认 50",
@@ -480,6 +510,10 @@ class ToolRegistry:
                             "description": "事项 ID",
                         },
                         "title": {"type": "string", "description": "新标题"},
+                        "type": {
+                            "type": "string",
+                            "description": "新的事项类型：user 是用户的，friend 是朋友自己的，也可以传自定义分类",
+                        },
                         "date": {
                             "type": "string",
                             "description": "新日期 YYYY-MM-DD",
@@ -637,10 +671,11 @@ class ToolRegistry:
             definitions=[
                 _tool(
                     DISTILL_TOOL_NAME,
-                    "把调用方已经生成好的提炼结果合并回主线。"
-                    "用 keep_latest 指定主线历史最后面保留多少条消息不提炼（默认 4），"
-                    "前面的连续消息会被 instruction 的提炼结果替换；"
-                    "原消息保存在 sourceMsg 原消息树里，可以继续对提炼结果再次提炼。",
+                    "把调用方已经生成好的提炼结果保存下来并开启新会话。"
+                    "用 keep_latest 指定最后面保留多少条消息（默认 4）；"
+                    "前面的连续消息作为原内容，和 instruction 的提炼结果一起按时间存盘，"
+                    "然后开始新会话。新会话必须立即调用 read_distill 读取最近一次提炼结果，"
+                    "再继续回复。",
                     {
                         "keep_latest": {
                             "type": "integer",
@@ -650,7 +685,7 @@ class ToolRegistry:
                             "type": "string",
                             "description": (
                                 "必选，由调用方直接生成好的提炼结果（总结正文）。"
-                                "把这段内容合并到主线并替换被提炼的原消息。"
+                                "这段内容会和被提炼的原消息一起存盘。"
                                 "不要寒暄、不要标题、不要额外解释；保留关键事实、结论、决定、"
                                 "偏好、情绪和未决问题，简洁客观。"
                             ),
@@ -664,9 +699,36 @@ class ToolRegistry:
                         },
                     },
                     ["instruction", "content_count"],
-                )
+                ),
+                _tool(
+                    READ_DISTILL_TOOL_NAME,
+                    "读取已保存的提炼记录。不传 time 读取最近一次提炼结果；"
+                    "传 time（distill 返回的时间，如 20261216-110308）读取那一次；"
+                    "传 raw=true 读取那次提炼的原消息（原聊天记录）。",
+                    {
+                        "time": {
+                            "type": "string",
+                            "description": "可选，某次提炼的时间；不传表示最近一次",
+                        },
+                        "raw": {
+                            "type": "boolean",
+                            "description": "是否读取原消息（原聊天记录），默认 false",
+                        },
+                        "mode": {
+                            "type": "string",
+                            "enum": ["latest", "specific", "raw"],
+                            "description": (
+                                "可选，latest 最近一次 / specific 指定某次 / raw 读取原数据；"
+                                "通常直接用 time 和 raw 即可"
+                            ),
+                        },
+                    },
+                ),
             ],
-            handlers={DISTILL_TOOL_NAME: self._distill},
+            handlers={
+                DISTILL_TOOL_NAME: self._distill,
+                READ_DISTILL_TOOL_NAME: self._read_distill,
+            },
             mainline_only=True,
         )
 
@@ -678,7 +740,7 @@ class ToolRegistry:
                 _tool(
                     DELEGATE_TOOL_NAME,
                     "把需要长时间执行或适合后台处理的任务分叉给执行分支处理。"
-                    "查时间、检索记忆或知识库、检索深度记忆归档、读写工作空间文件、执行命令、"
+                    "查时间、检索记忆或知识库、读写工作空间文件、执行命令、"
                     "记录日历事项、创建或调整定时任务、保存重要信息、整理资料等工作，"
                     "主线也可以直接用工具完成；需要异步执行、长时间运行或把完整任务交给分支时再调用它。"
                     "分叉是异步的：调用后立即返回受理结果，不要等待，也不要为同一件事重复调用；"
@@ -751,7 +813,8 @@ class ToolRegistry:
 
     def _search_memory(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         query = str(arguments.get("query") or "").strip()
-        if not query:
+        terms = split_search_terms(query)
+        if not query or not terms:
             raise ValueError("query 不能为空")
         try:
             limit = int(arguments.get("limit", 5))
@@ -759,41 +822,49 @@ class ToolRegistry:
             limit = 5
         limit = max(1, min(limit, 20))
 
-        needle = query.lower()
         results: List[Dict[str, Any]] = []
 
-        for memory in self.memory.get_memories():
-            if needle in str(memory).lower():
-                results.append({"source": "memory", "content": str(memory)[:1000]})
-                if len(results) >= limit:
-                    return {"ok": True, "query": query, "results": results}
+        def matches(content: Any) -> bool:
+            haystack = str(content or "").lower()
+            return all(term in haystack for term in terms)
 
-        history = self.memory.get_recent_history(limit=500)
-        for entry in reversed(history):
-            content = str(entry.get("content", ""))
-            if needle in content.lower():
+        for record in self.memory.get_memory_records():
+            content = str(record.get("content") or "")
+            if matches(content):
+                snippet, truncated = truncate_search_content(content)
                 results.append({
-                    "source": f"chat:{entry.get('role', 'unknown')}",
-                    "content": content[:1000],
-                    "timestamp": entry.get("timestamp", ""),
+                    "source": "memory",
+                    "content": snippet,
+                    "date": record.get("date", ""),
+                    "id": record.get("id", ""),
+                    "truncated": truncated,
                 })
-                if len(results) >= limit:
+                if len(results) > limit:
                     break
 
-        # distill 之后原文沉进 sourceMsg 树，顶层只剩一条摘要；
-        # get_recent_history 是纯切片，搜不到树里的内容。这里补上这个洞。
-        if len(results) < limit:
-            for found in self.memory.search_source_messages(
-                query,
-                limit=limit - len(results),
-            ):
-                results.append({
-                    "source": f"sourceMsg:{found.get('role', 'unknown')}",
-                    "content": found.get("content", "")[:1000],
-                    "timestamp": found.get("timestamp", ""),
-                })
+        if len(results) <= limit:
+            history = self.memory.get_recent_history(limit=500)
+            for entry in reversed(history):
+                content = str(entry.get("content", ""))
+                if matches(content):
+                    snippet, truncated = truncate_search_content(content)
+                    results.append({
+                        "source": f"chat:{entry.get('role', 'unknown')}",
+                        "content": snippet,
+                        "timestamp": entry.get("timestamp", ""),
+                        "truncated": truncated,
+                    })
+                    if len(results) > limit:
+                        break
 
-        return {"ok": True, "query": query, "results": results}
+        has_more = len(results) > limit
+        return {
+            "ok": True,
+            "query": query,
+            "terms": terms,
+            "results": results[:limit],
+            "has_more": has_more,
+        }
 
     def _save_memory(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         content = str(arguments.get("content") or "").strip()
@@ -801,8 +872,24 @@ class ToolRegistry:
             raise ValueError("content 不能为空")
         if len(content) > 2000:
             content = content[:2000]
-        self.memory.add_memory(content)
-        return {"ok": True, "saved": content}
+        raw_date = arguments.get("date")
+        status = self.memory.add_memory(content, date=raw_date)
+        records = self.memory.get_memory_records()
+        saved_record = next(
+            (item for item in records if item.get("content") == content),
+            None,
+        )
+        result: Dict[str, Any] = {
+            "ok": True,
+            "saved": content,
+            "status": status,
+            "date": saved_record.get("date") if saved_record else (
+                str(raw_date or "") or ""
+            ),
+        }
+        if status == "duplicate":
+            result["note"] = "这条记忆已经存在（内容相同），没有重复写入"
+        return result
 
     def _get_user_profile(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         data = self.memory.memory_data
@@ -830,39 +917,6 @@ class ToolRegistry:
 
         results = self.rag.search(query, top_k=top_k)
         return {"ok": True, "query": query, "results": results}
-
-    def _search_deep_memory(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
-        if self.deep_memory is None:
-            raise RuntimeError("深度记忆归档未启用")
-        query = str(arguments.get("query") or "").strip()
-        if not query:
-            raise ValueError("query 不能为空")
-        level = str(arguments.get("level") or "overview").strip().lower()
-        if level not in ("brief", "overview", "detail", "raw"):
-            level = "overview"
-        try:
-            top_k = int(arguments.get("top_k", 3))
-        except (TypeError, ValueError):
-            top_k = 3
-        top_k = max(1, min(top_k, 10))
-
-        results = self.deep_memory.search(query, level=level, top_k=top_k)
-        return {
-            "ok": True,
-            "query": query,
-            "level": level,
-            "level_label": {
-                "brief": "简要",
-                "overview": "概况",
-                "detail": "详细",
-                "raw": "原生数据",
-            }[level],
-            "results": results,
-            "hint": (
-                "结果不够时再调用一次，把 level 升级到 detail 或 raw；"
-                "汇总回主线时默认只给概况，任务明确需要时才附详细或原生数据。"
-            ),
-        }
 
     # ------------------------- 工具实现：对话提炼 -------------------------
     def _distill(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
@@ -896,19 +950,23 @@ class ToolRegistry:
             if content_count < 0:
                 raise ValueError("content_count 不能为负数")
 
-        target = self.memory.resolve_distill_range(keep_latest)
-        source_count = len(target["entries"])
-        if content_count is None:
-            content_count = source_count
-        entry = self.memory.distill_messages(
-            target["ids"],
-            instruction,
-            instruction=instruction,
-            content_count=content_count,
-        )
+        # 保存原消息和提炼结果、保留 keep_latest 条、换新会话，三者放在同一把锁里。
+        with self.memory._lock:
+            history = list(self.memory.get_recent_history(0))
+            target = self.memory.resolve_distill_range(keep_latest)
+            source_count = len(target["entries"])
+            if content_count is None:
+                content_count = source_count
+            saved = self.distill_store.save(
+                instruction,
+                target["entries"],
+            )
+            tail = history[target["end"] + 1:]
+            new_session = self.memory.start_new_session(tail)
         logger.info(
-            "提炼合并完成 -> new=%s sources=%d content=%d chars=%d",
-            entry.get("id"),
+            "提炼完成 -> time=%s new_session=%s sources=%d content=%d chars=%d",
+            saved["time"],
+            new_session.get("id", "")[:8],
             source_count,
             content_count,
             len(instruction),
@@ -916,14 +974,55 @@ class ToolRegistry:
         return {
             "ok": True,
             "content": instruction,
+            "time": saved["time"],
+            "file": saved["file"],
             "source_count": source_count,
             "content_count": content_count,
-            "remaining_messages": len(self.memory.get_recent_history(0)),
+            "remaining_messages": len(tail),
+            "session": new_session,
             "note": (
-                "已用提炼结果替换这段原消息；原消息保存在新消息的 sourceMsg "
-                "原消息树里，可以继续再次提炼。"
+                "提炼结果和原消息已按时间存盘，并已开启新会话。"
+                "请立即调用 read_distill（不传 time）读取最近一次提炼结果，"
+                "再继续回复用户。"
             ),
         }
+
+    def _read_distill(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        """读取最近一次 / 指定时间的提炼结果，或读取原聊天记录。"""
+        when = ""
+        for key in ("time", "timestamp", "when", "id", "name", "file"):
+            value = arguments.get(key)
+            if value not in (None, ""):
+                when = str(value).strip()
+                break
+
+        mode = str(arguments.get("mode") or "").strip().lower()
+        raw = mode in ("raw", "original", "raw_data", "原数据", "原内容") or any(
+            self._as_bool(arguments.get(key), False)
+            for key in ("raw", "include_raw", "with_raw", "original")
+        )
+        if mode == "latest":
+            when = ""
+        if mode == "specific" and not when:
+            raise ValueError("mode=specific 时必须提供 time")
+
+        record = self.distill_store.read(when or None)
+        original = record.get("原内容", [])
+        message_count = len(original) if isinstance(original, list) else 0
+        result: Dict[str, Any] = {
+            "ok": True,
+            "time": record["time"],
+            "is_latest": bool(record.get("is_latest")),
+            "content": record["提炼"],
+            "message_count": message_count,
+        }
+        if raw:
+            result["raw"] = original
+            result["message_count"] = message_count
+            result["note"] = "以上是这次提炼的原消息（原聊天记录）。"
+        else:
+            result["note"] = "需要原聊天记录时再调用一次 read_distill，传 raw=true。"
+        return result
 
     # ------------------------- 工具实现：日历 -------------------------
     def _add_calendar_event(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
@@ -935,6 +1034,7 @@ class ToolRegistry:
             time=arguments.get("time", ""),
             notes=arguments.get("notes", ""),
             remind_minutes=arguments.get("remind_minutes", 15),
+            event_type=arguments.get("type"),
         )
         return {"ok": True, "event": event}
 
@@ -950,6 +1050,7 @@ class ToolRegistry:
             end=arguments.get("end") or None,
             query=arguments.get("query") or None,
             limit=max(1, min(limit, 500)),
+            event_type=arguments.get("type") or None,
         )
         return {"ok": True, "events": events, "count": len(events)}
 
@@ -959,11 +1060,16 @@ class ToolRegistry:
         event_id = str(arguments.get("id") or "").strip()
         if not event_id:
             raise ValueError("id 不能为空")
+        existing = self.calendar.get_event(event_id)
+        if existing is not None and existing.get("type") == "memory":
+            raise ValueError("记忆保存在日历里，只能由用户在日历页修改或删除")
         fields = {
             key: arguments[key]
             for key in ("title", "date", "time", "notes", "remind_minutes")
             if key in arguments
         }
+        if "type" in arguments:
+            fields["event_type"] = arguments["type"]
         if not fields:
             raise ValueError("没有需要修改的字段")
         event = self.calendar.update_event(event_id, **fields)
@@ -975,6 +1081,9 @@ class ToolRegistry:
         event_id = str(arguments.get("id") or "").strip()
         if not event_id:
             raise ValueError("id 不能为空")
+        existing = self.calendar.get_event(event_id)
+        if existing is not None and existing.get("type") == "memory":
+            raise ValueError("记忆只能在日历页由用户删除")
         return self.calendar.delete_event(event_id)
 
     # ------------------------- 工具实现：定时任务 -------------------------

@@ -282,95 +282,6 @@
             display: none;
         }
 
-        /* 提炼消息的原消息树：默认折叠，可按层嵌套展开 */
-        .source-details,
-        .source-thinking {
-            margin-left: 2px;
-            padding-left: 10px;
-            border-left: 2px solid rgba(237, 137, 54, 0.45);
-        }
-
-        .source-thinking {
-            border-left-color: rgba(92, 107, 192, 0.22);
-        }
-
-        .source-details > summary,
-        .source-thinking > summary {
-            display: flex;
-            align-items: center;
-            gap: 6px;
-            list-style: none;
-            cursor: pointer;
-            user-select: none;
-            color: #b7791f;
-            font-size: 0.82rem;
-            line-height: 1.5;
-        }
-
-        .source-thinking > summary {
-            color: #5a67d8;
-        }
-
-        .source-details > summary::-webkit-details-marker,
-        .source-thinking > summary::-webkit-details-marker {
-            display: none;
-        }
-
-        .source-details > summary::before,
-        .source-thinking > summary::before {
-            content: '▸';
-            flex-shrink: 0;
-            opacity: 0.75;
-        }
-
-        .source-details[open] > summary::before,
-        .source-thinking[open] > summary::before {
-            content: '▾';
-        }
-
-        .source-tree {
-            display: flex;
-            flex-direction: column;
-            gap: 6px;
-            margin-top: 6px;
-            padding-left: 8px;
-            border-left: 1px dashed rgba(237, 137, 54, 0.3);
-        }
-
-        .source-node {
-            display: flex;
-            flex-direction: column;
-            gap: 4px;
-            min-width: 0;
-        }
-
-        .source-message {
-            display: flex;
-            flex-direction: column;
-            gap: 2px;
-            padding: 6px 8px;
-            border-radius: 8px;
-            background: rgba(237, 137, 54, 0.06);
-            font-size: 0.82rem;
-            line-height: 1.6;
-        }
-
-        .source-role {
-            color: #b7791f;
-            font-size: 0.72rem;
-            font-weight: 600;
-        }
-
-        .source-content {
-            color: #4a5568;
-            white-space: pre-wrap;
-            word-break: break-word;
-        }
-
-        .source-content.md-body {
-            white-space: normal;
-        }
-
         /* 工具调用 / 工具返回结果折叠成一块；主线回复本身不折叠 */
         .tool-group {
             margin-left: 2px;
@@ -428,10 +339,11 @@
         }
 
         .trace-text {
-            max-height: 320px;
-            overflow-y: auto;
+            max-width: 100%;
+            overflow: visible;
             white-space: pre-wrap;
             word-break: break-word;
+            overflow-wrap: anywhere;
         }
 
         .trace-code {
@@ -1130,12 +1042,6 @@
             color: #e2e8f0;
         }
 
-        .context-adjustment {
-            display: flex;
-            align-items: flex-start;
-            gap: 8px;
-        }
-
         .context-icon-btn {
             flex: 0 0 auto;
             width: 30px;
@@ -1489,7 +1395,7 @@
                     <div class="context-popover-total" id="contextPopoverTotal">暂无数据</div>
                     <div class="context-popover-list" id="contextPopoverList"></div>
                     <div class="context-popover-hint">
-                        点击任一条目查看详情；人格、主线指令和本次会话可以直接编辑。估算值包含最近一轮知识库检索。
+                        点击任一条目查看详情；本次会话可以直接编辑。估算值包含最近一轮知识库检索。
                     </div>
                 </div>
             </div>
@@ -1518,7 +1424,6 @@
             <div class="context-modal-foot">
                 <span class="context-modal-status" id="contextModalStatus"></span>
                 <div class="context-modal-actions">
-                    <button type="button" class="context-btn ghost" id="contextModalReset" hidden>恢复默认</button>
                     <button type="button" class="context-btn ghost" id="contextModalCancel">取消</button>
                     <button type="button" class="context-btn primary" id="contextModalSave">保存</button>
                 </div>
@@ -1558,7 +1463,6 @@
         const contextModalBody = document.getElementById('contextModalBody');
         const contextModalStatus = document.getElementById('contextModalStatus');
         const contextModalSave = document.getElementById('contextModalSave');
-        const contextModalReset = document.getElementById('contextModalReset');
         const contextModalCancel = document.getElementById('contextModalCancel');
         const contextModalClose = document.getElementById('contextModalClose');
 
@@ -1571,6 +1475,57 @@
         let queuedBackup = '';
         let drainInProgress = false;
         const pendingAsks = [];
+
+        // 是否跟随回复自动滚到底部：用户往上翻时暂停，回到底部后恢复。
+        const CHAT_BOTTOM_THRESHOLD = 48;
+        let chatFollowBottom = true;
+        let chatTouchStartY = null;
+
+        function isChatNearBottom() {
+            return (
+                chatContainer.scrollHeight
+                - chatContainer.scrollTop
+                - chatContainer.clientHeight
+                <= CHAT_BOTTOM_THRESHOLD
+            );
+        }
+
+        function scrollChatToBottom(force = false) {
+            if (force) chatFollowBottom = true;
+            if (!chatFollowBottom) return;
+            chatContainer.scrollTop = chatContainer.scrollHeight;
+        }
+
+        chatContainer.addEventListener('scroll', () => {
+            chatFollowBottom = isChatNearBottom();
+        }, { passive: true });
+
+        chatContainer.addEventListener('wheel', (event) => {
+            if (event.deltaY < 0 && chatContainer.scrollTop > 0) {
+                chatFollowBottom = false;
+            }
+        }, { passive: true });
+
+        chatContainer.addEventListener('touchstart', (event) => {
+            chatTouchStartY = event.touches.length === 1
+                ? event.touches[0].clientY
+                : null;
+        }, { passive: true });
+
+        chatContainer.addEventListener('touchmove', (event) => {
+            if (
+                chatTouchStartY !== null
+                && event.touches.length === 1
+                && chatContainer.scrollTop > 0
+                && event.touches[0].clientY > chatTouchStartY + 4
+            ) {
+                chatFollowBottom = false;
+            }
+        }, { passive: true });
+
+        chatContainer.addEventListener('touchend', () => {
+            chatTouchStartY = null;
+        }, { passive: true });
 
         function disablePendingAsks() {
             while (pendingAsks.length) {
@@ -1735,16 +1690,12 @@
         // ---------- 上下文条目详情弹框 ----------
         const CONTEXT_LABELS = {
             system: '系统提示词',
-            hint: '主线指令',
             tools: '工具',
-            persona: '人格（内在感觉）',
             memory: '记忆（记录的事项）',
             conversation: '本次会话',
             rag: '知识库检索',
         };
         const CONTEXT_EDITABLE = {
-            persona: true,
-            hint: true,
             conversation: true,
         };
         let contextDetailKey = null;
@@ -1781,7 +1732,6 @@
         function setContextSaving(saving) {
             contextSaving = saving;
             contextModalSave.disabled = saving;
-            contextModalReset.disabled = saving;
             contextModalSave.textContent = saving
                 ? '保存中…'
                 : (contextModalSave.dataset.label || '保存');
@@ -1812,7 +1762,6 @@
             setContextStatus('');
             setContextSaving(false);
             contextModalSave.hidden = !CONTEXT_EDITABLE[key];
-            contextModalReset.hidden = true;
 
             try {
                 const response = await fetch(
@@ -1837,20 +1786,13 @@
             contextModalTitle.textContent = `上下文情况 · ${CONTEXT_LABELS[key] || '详情'}`;
             contextModalMeta.textContent = contextItemMeta(key);
             contextModalSave.hidden = !CONTEXT_EDITABLE[key];
-            contextModalSave.dataset.label = key === 'conversation'
-                ? '保存修改'
-                : (key === 'hint' ? '保存指令' : '保存人格');
+            contextModalSave.dataset.label = '保存修改';
             contextModalSave.textContent = contextModalSave.dataset.label;
-            contextModalReset.hidden = true;
 
-            if (key === 'persona') {
-                renderPersonaDetail(contextDetailData);
-            } else if (key === 'hint') {
-                renderHintDetail(contextDetailData);
-            } else if (key === 'system') {
+            if (key === 'system') {
                 renderTextBlockDetail(
                     contextDetailData,
-                    '实际发送给模型的稳定前缀（系统提示词 + 工具 + 人格 + 记忆）'
+                    '实际发送给模型的稳定前缀（系统提示词 + 工具 + 记忆）'
                 );
             } else if (key === 'memory') {
                 renderMemoryDetail(contextDetailData);
@@ -1877,12 +1819,15 @@
 
         function renderMemoryDetail(detail) {
             const memories = Array.isArray(detail.memories) ? detail.memories : [];
+            const records = Array.isArray(detail.memory_records) && detail.memory_records.length
+                ? detail.memory_records
+                : memories.map(content => ({ date: '', content }));
             const preferences = detail.preferences || {};
             const rows = Object.entries(preferences).map(([key, value]) =>
                 `<li>偏好 · ${escapeHtml(key)}：${escapeHtml(String(value))}</li>`
             ).join('');
-            const memoryRows = memories.map(item =>
-                `<li>${escapeHtml(String(item))}</li>`
+            const memoryRows = records.map(item =>
+                `<li>${item.date ? `<strong>${escapeHtml(String(item.date))}</strong> · ` : ''}${escapeHtml(String(item.content || ''))}</li>`
             ).join('');
             const budgetText = detail.budget_tokens != null
                 ? `${formatContextTokens(detail.budget_tokens)} tokens（上下文的 ${detail.memory_percent}%）`
@@ -1890,6 +1835,8 @@
             contextModalBody.innerHTML = `
                 <div class="context-field-hint">
                     ${escapeHtml(detail.note || '')}预算：${budgetText}。
+                    长期记忆直接保存在朋友日历里（记忆事项），只能在日历页删除；
+                    <a href="/planner#calendar">前往日历</a>。
                 </div>
                 <div class="context-section-head">
                     <span class="context-section-title">注入上下文的记忆块（约 ${formatContextTokens(detail.tokens)} tokens）</span>
@@ -1900,109 +1847,9 @@
                 </div>
                 <ul class="context-plain-list">${rows || '<li>还没有记录偏好</li>'}</ul>
                 <div class="context-section-head">
-                    <span class="context-section-title">长期记忆（${memories.length}）</span>
+                    <span class="context-section-title">长期记忆（${records.length}）</span>
                 </div>
                 <ul class="context-plain-list">${memoryRows || '<li>还没有长期记忆</li>'}</ul>`;
-        }
-
-        function renderPersonaDetail(detail) {
-            const adjustments = Array.isArray(detail.adjustments) ? detail.adjustments : [];
-            const maxChars = Number(detail.max_adjustment_chars) || 200;
-            const maxCount = Number(detail.max_adjustments) || 50;
-            const rows = adjustments.map((item) => `
-                <div class="context-adjustment">
-                    <textarea class="context-textarea" rows="2" maxlength="${maxChars}"
-                              placeholder="例如：回答尽量简短">${escapeHtml(item.text)}</textarea>
-                    <button type="button" class="context-icon-btn" data-remove-adjustment="1"
-                            title="删除这条">✕</button>
-                </div>`).join('');
-            const budgetText = detail.budget_tokens != null
-                ? `${formatContextTokens(detail.budget_tokens)} tokens（上下文的 ${detail.persona_percent}%）`
-                : '上下文窗口未知，暂不截断';
-            contextModalBody.innerHTML = `
-                <label class="context-field-label" for="contextPersonaPrompt">基础人格（系统提示词）</label>
-                <textarea id="contextPersonaPrompt" class="context-textarea" rows="7"
-                          maxlength="20000">${escapeHtml(detail.system_prompt)}</textarea>
-                <div class="context-field-hint">
-                    预算：${budgetText}；当前渲染约 ${formatContextTokens(detail.tokens)} tokens。
-                    超出预算时优先保留基础人格，再按从新到旧保留行为调整。
-                </div>
-                <div class="context-section-head">
-                    <span class="context-section-title" id="contextAdjustmentCount">
-                        行为调整（${adjustments.length}/${maxCount}）
-                    </span>
-                    <button type="button" class="context-btn ghost" id="contextAddAdjustment">+ 添加一条</button>
-                </div>
-                <div id="contextAdjustmentList">
-                    ${rows || '<div class="context-empty">还没有行为调整。压缩记忆时会自动沉淀，也可以在这里手动添加。</div>'}
-                </div>
-                <details class="context-details">
-                    <summary>查看实际注入的人格文本</summary>
-                    <pre class="context-code">${escapeHtml(detail.rendered || '')}</pre>
-                </details>`;
-
-            const list = document.getElementById('contextAdjustmentList');
-            const refreshCount = () => {
-                const count = list.querySelectorAll('.context-adjustment').length;
-                const countEl = document.getElementById('contextAdjustmentCount');
-                if (countEl) {
-                    countEl.textContent = `行为调整（${count}/${maxCount}）`;
-                }
-                if (!count && !list.querySelector('.context-empty')) {
-                    list.innerHTML =
-                        '<div class="context-empty">还没有行为调整。压缩记忆时会自动沉淀，也可以在这里手动添加。</div>';
-                }
-            };
-            const addButton = document.getElementById('contextAddAdjustment');
-            if (addButton) {
-                addButton.addEventListener('click', () => {
-                    if (list.querySelectorAll('.context-adjustment').length >= maxCount) {
-                        setContextStatus(`行为调整最多 ${maxCount} 条`, 'error');
-                        return;
-                    }
-                    const placeholder = list.querySelector('.context-empty');
-                    if (placeholder) placeholder.remove();
-                    const row = document.createElement('div');
-                    row.className = 'context-adjustment';
-                    row.innerHTML = `
-                        <textarea class="context-textarea" rows="2" maxlength="${maxChars}"
-                                  placeholder="例如：回答尽量简短"></textarea>
-                        <button type="button" class="context-icon-btn" data-remove-adjustment="1"
-                                title="删除这条">✕</button>`;
-                    list.appendChild(row);
-                    const input = row.querySelector('textarea');
-                    if (input) input.focus();
-                    refreshCount();
-                });
-            }
-            list.addEventListener('click', (event) => {
-                const button = event.target.closest('[data-remove-adjustment]');
-                if (!button) return;
-                const row = button.closest('.context-adjustment');
-                if (row) row.remove();
-                refreshCount();
-            });
-
-            const promptEl = document.getElementById('contextPersonaPrompt');
-            if (promptEl) promptEl.focus();
-        }
-
-        function renderHintDetail(detail) {
-            contextModalReset.hidden = !detail.customized;
-            contextModalBody.innerHTML = `
-                <label class="context-field-label" for="contextHintText">主线指令</label>
-                <textarea id="contextHintText" class="context-textarea" rows="12"
-                          maxlength="${Number(detail.max_length) || 20000}">${escapeHtml(detail.text)}</textarea>
-                <div class="context-field-hint">
-                    这段指令会附在系统提示词后面，告诉主线什么时候分叉、什么时候向用户提问。
-                    留空保存或点「恢复默认」即回到内置版本。
-                </div>
-                <details class="context-details">
-                    <summary>查看内置默认指令</summary>
-                    <pre class="context-code">${escapeHtml(detail.default_text || '')}</pre>
-                </details>`;
-            const input = document.getElementById('contextHintText');
-            if (input) input.focus();
         }
 
         function renderConversationDetail(detail) {
@@ -2021,7 +1868,6 @@
             const html = messages.map((message) => {
                 const role = roleLabels[message.role] || message.role || '消息';
                 const kindLabels = {
-                    memory_summary: '记忆归档',
                     branch_result: '分叉结果',
                     scheduled_task: '定时任务',
                     calendar_reminder: '日历提醒',
@@ -2144,32 +1990,6 @@
                 </div>`;
         }
 
-        async function savePersonaDetail() {
-            const promptEl = document.getElementById('contextPersonaPrompt');
-            if (!promptEl) return;
-            const prompt = promptEl.value.trim();
-            if (!prompt) {
-                setContextStatus('基础人格不能为空', 'error');
-                promptEl.focus();
-                return;
-            }
-            const adjustments = Array.from(
-                document.querySelectorAll('#contextAdjustmentList .context-adjustment textarea')
-            )
-                .map((item) => item.value.trim())
-                .filter(Boolean);
-            await saveContextDetail('/api/context/persona', {
-                system_prompt: prompt,
-                adjustments,
-            });
-        }
-
-        async function saveHintDetail() {
-            const input = document.getElementById('contextHintText');
-            if (!input) return;
-            await saveContextDetail('/api/context/hint', { text: input.value });
-        }
-
         async function saveConversationDetail() {
             const updates = [];
             document.querySelectorAll('#contextMessageList .context-msg').forEach((row) => {
@@ -2249,19 +2069,9 @@
         contextModalBackdrop.addEventListener('click', closeContextModal);
 
         contextModalSave.addEventListener('click', () => {
-            if (contextDetailKey === 'persona') {
-                savePersonaDetail();
-            } else if (contextDetailKey === 'hint') {
-                saveHintDetail();
-            } else if (contextDetailKey === 'conversation') {
+            if (contextDetailKey === 'conversation') {
                 saveConversationDetail();
             }
-        });
-
-        contextModalReset.addEventListener('click', async () => {
-            if (contextDetailKey !== 'hint' || contextSaving) return;
-            if (!window.confirm('确定恢复内置主线指令吗？')) return;
-            await saveContextDetail('/api/context/hint', { reset: true });
         });
 
         document.addEventListener('keydown', (event) => {
@@ -2554,6 +2364,20 @@
             previewEl.textContent = String(text || '').replace(/\s+/g, ' ').trim();
         }
 
+        // 思考内容不滚动：按行分页，满一页就清空并从新的一页继续展示。
+        const THINKING_DISPLAY_LINES = 15;
+
+        function visibleThinkingText(text) {
+            const raw = String(text || '');
+            if (!raw) return '';
+            const lines = raw.split('\n');
+            if (lines.length <= THINKING_DISPLAY_LINES) return raw;
+            const pageStart = Math.floor(
+                (lines.length - 1) / THINKING_DISPLAY_LINES
+            ) * THINKING_DISPLAY_LINES;
+            return lines.slice(pageStart).join('\n');
+        }
+
         function createTraceRenderState(options = {}) {
             return {
                 currentToolGroup: null,
@@ -2731,7 +2555,7 @@
                 setThinkingPreview(created.summaryPreview, text);
                 const textEl = document.createElement('div');
                 textEl.className = 'trace-text';
-                textEl.textContent = text;
+                textEl.textContent = visibleThinkingText(text);
                 created.body.appendChild(textEl);
                 renderState.currentToolGroup = null;
                 return created.details;
@@ -2800,99 +2624,8 @@
         function renderInternalEntry(entry) {
             const details = createInternalEvent(entry, true);
             chatContainer.appendChild(details);
-            chatContainer.scrollTop = chatContainer.scrollHeight;
+            scrollChatToBottom();
             return details;
-        }
-
-        // ---------- 提炼消息的原消息树 ----------
-        function sourceRoleLabel(role) {
-            const value = String(role || '');
-            if (value === 'user') return '用户';
-            if (value === 'ai' || value === 'assistant') return '朋友';
-            if (value === 'tool') return '工具';
-            if (value === 'system') return '系统';
-            return value || '消息';
-        }
-
-        function sourceThinkingText(node) {
-            const steps = Array.isArray(node && node.steps) ? node.steps : [];
-            const pieces = [];
-            steps.forEach((step) => {
-                if (step && step.type === 'thinking' && step.text) {
-                    pieces.push(String(step.text));
-                }
-            });
-            if (!pieces.length && node && node.reasoning) {
-                pieces.push(String(node.reasoning));
-            }
-            return pieces.join('\n\n');
-        }
-
-        function createSourceDetails(sources, extraClass = '') {
-            const list = Array.isArray(sources) ? sources : [];
-            if (!list.length) return null;
-            const details = document.createElement('details');
-            details.className = extraClass ? `source-details ${extraClass}` : 'source-details';
-            details.open = false;
-            const summary = document.createElement('summary');
-            summary.textContent = `原消息（${list.length} 条）`;
-            const body = document.createElement('div');
-            body.className = 'source-tree';
-            list.forEach((source) => body.appendChild(createSourceNode(source)));
-            details.appendChild(summary);
-            details.appendChild(body);
-            return details;
-        }
-
-        function createSourceNode(node) {
-            const wrapper = document.createElement('div');
-            wrapper.className = 'source-node';
-            if (!node || typeof node !== 'object') return wrapper;
-
-            const nested = createSourceDetails(node.sourceMsg, 'nested');
-            if (nested) wrapper.appendChild(nested);
-
-            if (nested) {
-                const thinking = sourceThinkingText(node);
-                if (thinking) {
-                    const thinkDetails = document.createElement('details');
-                    thinkDetails.className = 'source-thinking';
-                    thinkDetails.open = false;
-                    const thinkSummary = document.createElement('summary');
-                    const thinkLabel = document.createElement('span');
-                    thinkLabel.className = 'trace-summary-label';
-                    thinkLabel.textContent = '思考 ·';
-                    const thinkPreview = document.createElement('span');
-                    thinkPreview.className = 'trace-summary-preview';
-                    setThinkingPreview(thinkPreview, thinking);
-                    thinkSummary.appendChild(thinkLabel);
-                    thinkSummary.appendChild(thinkPreview);
-                    const thinkBody = document.createElement('div');
-                    thinkBody.className = 'trace-text';
-                    thinkBody.textContent = thinking;
-                    thinkDetails.appendChild(thinkSummary);
-                    thinkDetails.appendChild(thinkBody);
-                    wrapper.appendChild(thinkDetails);
-                }
-            }
-
-            const message = document.createElement('div');
-            message.className = 'source-message';
-            const role = document.createElement('span');
-            role.className = 'source-role';
-            role.textContent = sourceRoleLabel(node.role);
-            message.appendChild(role);
-            const content = document.createElement('div');
-            const isAi = node.role === 'ai' || node.role === 'assistant';
-            content.className = isAi ? 'source-content md-body' : 'source-content';
-            if (isAi) {
-                content.innerHTML = renderMarkdown(String(node.content || ''));
-            } else {
-                content.textContent = String(node.content || '');
-            }
-            message.appendChild(content);
-            wrapper.appendChild(message);
-            return wrapper;
         }
 
         function collectBranchResults(history) {
@@ -2923,10 +2656,6 @@
         function renderTraceEntry(entry, extraMessage = '', options = {}) {
             const created = createTraceMessageElement();
             const state = createTraceRenderState(options);
-            const sourceDetails = createSourceDetails(entry.sourceMsg);
-            if (sourceDetails) {
-                created.stepsEl.appendChild(sourceDetails);
-            }
             renderTraceStepsInto(created.stepsEl, entry.steps || [], state);
             if (extraMessage) {
                 appendTraceStep(created.stepsEl, { type: 'message', text: extraMessage }, state);
@@ -2939,7 +2668,7 @@
                 created.msgDiv.appendChild(timeSpan);
             }
             chatContainer.appendChild(created.msgDiv);
-            chatContainer.scrollTop = chatContainer.scrollHeight;
+            scrollChatToBottom();
             return created;
         }
 
@@ -2980,7 +2709,7 @@
             }
 
             chatContainer.appendChild(msgDiv);
-            chatContainer.scrollTop = chatContainer.scrollHeight;
+            scrollChatToBottom();
             return msgDiv;
         }
 
@@ -3085,10 +2814,7 @@
                         });
                     } else if (
                         msg.role === 'ai'
-                        && (
-                            (Array.isArray(msg.steps) && msg.steps.length)
-                            || (Array.isArray(msg.sourceMsg) && msg.sourceMsg.length)
-                        )
+                        && Array.isArray(msg.steps) && msg.steps.length
                     ) {
                         const answeredAsk = Array.isArray(msg.options)
                             && msg.options.length
@@ -3166,7 +2892,7 @@
             typingIndicator.className = 'message ai';
             typingIndicator.innerHTML = '<div class="typing-indicator"><span></span><span></span><span></span></div>';
             chatContainer.appendChild(typingIndicator);
-            chatContainer.scrollTop = chatContainer.scrollHeight;
+            scrollChatToBottom();
         }
         function hideTyping() {
             if (typingIndicator) {
@@ -3179,7 +2905,7 @@
         function createStreamingMessage() {
             const created = createTraceMessageElement();
             chatContainer.appendChild(created.msgDiv);
-            chatContainer.scrollTop = chatContainer.scrollHeight;
+            scrollChatToBottom();
             return created;
         }
 
@@ -3286,7 +3012,7 @@
             msg.appendChild(optionsEl);
             msg.appendChild(customForm);
             chatContainer.appendChild(msg);
-            chatContainer.scrollTop = chatContainer.scrollHeight;
+            scrollChatToBottom();
         }
 
         function createStreamContext() {
@@ -3304,7 +3030,6 @@
                 doneEvent: null,
                 awaitingAnswer: false,
                 hadError: false,
-                sessionReset: false,
                 historyChanged: false,
                 sawText: false,
                 ensureStreamMessage() {
@@ -3377,12 +3102,14 @@
                     if (!chunk) return;
                     this.ensureThinkingBlock();
                     this.thinkingText += chunk;
-                    this.thinkingBody.textContent = this.thinkingText;
+                    this.thinkingBody.textContent = visibleThinkingText(
+                        this.thinkingText
+                    );
                     setThinkingPreview(
                         this.thinkingSummaryPreview,
                         this.thinkingText
                     );
-                    chatContainer.scrollTop = chatContainer.scrollHeight;
+                    scrollChatToBottom();
                 },
                 queueMarkdownRender() {
                     if (this.renderPending) return;
@@ -3391,7 +3118,7 @@
                         this.renderPending = false;
                         if (this.replyEl) {
                             this.replyEl.innerHTML = renderMarkdown(this.replyText);
-                            chatContainer.scrollTop = chatContainer.scrollHeight;
+                            scrollChatToBottom();
                         }
                     });
                 },
@@ -3451,29 +3178,6 @@
                 return;
             }
 
-            if (event.type === 'memory') {
-                hideTyping();
-                const count = event.messages_archived || 0;
-                const brief = String(event.brief || '').trim();
-                const summary = brief ? `：${brief}` : '';
-                const reset = Boolean(event.session_started);
-                renderMessage(
-                    'system',
-                    `🗜 会话归档：${count} 条消息已存入深度记忆${summary}` +
-                    (reset ? '，已开始新会话' : '')
-                );
-                const changes = Array.isArray(event.behavior_changes) ? event.behavior_changes : [];
-                if (changes.length) {
-                    renderMessage('system', `🧭 已写进人格：${changes.join('；')}`);
-                }
-                const items = Array.isArray(event.memory_items) ? event.memory_items : [];
-                if (items.length) {
-                    renderMessage('system', `🗂 已写进记忆：${items.join('；')}`);
-                }
-                if (reset) ctx.sessionReset = true;
-                return;
-            }
-
             if (event.type === 'tool_start') {
                 hideTyping();
                 ctx.finishPending();
@@ -3484,7 +3188,7 @@
                     name: event.name,
                     arguments: event.arguments,
                 }, ctx.traceState);
-                chatContainer.scrollTop = chatContainer.scrollHeight;
+                scrollChatToBottom();
                 return;
             }
 
@@ -3503,7 +3207,7 @@
                     name: event.name,
                     result: event.result,
                 }, ctx.traceState);
-                chatContainer.scrollTop = chatContainer.scrollHeight;
+                scrollChatToBottom();
                 return;
             }
 
@@ -3549,13 +3253,8 @@
                     ctx.finishPending();
                 }
                 finalizeStreamMessage(ctx.streamEl, event.timestamp);
-                chatContainer.scrollTop = chatContainer.scrollHeight;
+                scrollChatToBottom();
                 setupBanner.hidden = true;
-                if (ctx.sessionReset) {
-                    // 会话已归档并重开：页面上的旧消息不再属于本次会话
-                    ctx.sessionReset = false;
-                    void reloadChatHistory();
-                }
             }
         }
 
@@ -3801,6 +3500,7 @@
 
             disablePendingAsks();
             const userEl = renderMessage('user', message);
+            scrollChatToBottom(true);
             isAiTyping = true;
             renderQueue();
             showTyping();

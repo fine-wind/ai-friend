@@ -12,10 +12,10 @@ Web 交互界面 - 提供网页聊天、SSE 流式对话与设置页面
     GET  /api/chat/resume      续接正在进行的 SSE 回复（刷新页面后使用）
     GET  /api/events           全局事件推送（分叉完成、日历提醒、自动轮次）
     GET  /api/friend           当前朋友的名称与系统提示词
-    GET  /api/memory/settings  记忆压缩 / 人格占比设置与状态
+    GET  /api/memory/settings  记忆占比设置与状态
     GET  /api/context/usage    当前主线上下文占用估算
-    GET  /api/context/detail   某个上下文条目的详情（?key=system|hint|tools|persona|memory|conversation|rag）
-    GET  /api/calendar/events  日历事项（?month=YYYY-MM 或 ?start=&end=&query=）
+    GET  /api/context/detail   某个上下文条目的详情（?key=system|tools|memory|conversation|rag）
+    GET  /api/calendar/events  日历事项与当月记忆（?month=YYYY-MM 或 ?start=&end=&query=）
     GET  /api/tasks            定时任务列表与调度器状态
     GET  /api/tasks/detail     单个定时任务及运行历史（?id=）
     GET  /api/llm/config       当前 LLM 配置（不含密钥）
@@ -24,14 +24,12 @@ Web 交互界面 - 提供网页聊天、SSE 流式对话与设置页面
     POST /api/chat/stream      SSE 流式聊天 {"message": "..."}
     POST /api/chat/new         /new 命令：备份主线聊天记录并重开
     POST /api/friend           保存朋友名称与系统提示词 {"name","system_prompt"}
-    POST /api/memory/settings  保存记忆压缩 / 人格占比设置
-    POST /api/memory/compress  立即归档当前会话
-    POST /api/context/persona  保存人格 {"system_prompt","adjustments"}
-    POST /api/context/hint     保存主线指令 {"text"} 或 {"reset": true}
+    POST /api/memory/settings  保存记忆占比设置
     POST /api/context/conversation  修改 / 删除主线消息 {"updates","deletes"}
     POST /api/calendar/events  新建日历事项
     POST /api/calendar/events/update  修改日历事项
     POST /api/calendar/events/delete  删除日历事项
+    POST /api/calendar/memories/delete  删除日历中的一条记忆（记忆只能在这里删除）
     POST /api/calendar/reminder/ack   用户确认已看到提醒 {"id"}
     POST /api/tasks            新建定时任务
     POST /api/tasks/update     修改定时任务
@@ -99,7 +97,7 @@ BACKEND_DEFAULTS = {
 
 _friend: Optional[AIFriend] = None
 _friend_lock = threading.Lock()
-_chat_lock = threading.Lock()  # 串行化对话，避免并发写坏记忆文件
+_chat_lock = threading.Lock()  # 串行化对话，避免并发写坏会话和日历
 _settings: Optional[LLMSettingsStore] = None
 _turn_lock = threading.Lock()
 _current_turn: Optional["ChatTurn"] = None
@@ -861,14 +859,10 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
     def _handle_context_detail(self, key: str) -> None:
         friend = get_friend()
         try:
-            if key == "persona":
-                detail = friend.get_persona_detail()
-            elif key == "system":
+            if key == "system":
                 detail = friend.get_system_block_detail()
             elif key == "memory":
                 detail = friend.get_memory_context_detail()
-            elif key == "hint":
-                detail = friend.get_mainline_hint_detail()
             elif key == "tools":
                 detail = friend.get_tool_detail()
             elif key == "conversation":
@@ -906,64 +900,6 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
     def _context_busy(self) -> bool:
         with _turn_lock:
             return _current_turn is not None and not _current_turn.done
-
-    def _handle_context_persona_save(self, data: Dict[str, Any]) -> None:
-        if self._context_busy():
-            self._send_json(
-                {"success": False, "busy": True, "error": "正在回复中，请稍候"},
-                HTTPStatus.CONFLICT,
-            )
-            return
-
-        system_prompt = data.get("system_prompt")
-        if not isinstance(system_prompt, str):
-            self._send_json(
-                {"success": False, "error": "基础人格必须是文本"},
-                HTTPStatus.BAD_REQUEST,
-            )
-            return
-
-        adjustments = data.get("adjustments")
-        if adjustments is None:
-            adjustments = []
-        if not isinstance(adjustments, list):
-            self._send_json(
-                {"success": False, "error": "行为调整必须是列表"},
-                HTTPStatus.BAD_REQUEST,
-            )
-            return
-
-        friend = get_friend()
-        with _chat_lock:
-            try:
-                detail = friend.update_persona(system_prompt, adjustments)
-            except (OSError, ValueError) as e:
-                self._send_json(
-                    {"success": False, "error": f"保存人格失败：{e}"},
-                    HTTPStatus.BAD_REQUEST,
-                )
-                return
-
-        self._send_context_saved("persona", detail, friend)
-
-    def _handle_context_hint_save(self, data: Dict[str, Any]) -> None:
-        friend = get_friend()
-        try:
-            if data.get("reset"):
-                detail = friend.reset_mainline_hint()
-            else:
-                text = data.get("text")
-                if not isinstance(text, str):
-                    raise ValueError("主线指令必须是文本")
-                detail = friend.update_mainline_hint(text)
-        except (OSError, ValueError) as e:
-            self._send_json(
-                {"success": False, "error": f"保存主线指令失败：{e}"},
-                HTTPStatus.BAD_REQUEST,
-            )
-            return
-
-        self._send_context_saved("hint", detail, friend)
 
     def _handle_context_conversation_save(self, data: Dict[str, Any]) -> None:
         if self._context_busy():
@@ -1019,14 +955,22 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
         start = query.get("start", [""])[0].strip() or None
         end = query.get("end", [""])[0].strip() or None
         keyword = query.get("query", [""])[0].strip() or None
+        event_type = query.get("type", [""])[0].strip() or None
         limit_text = query.get("limit", [""])[0].strip()
         try:
             limit = int(limit_text) if limit_text else 200
             if month_text:
                 year_text, month_part = month_text.split("-", 1)
+                year_value = int(year_text)
+                month_value = int(month_part)
                 events = friend.calendar.events_for_month(
-                    int(year_text),
-                    int(month_part),
+                    year_value,
+                    month_value,
+                    event_type=event_type,
+                )
+                memories = friend.memory.get_memory_records_for_month(
+                    year_value,
+                    month_value,
                 )
             else:
                 events = friend.calendar.list_events(
@@ -1034,7 +978,15 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                     end=end,
                     query=keyword,
                     limit=limit,
+                    event_type=event_type,
                 )
+                memories = friend.memory.get_memory_records(start=start, end=end)
+                if keyword:
+                    needle = keyword.lower()
+                    memories = [
+                        item for item in memories
+                        if needle in str(item.get("content") or "").lower()
+                    ]
         except (OSError, ValueError, TypeError) as e:
             self._send_json(
                 {"success": False, "error": f"读取日历失败：{e}"},
@@ -1044,6 +996,7 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
         self._send_json({
             "success": True,
             "events": events,
+            "memories": memories,
             "status": friend.calendar.status(),
         })
 
@@ -1056,6 +1009,7 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                 time=data.get("time", ""),
                 notes=data.get("notes", ""),
                 remind_minutes=data.get("remind_minutes", 15),
+                event_type=data.get("type"),
             )
         except (OSError, ValueError) as e:
             self._send_json(
@@ -1082,6 +1036,8 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
             for key in ("title", "date", "time", "notes", "remind_minutes")
             if key in data
         }
+        if "type" in data:
+            fields["event_type"] = data["type"]
         if not fields:
             self._send_json(
                 {"success": False, "error": "没有需要修改的字段"},
@@ -1124,6 +1080,31 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
             "success": True,
             "id": result.get("id", event_id),
             "status": friend.calendar.status(),
+        })
+
+    def _handle_calendar_memory_delete(self, data: Dict[str, Any]) -> None:
+        """删除记忆：只暴露在日历接口下，其他页面和工具都不提供删除。"""
+        memory_id = str(data.get("id") or "").strip()
+        if not memory_id:
+            self._send_json(
+                {"success": False, "error": "缺少记忆 ID"},
+                HTTPStatus.BAD_REQUEST,
+            )
+            return
+        friend = get_friend()
+        try:
+            result = friend.memory.delete_memory(memory_id)
+        except (OSError, ValueError) as e:
+            self._send_json(
+                {"success": False, "error": f"删除记忆失败：{e}"},
+                HTTPStatus.BAD_REQUEST,
+            )
+            return
+        logger.info("日历删除记忆 -> %s", memory_id)
+        self._send_json({
+            "success": True,
+            "id": result.get("id", memory_id),
+            "memory": result.get("memory"),
         })
 
     def _handle_calendar_ack(self, data: Dict[str, Any]) -> None:
@@ -1329,6 +1310,18 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                 HTTPStatus.BAD_REQUEST,
             )
             return
+        user_name: Optional[str] = None
+        if "user_name" in data:
+            user_name = str(data.get("user_name") or "").strip()
+            if len(user_name) > MAX_NAME_LENGTH:
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": f"用户名称过长（最多 {MAX_NAME_LENGTH} 个字符）",
+                    },
+                    HTTPStatus.BAD_REQUEST,
+                )
+                return
 
         friend = get_friend()
         logger.info("保存朋友设定 -> name=%s prompt=%d chars", name, len(content))
@@ -1343,7 +1336,7 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                 return
         with _chat_lock:
             try:
-                friend.update_profile(name, content, send_key)
+                friend.update_profile(name, content, send_key, user_name)
             except (OSError, ValueError) as e:
                 self._send_json(
                     {"success": False, "error": f"保存朋友资料失败：{e}"},
@@ -1353,10 +1346,10 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
 
         self._send_json({"success": True, **friend.get_profile()})
 
-    # ------------------------- 记忆与人格设置 -------------------------
+    # ------------------------- 记忆设置 -------------------------
     def _handle_memory_settings(self, data: Dict[str, Any]) -> None:
         kwargs: Dict[str, Any] = {}
-        for key in ("compress_percent", "persona_percent", "memory_percent"):
+        for key in ("memory_percent",):
             if key in data:
                 kwargs[key] = data.get(key)
         if not kwargs:
@@ -1379,56 +1372,8 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                 )
                 return
 
-        logger.info(
-            "记忆设置已保存 -> compress=%s%% persona=%s%% memory=%s%%",
-            settings.get("compress_percent"),
-            settings.get("persona_percent"),
-            settings.get("memory_percent"),
-        )
+        logger.info("记忆设置已保存 -> memory=%s%%", settings.get("memory_percent"))
         self._send_json({"success": True, **settings})
-
-    def _handle_memory_compress(self) -> None:
-        with _turn_lock:
-            busy = _current_turn is not None and not _current_turn.done
-        if busy:
-            self._send_json(
-                {"success": False, "busy": True, "error": "正在回复中，请稍候"},
-                HTTPStatus.CONFLICT,
-            )
-            return
-
-        friend = get_friend()
-        logger.info("手动归档当前会话请求")
-        started = time.monotonic()
-        with _chat_lock:
-            try:
-                result = friend.compress_memory()
-            except Exception as e:
-                logger.exception("手动归档当前会话失败")
-                traceback.print_exc()
-                self._send_json(
-                    {"success": False, "error": f"归档当前会话失败：{e}"},
-                    HTTPStatus.INTERNAL_SERVER_ERROR,
-                )
-                return
-        logger.info(
-            "手动归档当前会话完成：compressed=%s（%dms）",
-            bool(result),
-            elapsed_ms(started),
-        )
-
-        self._send_json({
-            "success": True,
-            "compressed": result is not None,
-            "result": result,
-            "status": friend.get_memory_status(),
-            "message": (
-                f"已归档 {result.get('messages_archived', 0)} 条会话消息，"
-                "要点已写进人格与记忆，并开始了新会话。"
-                if result
-                else "会话消息还不够多，暂不需要压缩。"
-            ),
-        })
 
     # ------------------------- 请求处理 -------------------------
     def do_OPTIONS(self) -> None:  # noqa: N802
@@ -1636,18 +1581,6 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
             self._handle_memory_settings(data)
             return
 
-        if path == "/api/memory/compress":
-            self._handle_memory_compress()
-            return
-
-        if path == "/api/context/persona":
-            self._handle_context_persona_save(data)
-            return
-
-        if path == "/api/context/hint":
-            self._handle_context_hint_save(data)
-            return
-
         if path == "/api/context/conversation":
             self._handle_context_conversation_save(data)
             return
@@ -1662,6 +1595,10 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/calendar/events/delete":
             self._handle_calendar_delete(data)
+            return
+
+        if path == "/api/calendar/memories/delete":
+            self._handle_calendar_memory_delete(data)
             return
 
         if path == "/api/calendar/reminder/ack":
@@ -1747,25 +1684,11 @@ def run_server(
     print(f"  日历页面  : {url}/planner")
     print(f"  定时任务  : 调度器已启动（每 {scheduler.check_interval:.0f} 秒检查）")
     window = friend.get_cached_context_window()
-    trigger = friend.memory_settings.trigger_tokens(window)
-    persona_budget = friend.memory_settings.persona_budget_tokens(window)
     print(f"  朋友名称  : {friend.friend_name}")
     print(f"  上下文窗口: {window if window else '首次请求时从后端获取'}")
-    print(
-        f"  记忆压缩  : 上下文的 {friend.memory_settings.data.get('compress_percent')}%"
-        f"（触发阈值 {trigger} tokens）"
-        if trigger
-        else f"  记忆压缩  : 上下文的 {friend.memory_settings.data.get('compress_percent')}%（等待后端返回窗口）"
-    )
-    print(
-        f"  人格占比  : {friend.memory_settings.data.get('persona_percent')}%"
-        f"（预算 {persona_budget} tokens）"
-        if persona_budget
-        else f"  人格占比  : {friend.memory_settings.data.get('persona_percent')}%（等待后端返回窗口）"
-    )
     print(f"  分叉      : 只有主线可以触发支线")
     print(f"  工作空间  : {friend.workspace.root}")
-    print(f"  记忆文件  : {friend.memory.memory_path}")
+    print(f"  记忆日历  : {friend.calendar.storage_dir}")
     print(f"  朋友资料  : {friend.profile.profile_path}")
     print(f"  LLM 配置  : {settings.config_path}")
     if friend.llm_adapter:

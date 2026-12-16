@@ -1,15 +1,15 @@
 """上下文拼装测试。
 
-发给模型的消息列表按「系统提示词 + 工具 + 人格 + 记忆 + 本次会话」拼：
+发给模型的消息列表按「系统提示词 + 工具 + 记忆 + 本次会话」拼：
 
     [
         {"role": "system", "content": 系统提示词 + 工具 + <context> 说明},
-        {"role": "user",   "content": "<context> 人格 + 记忆 </context>"},
+        {"role": "user",   "content": "<context> 记忆 </context>"},
         ...本次会话
     ]
 
-只有一条 system；人格/记忆放在 `<context>` 里作为背景资料。前缀在没有压缩、
-没有改人格 / 记忆 / 工具时必须逐字节稳定。知识库检索结果附在会话最后一条用户
+只有一条 system；记忆放在 `<context>` 里作为背景资料。前缀在没有改
+记忆 / 工具时必须逐字节稳定。知识库检索结果附在会话最后一条用户
 消息后面。
 """
 
@@ -66,7 +66,6 @@ class ContextBlocksTestCase(unittest.TestCase):
 
     def test_prefix_is_one_system_plus_context(self):
         self.friend.update_profile("小虾", "你是小虾。")
-        self.friend.persona.add_adjustments(["回答尽量简短"])
         self.friend.memory.add_memories(["用户喜欢咖啡"])
 
         prefix = self.friend.build_prefix_messages()
@@ -80,8 +79,6 @@ class ContextBlocksTestCase(unittest.TestCase):
         context = prefix[1]["content"]
         self.assertTrue(context.startswith("<context>"))
         self.assertTrue(context.endswith("</context>"))
-        self.assertIn("## 人格（内在感觉）", context)
-        self.assertIn("回答尽量简短", context)
         self.assertIn("## 记忆（记录的事项）", context)
         self.assertIn("用户喜欢咖啡", context)
 
@@ -96,7 +93,6 @@ class ContextBlocksTestCase(unittest.TestCase):
 
     def test_messages_are_prefix_then_session(self):
         self.friend.update_profile("小虾", "你是小虾。")
-        self.friend.persona.add_adjustments(["回答尽量简短"])
         self.friend.memory.add_memories(["用户喜欢咖啡"])
 
         list(self.friend.stream_message("你好"))
@@ -144,12 +140,10 @@ class ContextBlocksTestCase(unittest.TestCase):
         self.assertNotIn("情绪", block)
 
     def test_context_message_omitted_when_nothing_recorded(self):
-        self.assertEqual(self.friend._persona_block(), "")
         self.assertEqual(self.friend._memory_block(), "")
         prefix = self.friend.build_prefix_messages()
         self.assertEqual(len(prefix), 1)
         self.assertEqual(prefix[0]["role"], "system")
-        self.assertNotIn("## 人格", prefix[0]["content"])
 
     def test_session_is_persisted(self):
         self.friend.memory.append_message("user", "你好")

@@ -246,8 +246,39 @@ class DirectToolAdapter(LLMAdapter):
             yield {"type": "text", "text": "记住了"}
 
 
+class ManyToolCallsAdapter(LLMAdapter):
+    """主线连续调用多次工具后给出最终回复。"""
+
+    def __init__(self, tool_rounds=5):
+        super().__init__("fake")
+        self.tool_rounds = tool_rounds
+        self.calls = 0
+
+    def can_use(self):
+        return True
+
+    def generate(self, prompt, history=None):
+        return ""
+
+    def stream_chat(self, messages, tools=None):
+        self.calls += 1
+        if self.calls <= self.tool_rounds:
+            yield {
+                "type": "tool_calls",
+                "tool_calls": [
+                    {
+                        "id": f"time_{self.calls}",
+                        "name": "get_current_time",
+                        "arguments": {},
+                    }
+                ],
+            }
+        else:
+            yield {"type": "text", "text": "查完了"}
+
+
 class MainlineDistillAdapter(LLMAdapter):
-    """主线自己生成提炼结果，再调用 distill 把结果合并回主线。"""
+    """主线自己生成提炼结果，调用 distill 存盘，再读取最近一次提炼结果。"""
 
     def __init__(self, arguments=None):
         super().__init__("fake")
@@ -280,6 +311,17 @@ class MainlineDistillAdapter(LLMAdapter):
                     }
                 ],
             }
+        elif self.mainline_calls == 2:
+            yield {
+                "type": "tool_calls",
+                "tool_calls": [
+                    {
+                        "id": "read_distill_1",
+                        "name": "read_distill",
+                        "arguments": {},
+                    }
+                ],
+            }
         else:
             yield {"type": "text", "text": "已经整理好了"}
 
@@ -298,45 +340,6 @@ class EchoMarkerAdapter(LLMAdapter):
 
     def stream_chat(self, messages, tools=None):
         yield {"type": "text", "text": "[消息ID：deadbeef]\n模型回复"}
-
-
-class CompressingAdapter(LLMAdapter):
-    """归档请求返回四层 JSON，主线请求返回普通文本。"""
-
-    def __init__(self):
-        super().__init__("fake")
-        self.messages: Optional[List[Dict[str, Any]]] = None
-        self.archive_calls = 0
-
-    def can_use(self):
-        return True
-
-    def get_context_window(self, force=False):
-        return 10000
-
-    def generate(self, prompt, history=None):
-        return ""
-
-    def stream_chat(self, messages, tools=None):
-        self.messages = messages
-        system = str(messages[0].get("content", "")) if messages else ""
-        if "深度记忆归档器" in system:
-            self.archive_calls += 1
-            yield {
-                "type": "text",
-                "text": json.dumps(
-                    {
-                        "topic": "回答风格",
-                        "brief": "用户希望回答尽量简短。",
-                        "overview": "用户要求以后回答尽量简短。",
-                        "detail": "- 用户要求以后回答尽量简短",
-                        "behavior_changes": ["以后回答尽量简短"],
-                    },
-                    ensure_ascii=False,
-                ),
-            }
-            return
-        yield {"type": "text", "text": "主线回复"}
 
 
 class StreamAndBranchTestCase(unittest.TestCase):
@@ -555,8 +558,7 @@ class StreamAndBranchTestCase(unittest.TestCase):
         )
         self.assertEqual(len(main["messages"]), 2)
         self.assertEqual(main["messages"][1]["options"], ["咖啡", "茶"])
-        memory_text = (self.tmp / "memory.md").read_text(encoding="utf-8")
-        self.assertNotIn("帮我选一个", memory_text)
+        self.assertFalse((self.tmp / "memory.md").exists())
 
         # 刷新后重新加载：未回答的提问仍带选项
         reloaded = AIFriend(
@@ -777,7 +779,7 @@ class StreamAndBranchTestCase(unittest.TestCase):
             for tool in self.friend._branch_tools()
         ]
         self.assertNotIn("delegate_task", names)
-        self.assertIn("search_deep_memory", names)
+        self.assertNotIn("search_deep_memory", names)
         self.assertIn("list_files", names)
         self.assertIn("run_command", names)
 
@@ -799,7 +801,18 @@ class StreamAndBranchTestCase(unittest.TestCase):
         self.assertIn("用户喜欢绿茶", self.friend.memory.get_memories())
         self.assertEqual(adapter.calls, 2)
 
-    def test_mainline_distill_builds_source_tree(self):
+    def test_mainline_can_exceed_four_tool_rounds(self):
+        adapter = ManyToolCallsAdapter(tool_rounds=5)
+        self.friend.llm_adapter = adapter
+
+        events = list(self.friend.stream_message("多查几次时间"))
+        done = next(event for event in events if event["type"] == "done")
+
+        self.assertEqual(done["response"], "查完了")
+        self.assertEqual(adapter.calls, 6)
+        self.assertEqual(len(done["tool_calls"]), 5)
+
+    def test_mainline_distill_saves_record_and_reads_latest(self):
         entries = [
             self.friend.memory.append_message("user", "消息B"),
             self.friend.memory.append_message("ai", "消息C"),
@@ -808,48 +821,61 @@ class StreamAndBranchTestCase(unittest.TestCase):
         ]
         adapter = MainlineDistillAdapter({"keep_latest": 1})
         self.friend.llm_adapter = adapter
+        old_session_id = self.friend.memory.get_session()["id"]
 
         events = list(self.friend.stream_message("消息A"))
         done = next(event for event in events if event["type"] == "done")
         self.assertTrue(done["history_changed"])
-        self.assertEqual(adapter.mainline_calls, 2)
+        self.assertEqual(adapter.mainline_calls, 3)
+        self.assertEqual(done["response"], "已经整理好了")
+        self.assertNotEqual(
+            self.friend.memory.get_session()["id"],
+            old_session_id,
+        )
 
+        # 提炼后开新会话：最后一条保留下来，被提炼的原消息不在主线里，
+        # 只保存在磁盘上的提炼记录里。
         history = self.friend.get_recent_history(0)
-        self.assertEqual([entry["role"] for entry in history], ["ai", "user", "ai"])
-        distilled = history[0]
-        self.assertEqual(distilled["kind"], "distill")
-        self.assertEqual(distilled["content"], "提炼后的总结")
         self.assertEqual(
-            [item["content"] for item in distilled["sourceMsg"]],
+            [entry["content"] for entry in history],
+            ["消息A", "已经整理好了"],
+        )
+        record_files = list(self.friend.distill_dir.glob("*.json"))
+        self.assertEqual(len(record_files), 1)
+        record = json.loads(record_files[0].read_text(encoding="utf-8"))
+        self.assertEqual(record["提炼"], "提炼后的总结")
+        self.assertEqual(
+            [item["content"] for item in record["原内容"]],
             ["消息B", "消息C", "消息D", "消息E"],
         )
-        self.assertEqual(
-            [step["type"] for step in distilled["steps"]],
-            ["message"],
-        )
-        self.assertEqual(distilled["steps"][0]["text"], "提炼后的总结")
-        self.assertEqual(distilled["instruction"], "提炼后的总结")
-        self.assertEqual(distilled["content_count"], 4)
-        self.assertEqual(history[1]["content"], "消息A")
-        self.assertEqual(history[2]["content"], "已经整理好了")
 
-        # 本轮的提炼结果已经在 tool 返回里；模型请求里不应出现消息编号。
+        # 第二轮模型请求里既有 distill 保存提示，也有 read_distill 返回的总结。
         latest = "\n".join(
             str(item.get("content") or "")
             for item in adapter.mainline_requests[1]
         )
-        self.assertIn("提炼后的总结", latest)
-        self.assertNotIn("[消息ID：", latest)
+        self.assertIn("read_distill", latest)
+        self.assertIn("已开启新会话", latest)
+
+        # 第三轮请求才拿到 read_distill 的结果。
+        read_result_text = "\n".join(
+            str(item.get("content") or "")
+            for item in adapter.mainline_requests[2]
+        )
+        self.assertIn("提炼后的总结", read_result_text)
+        self.assertNotIn("[消息ID：", read_result_text)
         tool_messages = [
             item for item in adapter.mainline_requests[1]
             if item.get("role") == "tool"
         ]
         tool_data = json.loads(tool_messages[-1]["content"])
         self.assertTrue(tool_data["ok"])
+        self.assertEqual(tool_data["time"], record_files[0].stem)
+        self.assertNotIn("raw", tool_data)
         self.assertNotIn("source_ids", tool_data)
         self.assertNotIn("short_id", tool_data)
 
-        # 下一轮请求只看到提炼后的总结，不再携带 b/c/d/e。
+        # 下一轮（新会话）不再携带被提炼的 b/c/d/e；需要时仍可用工具读取。
         recorder = RecordingAdapter()
         self.friend.llm_adapter = recorder
         list(self.friend.stream_message("继续"))
@@ -857,9 +883,8 @@ class StreamAndBranchTestCase(unittest.TestCase):
             str(item.get("content") or "")
             for item in recorder.messages
         )
-        self.assertIn("提炼后的总结", next_text)
         self.assertNotIn("消息B", next_text)
-        self.assertNotIn("消息E", next_text)
+        self.assertIn("消息A", next_text)
 
         reloaded = AIFriend(
             memory_path=str(self.tmp / "memory.md"),
@@ -871,45 +896,15 @@ class StreamAndBranchTestCase(unittest.TestCase):
         )
         reloaded_history = reloaded.get_recent_history(10)
         self.assertEqual(
-            [item["content"] for item in reloaded_history[0]["sourceMsg"]],
+            [item["content"] for item in reloaded_history],
+            ["消息A", "已经整理好了", "继续", "好的"],
+        )
+        reread = json.loads(reloaded.tools.execute("read_distill", {"raw": True}))
+        self.assertTrue(reread["ok"])
+        self.assertEqual(
+            [item["content"] for item in reread["raw"]],
             ["消息B", "消息C", "消息D", "消息E"],
         )
-
-    def test_compression_archives_and_injects_persona(self):
-        self.friend.memory.append_message("user", "以后回答尽量简短")
-        for index in range(6):
-            role = "user" if index % 2 == 0 else "ai"
-            self.friend.memory.append_message(role, "长" * 100)
-        self.friend.memory_settings.save(
-            compress_percent=5,
-        )
-        adapter = CompressingAdapter()
-        self.friend.llm_adapter = adapter
-
-        events = list(self.friend.stream_message("你好"))
-        types = [event["type"] for event in events]
-        self.assertIn("memory", types)
-        self.assertIn("done", types)
-        self.assertEqual(adapter.archive_calls, 1)
-
-        history = self.friend.get_recent_history(0)
-        # 压缩后开新会话：历史只剩本轮的消息，摘要写进人格与记忆
-        self.assertEqual([entry["role"] for entry in history], ["user", "ai"])
-        self.assertEqual(history[0]["content"], "你好")
-        self.assertEqual(self.friend.deep_memory.status()["records"], 1)
-        self.assertEqual(len(self.friend.persona.adjustments), 1)
-        self.assertTrue(
-            any("会话纪要" in item for item in self.friend.memory.get_memories())
-        )
-
-        # 下一轮的前缀（system + context）里应带上沉淀后的行为调整与记忆
-        list(self.friend.stream_message("再聊"))
-        prefix_text = "\n".join(
-            str(item["content"]) for item in adapter.messages[:2]
-        )
-        self.assertIn("人格（内在感觉）", prefix_text)
-        self.assertIn("回答尽量简短", prefix_text)
-        self.assertIn("记忆（记录的事项）", prefix_text)
 
     def test_no_llm_emits_setup_error(self):
         self.friend.llm_adapter = None

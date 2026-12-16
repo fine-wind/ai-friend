@@ -12,7 +12,7 @@ docker compose up -d --build
 
 - `config/`、`data/`、`work/` 挂载自宿主机，朋友设定、LLM 配置、记忆和工作空间文件在删除容器后仍然保留
 - 工作空间 `work/` 挂载到容器 `/work`；支线可以在这个目录内读写文件、执行命令
-- 配置和本次会话是 JSON，记忆与人格是 Markdown，深度记忆归档按层级分别使用 JSON 和 Markdown，格式见 [配置与记忆](FRIEND-CONFIG.md)
+- 配置、本次会话、提炼记录和记忆都是 JSON，格式见 [配置与记忆](FRIEND-CONFIG.md)
 - `code/` 以 bind mount 挂载，改完代码执行 `docker compose restart` 即可生效
 - 一个容器只跑一个朋友。默认使用根目录的 `config/`、`data/`；再开一个朋友时换目录和端口：
 
@@ -59,6 +59,6 @@ Get-ChildItem code/tests/test_*.py | ForEach-Object { python -u $_.FullName }
 ```
 
 - 测试只使用临时目录和随机空闲端口，不依赖外部 LLM 服务
-- `test_context_blocks.py` 覆盖「系统提示词 + 工具 + 人格 + 记忆 + 本次会话」的拼装与稳定性
+- `test_context_blocks.py` 覆盖「系统提示词 + 工具 + 记忆 + 本次会话」的拼装与稳定性
 - `test_streaming.py` 覆盖异步分叉与结果回调，`test_scheduler.py` 覆盖定时任务与日历提醒推送
 - Windows 上如果临时目录不可写，把 `TEMP` / `TMP` 指到项目内的可写目录再跑
