@@ -12,6 +12,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from code.core.calendar import CalendarStore
+from code.core.blackboard import BlackboardStore
 from code.core.memory import MemoryManager
 from code.core.scheduled_tasks import ScheduledTaskStore
 from code.core.tools import (
@@ -44,7 +45,7 @@ class ToolRegistryTestCase(unittest.TestCase):
         self.assertIn("get_current_time", names)
         self.assertIn("search_memory", names)
         self.assertIn("save_memory", names)
-        self.assertIn("get_user_profile", names)
+        self.assertNotIn("get_user_profile", names)
         self.assertNotIn("search_knowledge_base", names)
         self.assertNotIn("search_deep_memory", names)
         self.assertNotIn("list_files", names)
@@ -55,6 +56,7 @@ class ToolRegistryTestCase(unittest.TestCase):
         for name in (
             "time",
             "memory",
+            "blackboard",
             "knowledge",
             "workspace",
             "calendar",
@@ -73,8 +75,52 @@ class ToolRegistryTestCase(unittest.TestCase):
         memory_group = groups["memory"]
         self.assertEqual(
             [tool["function"]["name"] for tool in memory_group.definitions],
-            ["search_memory", "save_memory", "get_user_profile"],
+            ["search_memory", "save_memory"],
         )
+
+    def test_blackboard_tools(self):
+        board = BlackboardStore(str(Path(self._tmp.name) / "blackboard.json"))
+        registry = ToolRegistry(self.memory, blackboard=board)
+        names = [
+            tool["function"]["name"]
+            for tool in registry.definitions()
+        ]
+        self.assertIn("read_blackboard", names)
+        self.assertIn("write_blackboard", names)
+
+        empty = json.loads(registry.execute("read_blackboard", {}))
+        self.assertTrue(empty["ok"])
+        self.assertEqual(empty["content"], "")
+
+        written = json.loads(registry.execute(
+            "write_blackboard", {"content": "第一条记录"}
+        ))
+        self.assertTrue(written["ok"])
+        self.assertEqual(written["mode"], "append")
+        self.assertEqual(written["updated_by"], "model")
+        self.assertEqual(written["content"], "第一条记录")
+
+        json.loads(registry.execute(
+            "write_blackboard", {"content": "第二条记录"}
+        ))
+        appended = json.loads(registry.execute("read_blackboard", {}))
+        self.assertEqual(appended["content"], "第一条记录\n第二条记录")
+
+        replaced = json.loads(registry.execute(
+            "write_blackboard", {"content": "覆盖内容", "mode": "replace"}
+        ))
+        self.assertEqual(replaced["content"], "覆盖内容")
+
+        cleared = json.loads(registry.execute(
+            "write_blackboard", {"mode": "clear"}
+        ))
+        self.assertEqual(cleared["content"], "")
+
+        invalid = json.loads(registry.execute(
+            "write_blackboard", {"content": "x", "mode": "bogus"}
+        ))
+        self.assertFalse(invalid["ok"])
+        self.assertIn("mode", invalid["error"])
 
     def test_mainline_definitions_include_all_tools(self):
         mainline = [
@@ -89,7 +135,6 @@ class ToolRegistryTestCase(unittest.TestCase):
             "get_current_time",
             "search_memory",
             "save_memory",
-            "get_user_profile",
             DISTILL_TOOL_NAME,
             READ_DISTILL_TOOL_NAME,
             "delegate_task",
@@ -566,14 +611,6 @@ class ToolRegistryTestCase(unittest.TestCase):
         )
         self.assertEqual(len(complete["results"]), 3)
         self.assertFalse(complete["has_more"])
-
-    def test_get_user_profile(self):
-        self.memory.update_context(mood="happy")
-        result = self._execute("get_user_profile", {})
-        self.assertTrue(result["ok"])
-        self.assertEqual(result["mood"], "happy")
-        self.assertIn("user_id", result)
-        self.assertNotIn("topic", result)
 
     def test_search_knowledge_base(self):
         registry = ToolRegistry(self.memory, StubRag())

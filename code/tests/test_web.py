@@ -167,6 +167,8 @@ class WebAPITestCase(unittest.TestCase):
         self.assertIn('href="/planner"', text)
         self.assertIn('id="queuePanel"', text)
         self.assertIn('id="queueInput"', text)
+        self.assertIn('id="newConversationBtn"', text)
+        self.assertIn('点击开启新会话', text)
 
     def test_settings_page(self):
         status, content_type, body = self._get("/settings")
@@ -176,8 +178,9 @@ class WebAPITestCase(unittest.TestCase):
         self.assertIn("LLM 后端", text)
         self.assertIn("朋友设定", text)
         self.assertIn("发送消息快捷键", text)
-        self.assertIn("上下文中的记忆占比", text)
-        self.assertIn("记忆（记录的事项）在上下文中的百分比", text)
+        self.assertIn("小黑板内容长度", text)
+        self.assertIn("小黑板内容最大长度", text)
+        self.assertNotIn("记忆块预览占上下文窗口的百分比", text)
         self.assertNotIn("人格", text)
         self.assertNotIn("会话压缩阈值", text)
         self.assertIn("Embedding / RAG", text)
@@ -283,6 +286,35 @@ class WebAPITestCase(unittest.TestCase):
         status, history = self._get_json("/api/history?limit=10")
         self.assertEqual(status, 200)
         self.assertEqual([entry["role"] for entry in history["history"]][-2:], ["user", "ai"])
+
+    def test_slash_new_is_a_normal_message_not_a_new_session(self):
+        web_interface._friend.memory.append_message("user", "旧消息")
+        before = web_interface._friend.memory.get_session()["id"]
+
+        status, data = self._post("/api/chat", {"message": "/new"})
+
+        self.assertEqual(status, 200)
+        self.assertTrue(data["success"])
+        self.assertEqual(web_interface._friend.memory.get_session()["id"], before)
+        contents = [
+            entry["content"]
+            for entry in web_interface._friend.memory.get_recent_history(0)
+        ]
+        self.assertIn("旧消息", contents)
+        self.assertIn("/new", contents)
+
+    def test_new_conversation_endpoint_backs_up_and_returns_summary(self):
+        web_interface._friend.memory.append_message("user", "旧消息")
+        before = web_interface._friend.memory.get_session()["id"]
+
+        status, data = self._post("/api/chat/new", {})
+
+        self.assertEqual(status, 200)
+        self.assertTrue(data["success"])
+        self.assertIn("已备份旧对话", data["message"])
+        self.assertTrue(Path(data["backup"]).is_file())
+        self.assertNotEqual(web_interface._friend.memory.get_session()["id"], before)
+        self.assertEqual(web_interface._friend.memory.get_recent_history(0), [])
 
     def test_chat_rejects_empty_message(self):
         status, data = self._post("/api/chat", {"message": "   "})
@@ -543,6 +575,43 @@ class WebAPITestCase(unittest.TestCase):
             keys,
             ["system", "tools", "memory", "conversation", "rag"],
         )
+        memory_item = next(item for item in context["items"] if item["key"] == "memory")
+        self.assertEqual(memory_item["tokens"], 0)
+
+    def test_blackboard_api_and_planner_page(self):
+        status, _, body = self._get("/planner")
+        self.assertEqual(status, 200)
+        text = body.decode("utf-8")
+        self.assertIn('id="blackboardTab"', text)
+        self.assertIn('id="blackboardContent"', text)
+
+        status, data = self._get_json("/api/blackboard")
+        self.assertEqual(status, 200)
+        self.assertTrue(data["success"])
+        self.assertEqual(data["blackboard"]["content"], "")
+
+        status, data = self._post(
+            "/api/blackboard",
+            {"content": "用户手动写入的内容"},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(data["success"])
+        self.assertEqual(data["blackboard"]["content"], "用户手动写入的内容")
+        self.assertEqual(data["blackboard"]["updated_by"], "user")
+
+        status, data = self._get_json("/api/blackboard")
+        self.assertEqual(
+            data["blackboard"]["content"],
+            "用户手动写入的内容",
+        )
+
+        status, data = self._post("/api/blackboard", {"content": ""})
+        self.assertEqual(status, 200)
+        self.assertEqual(data["blackboard"]["content"], "")
+
+        status, data = self._post("/api/blackboard", {"content": 123})
+        self.assertEqual(status, 400)
+        self.assertFalse(data["success"])
 
     def test_context_detail_all_keys(self):
         for key in (
@@ -1043,7 +1112,8 @@ class WebAPITestCase(unittest.TestCase):
         status, data = self._get_json("/api/memory/settings")
         self.assertEqual(status, 200)
         self.assertTrue(data["success"])
-        self.assertEqual(data["memory_percent"], 20)
+        self.assertEqual(data["blackboard_max_chars"], 4000)
+        self.assertNotIn("memory_percent", data)
         self.assertNotIn("persona_percent", data)
         self.assertNotIn("compress_percent", data)
         self.assertNotIn("trigger_tokens", data)
@@ -1052,25 +1122,45 @@ class WebAPITestCase(unittest.TestCase):
         status, data = self._post(
             "/api/memory/settings",
             {
-                "memory_percent": 30,
+                "blackboard_max_chars": 6000,
             },
         )
         self.assertEqual(status, 200)
         self.assertTrue(data["success"])
-        self.assertEqual(data["memory_percent"], 30)
+        self.assertEqual(data["blackboard_max_chars"], 6000)
         self.assertEqual(
-            web_interface._friend.memory_settings.data["memory_percent"], 30
+            web_interface._friend.memory_settings.data["blackboard_max_chars"],
+            6000,
         )
+        self.assertEqual(web_interface._friend.blackboard.max_chars, 6000)
+        _, board_data = self._get_json("/api/blackboard")
+        self.assertEqual(board_data["blackboard"]["max_chars"], 6000)
+
+        # 上限不能小于小黑板当前已有内容的长度
+        web_interface._friend.blackboard.save("x" * 500)
+        status, data = self._post(
+            "/api/memory/settings",
+            {"blackboard_max_chars": 100},
+        )
+        self.assertEqual(status, 400)
+        self.assertFalse(data["success"])
+        self.assertEqual(web_interface._friend.blackboard.max_chars, 6000)
 
     def test_memory_settings_validate_ranges(self):
         status, data = self._post(
-            "/api/memory/settings", {"memory_percent": 0}
+            "/api/memory/settings", {"blackboard_max_chars": 99}
         )
         self.assertEqual(status, 400)
         self.assertFalse(data["success"])
 
         status, data = self._post(
-            "/api/memory/settings", {"memory_percent": 101}
+            "/api/memory/settings", {"blackboard_max_chars": 20001}
+        )
+        self.assertEqual(status, 400)
+        self.assertFalse(data["success"])
+
+        status, data = self._post(
+            "/api/memory/settings", {"memory_percent": 30}
         )
         self.assertEqual(status, 400)
         self.assertFalse(data["success"])

@@ -1,16 +1,16 @@
 """上下文拼装测试。
 
-发给模型的消息列表按「系统提示词 + 工具 + 记忆 + 本次会话」拼：
+发给模型的消息列表按「系统提示词 + 本次会话」拼：
 
     [
-        {"role": "system", "content": 系统提示词 + 工具 + <context> 说明},
-        {"role": "user",   "content": "<context> 记忆 </context>"},
+        {"role": "system", "content": 系统提示词 + 背景数据说明},
         ...本次会话
     ]
 
-只有一条 system；记忆放在 `<context>` 里作为背景资料。前缀在没有改
-记忆 / 工具时必须逐字节稳定。知识库检索结果附在会话最后一条用户
-消息后面。
+只有一条 system；长期记忆不自动注入 messages，需要时由模型调用
+search_memory 检索。前缀在没有改系统提示词时必须逐字节稳定。工具定义
+不写进 messages，通过请求的 tools 参数单独发送。知识库检索结果附在会话
+最后一条用户消息后面。
 """
 
 import sys
@@ -30,6 +30,7 @@ class RecordingAdapter(LLMAdapter):
     def __init__(self):
         super().__init__("fake")
         self.calls = []
+        self.tools_calls = []
 
     def can_use(self):
         return True
@@ -39,6 +40,7 @@ class RecordingAdapter(LLMAdapter):
 
     def stream_chat(self, messages, tools=None):
         self.calls.append([dict(item) for item in messages])
+        self.tools_calls.append(tools)
         yield {"type": "text", "text": "好的"}
 
 
@@ -64,23 +66,18 @@ class ContextBlocksTestCase(unittest.TestCase):
             llm_use_env=False,
         )
 
-    def test_prefix_is_one_system_plus_context(self):
+    def test_prefix_is_system_only_and_excludes_memory(self):
         self.friend.update_profile("小虾", "你是小虾。")
         self.friend.memory.add_memories(["用户喜欢咖啡"])
 
         prefix = self.friend.build_prefix_messages()
-        self.assertEqual([item["role"] for item in prefix], ["system", "user"])
+        self.assertEqual([item["role"] for item in prefix], ["system"])
 
         system = prefix[0]["content"]
         self.assertIn("你是小虾", system)
-        self.assertIn("## 工具", system)
-        self.assertIn("<context>", system)
-
-        context = prefix[1]["content"]
-        self.assertTrue(context.startswith("<context>"))
-        self.assertTrue(context.endswith("</context>"))
-        self.assertIn("## 记忆（记录的事项）", context)
-        self.assertIn("用户喜欢咖啡", context)
+        self.assertNotIn("## 工具", system)
+        self.assertNotIn("<context>", system)
+        self.assertNotIn("用户喜欢咖啡", system)
 
         # 会话变化不影响前缀
         self.friend.memory.append_message("user", "你好")
@@ -100,20 +97,33 @@ class ContextBlocksTestCase(unittest.TestCase):
         messages = self.adapter.calls[0]
         self.assertEqual(
             [item["role"] for item in messages],
-            ["system", "user", "user"],
+            ["system", "user"],
         )
         self.assertIn("你是小虾", messages[0]["content"])
-        self.assertTrue(messages[1]["content"].startswith("<context>"))
-        self.assertEqual(messages[2]["content"], "你好")
+        self.assertEqual(messages[1]["content"], "你好")
+        joined = "\n".join(str(item.get("content") or "") for item in messages)
+        self.assertNotIn("用户喜欢咖啡", joined)
+        self.assertNotIn("<context>", joined)
 
         # 第二轮：前缀不变，本次会话多出上一轮
         list(self.friend.stream_message("再说一句"))
         second = self.adapter.calls[1]
-        self.assertEqual(second[:2], messages[:2])
+        self.assertEqual(second[:1], messages[:1])
         self.assertEqual(
-            [item["role"] for item in second[2:]],
+            [item["role"] for item in second[1:]],
             ["user", "assistant", "user"],
         )
+
+    def test_tools_are_sent_via_api_not_messages(self):
+        self.friend.update_profile("小虾", "你是小虾。")
+        list(self.friend.stream_message("你好"))
+
+        system = self.adapter.calls[0][0]["content"]
+        self.assertNotIn("## 工具", system)
+        tools = self.adapter.tools_calls[0]
+        self.assertTrue(tools)
+        names = [tool["function"]["name"] for tool in tools]
+        self.assertIn("get_current_time", names)
 
     def test_rag_goes_into_last_user_message_not_prefix(self):
         self.friend.update_profile("小虾", "你是小虾。")
@@ -139,11 +149,21 @@ class ContextBlocksTestCase(unittest.TestCase):
         self.assertNotIn("happy", block)
         self.assertNotIn("情绪", block)
 
-    def test_context_message_omitted_when_nothing_recorded(self):
+    def test_prefix_never_includes_context_message(self):
         self.assertEqual(self.friend._memory_block(), "")
         prefix = self.friend.build_prefix_messages()
         self.assertEqual(len(prefix), 1)
         self.assertEqual(prefix[0]["role"], "system")
+        self.assertNotIn("<context>", prefix[0]["content"])
+
+    def test_branch_system_prompt_excludes_memory(self):
+        self.friend.update_profile("小虾", "你是小虾。")
+        self.friend.memory.add_memories(["用户喜欢咖啡"])
+
+        prompt = self.friend._branch_system_prompt()
+        self.assertIn("你是小虾", prompt)
+        self.assertNotIn("用户喜欢咖啡", prompt)
+        self.assertNotIn("## 记忆（记录的事项）", prompt)
 
     def test_session_is_persisted(self):
         self.friend.memory.append_message("user", "你好")

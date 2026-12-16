@@ -2,7 +2,7 @@
 
 ## 存储格式
 
-- **配置用 JSON**：`config/friend.json`（朋友设定 / 系统提示词）、`config/memory.json`（记忆占比）、`config/llm.json`（LLM / Embedding / RAG）
+- **配置用 JSON**：`config/friend.json`（朋友设定 / 系统提示词）、`config/memory.json`（记忆设置：小黑板内容长度）、`config/llm.json`（LLM / Embedding / RAG）
 - **长期记忆在日历里**：`data/calendar/YYYY-MM.json` 中 `type=memory` 的事项，按日期记录；保存时标题放预览、超长内容放备注。`data/memory.md` 不再读取或写入
 - **本次会话用 JSON**：`data/main.json`（`session` + 当前会话的顶层消息数组；`hidden=true` 的后台事件默认不进聊天历史，页面用 `include_hidden=1` 单独展示；分叉结果以 `role=tool` + `tool_call_id` 保存，定时任务结果 / 日历提醒以 user 角色的 `<background_event>` 数据保存；带思考或工具的 AI 消息会附带 `steps` 展示步骤和 `reasoning` 思考原文）
 - **对话提炼记录**：`data/distill/<YYYYMMDD-HHMMSS>.json`（`{"提炼": 总结, "原内容": [原消息...]}`；同秒冲突追加序号）
@@ -20,6 +20,7 @@
 │   ├── main.py                    # 启动入口
 │   ├── core/
 │   │   ├── ai_friend.py           # 消息拼装、异步分叉、工具循环、RAG、后台事件
+│   │   ├── blackboard.py          # 小黑板（data/blackboard.json）
 │   │   ├── calendar.py            # 日历事项与提醒（data/calendar/YYYY-MM.json）
 │   │   ├── context_budget.py      # token 估算、按预算截断
 │   │   ├── distill_store.py       # 对话提炼记录（按时间存盘的提炼结果与原消息）
@@ -27,7 +28,7 @@
 │   │   ├── llm_settings.py        # LLM 配置（config/llm.json）
 │   │   ├── logging_utils.py       # 统一日志配置、脱敏预览
 │   │   ├── memory.py              # 记忆块渲染、操作日历里的记忆事项、会话（data/main.json）
-│   │   ├── memory_settings.py     # 记忆占比（config/memory.json）
+│   │   ├── memory_settings.py     # 记忆设置：小黑板内容长度（config/memory.json）
 │   │   ├── scheduled_tasks.py     # 定时任务（data/tasks.json、下次执行时间）
 │   │   ├── scheduler.py           # 后台调度：定时任务与日历提醒
 │   │   ├── storage.py             # JSON/文本原子写入、Markdown 解析
@@ -40,16 +41,17 @@
 │   │   └── web_interface.py       # 标准库 HTTP 服务、SSE 和 API
 │   ├── templates/
 │   │   ├── chat.html              # 聊天页面
-│   │   ├── planner.html           # 日历与定时任务页面
+│   │   ├── planner.html           # 日历、定时任务与小黑板页面
 │   │   └── settings.html          # 设置页面
 │   ├── tests/                     # 测试
 │   └── Dockerfile                 # 容器镜像
 ├── config/                        # 全部配置（JSON）
 │   ├── friend.json                # 朋友名称、用户名称、系统提示词
-│   ├── memory.json                # 记忆占比
+│   ├── memory.json                # 记忆设置（小黑板内容长度）
 │   └── llm.json                   # LLM / Embedding 配置（含密钥，已忽略）
 ├── data/                          # 记忆与知识库
 │   ├── calendar/                  # 按月份分片的日历与记忆事项（YYYY-MM.json）
+│   ├── blackboard.json            # 小黑板（自动生成）
 │   ├── calendar.json.migrated     # 旧版单文件日历迁移后的备份
 │   ├── main.json                  # 本次会话（session + 消息，含隐藏的后台事件）
 │   ├── tasks.json                 # 定时任务与执行记录
@@ -72,26 +74,27 @@
 | ---- | ------------------------ | ------------------------------------------------------------- |
 | GET  | `/`                      | 聊天页面                                                      |
 | GET  | `/settings`              | 设置页面                                                      |
-| GET  | `/planner`               | 日历与定时任务页面                                            |
+| GET  | `/planner`               | 日历、定时任务与小黑板页面                                    |
 | GET  | `/api/health`            | 健康检查（`friend_name` / `has_llm` / `memory` / `workspace`） |
 | GET  | `/api/history?limit=50`  | 本次会话历史（`include_hidden=1` 时含后台事件；提醒消息带 `ackable` / `event_id`；AI 消息可带 `steps` 展示步骤） |
 | GET  | `/api/chat/status`       | 当前是否有回复在进行（`active` / `turn_id`）                  |
 | GET  | `/api/chat/resume`       | 续接正在进行的 SSE 回复（刷新页面后使用）                     |
 | GET  | `/api/events`            | 全局事件推送（SSE：自动轮次、分叉完成、日历提醒等）           |
 | GET  | `/api/friend`            | 朋友名称、用户名称、系统提示词                                |
-| GET  | `/api/memory/settings`   | 记忆占比与当前状态                                          |
-| GET  | `/api/context/usage`     | 当前上下文占用估算（系统提示词/指令/工具/记忆/会话/RAG） |
+| GET  | `/api/memory/settings`   | 记忆设置（小黑板内容长度）与当前状态                        |
+| GET  | `/api/context/usage`     | 当前主线上下文占用估算（系统提示词/工具/记忆预览/会话/RAG） |
 | GET  | `/api/context/detail`    | 某个上下文条目的详情（`?key=system/memory/tools/conversation/rag`） |
 | GET  | `/api/calendar/events`   | 日历事项与当月记忆（`?month=2026-12` 或 `?start=&end=&query=&type=`） |
 | GET  | `/api/tasks`             | 定时任务列表、任务状态与调度器状态                            |
 | GET  | `/api/tasks/detail`      | 单个定时任务及最近执行记录（`?id=`）                          |
+| GET  | `/api/blackboard`        | 读取小黑板（content / updated_at / updated_by / max_chars）   |
 | GET  | `/api/llm/config`        | 当前 LLM 配置（不含密钥）                                     |
 | GET  | `/api/rag/status`        | RAG 索引状态                                                  |
 | POST | `/api/chat`              | 发送消息 `{"message": "你好"}`                                |
 | POST | `/api/chat/stream`       | SSE 流式聊天 `{"message": "你好"}`                            |
-| POST | `/api/chat/new`          | `/new` 命令：备份主线聊天记录并重开                           |
+| POST | `/api/chat/new`          | 点击朋友名称开启新会话：备份旧会话、总结并整理记忆/小黑板后重开 |
 | POST | `/api/friend`            | 保存朋友设定 `{"name","user_name","system_prompt","send_key"}` |
-| POST | `/api/memory/settings`   | 保存记忆设定 `{"memory_percent"}`                             |
+| POST | `/api/memory/settings`   | 保存记忆设定 `{"blackboard_max_chars"}`（范围 100-20000）     |
 | POST | `/api/context/conversation` | 修改 / 删除本次会话消息 `{"updates":[{"id","content"}],"deletes":[id]}` |
 | POST | `/api/calendar/events`   | 新建日历事项 `{"title","type","date","time","notes","remind_minutes"}`（`type`：`user` / `friend` / `memory` 或自定义分类文本，默认 `user`） |
 | POST | `/api/calendar/events/update` | 修改日历事项 `{"id",...}`                                |
@@ -102,6 +105,7 @@
 | POST | `/api/tasks/update`      | 修改定时任务 `{"id",...}`                                     |
 | POST | `/api/tasks/delete`      | 删除定时任务 `{"id"}`                                         |
 | POST | `/api/tasks/run`         | 立即执行定时任务 `{"id"}`                                     |
+| POST | `/api/blackboard`        | 保存 / 清空小黑板 `{"content": "..."}`（空字符串即清空）      |
 | POST | `/api/llm/models`        | 获取模型列表 `{"backend","base_url","api_key"}`               |
 | POST | `/api/llm/config`        | 保存并应用 LLM 配置                                           |
 | POST | `/api/llm/clear`         | 清除已保存的 LLM 配置                                         |

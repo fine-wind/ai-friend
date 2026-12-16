@@ -5,26 +5,27 @@ Web 交互界面 - 提供网页聊天、SSE 流式对话与设置页面
 接口：
     GET  /                     聊天页面
     GET  /settings             设置页面
-    GET  /planner              日历与定时任务页面
+    GET  /planner              日历、定时任务与小黑板页面
     GET  /api/health           健康检查
     GET  /api/history          对话历史（?limit=50；?include_hidden=1 时包含后台事件）
     GET  /api/chat/status      当前是否有回复在进行
     GET  /api/chat/resume      续接正在进行的 SSE 回复（刷新页面后使用）
     GET  /api/events           全局事件推送（分叉完成、日历提醒、自动轮次）
     GET  /api/friend           当前朋友的名称与系统提示词
-    GET  /api/memory/settings  记忆占比设置与状态
+    GET  /api/memory/settings  记忆设置（小黑板内容长度）与状态
     GET  /api/context/usage    当前主线上下文占用估算
     GET  /api/context/detail   某个上下文条目的详情（?key=system|tools|memory|conversation|rag）
     GET  /api/calendar/events  日历事项与当月记忆（?month=YYYY-MM 或 ?start=&end=&query=）
     GET  /api/tasks            定时任务列表与调度器状态
     GET  /api/tasks/detail     单个定时任务及运行历史（?id=）
+    GET  /api/blackboard       读取 planner 页面上的小黑板
     GET  /api/llm/config       当前 LLM 配置（不含密钥）
     GET  /api/rag/status       RAG 索引状态
     POST /api/chat             非流式聊天（兼容接口）
     POST /api/chat/stream      SSE 流式聊天 {"message": "..."}
-    POST /api/chat/new         /new 命令：备份主线聊天记录并重开
+    POST /api/chat/new         点击朋友名称开启新会话：备份旧会话、总结并整理记忆/小黑板后重开
     POST /api/friend           保存朋友名称与系统提示词 {"name","system_prompt"}
-    POST /api/memory/settings  保存记忆占比设置
+    POST /api/memory/settings  保存记忆设置（小黑板内容长度）
     POST /api/context/conversation  修改 / 删除主线消息 {"updates","deletes"}
     POST /api/calendar/events  新建日历事项
     POST /api/calendar/events/update  修改日历事项
@@ -35,6 +36,7 @@ Web 交互界面 - 提供网页聊天、SSE 流式对话与设置页面
     POST /api/tasks/update     修改定时任务
     POST /api/tasks/delete     删除定时任务
     POST /api/tasks/run        立即执行定时任务
+    POST /api/blackboard       保存 / 清空小黑板 {"content": "..."}
     POST /api/llm/models       获取模型列表 {"backend","base_url","api_key"}
     POST /api/llm/config       保存并应用 LLM 配置
     POST /api/llm/clear        清除 LLM 配置
@@ -88,7 +90,6 @@ MAX_BODY_BYTES = 1024 * 1024       # 1 MB
 MAX_MESSAGE_LENGTH = 4000
 MAX_PROMPT_LENGTH = 20000
 MAX_NAME_LENGTH = 80
-NEW_COMMAND = "/new"               # 聊天命令：备份主线聊天记录并重开
 BACKEND_DEFAULTS = {
     "ollama": DEFAULT_OLLAMA_URL,
     "lmstudio": DEFAULT_LMSTUDIO_URL,
@@ -579,27 +580,36 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
 
     @staticmethod
     def _new_conversation_summary(result: Dict[str, Any]) -> str:
-        """生成 /new 的确认文案"""
+        """生成开启新会话的确认文案"""
+        lines: list[str] = []
         if result.get("backup"):
-            return (
+            lines.append(
                 f"🔄 已备份旧对话（{result.get('archived_messages', 0)} 条消息）"
-                f"到 {result['backup']}，新对话已开始。"
+                f"到 {result['backup']}。"
             )
-        return "🔄 没有过往对话需要备份，新对话已开始。"
+        else:
+            lines.append("🔄 没有过往对话需要备份。")
+        if result.get("summary_time"):
+            lines.append("🧠 旧会话已总结并保存。")
+        saved_memories = result.get("saved_memories") or []
+        if saved_memories:
+            lines.append(f"📝 已记录 {len(saved_memories)} 条记忆。")
+        if result.get("blackboard_updated"):
+            lines.append("📌 已更新小黑板。")
+        if result.get("summary_error"):
+            lines.append(f"⚠️ {result['summary_error']}")
+        lines.append("新对话已开始。")
+        return "\n".join(lines)
 
-    def _handle_chat_new(self, want_sse: bool = False) -> None:
-        """/new：备份主线聊天记录并重开；不需要 LLM 后端"""
+    def _handle_chat_new(self) -> None:
+        """开启新会话：先备份旧会话，再总结并整理记忆/小黑板，最后重开。"""
         with _turn_lock:
             busy = _current_turn is not None and not _current_turn.done
         if busy:
-            if want_sse:
-                self._send_sse_headers()
-                self._write_sse({"type": "error", "error": "正在回复中，请稍候"})
-            else:
-                self._send_json(
-                    {"success": False, "busy": True, "error": "正在回复中，请稍候"},
-                    HTTPStatus.CONFLICT,
-                )
+            self._send_json(
+                {"success": False, "busy": True, "error": "正在回复中，请稍候"},
+                HTTPStatus.CONFLICT,
+            )
             return
 
         friend = get_friend()
@@ -608,29 +618,17 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                 result = friend.new_conversation()
             except Exception as e:
                 traceback.print_exc()
-                if want_sse:
-                    self._send_sse_headers()
-                    self._write_sse({"type": "error", "error": f"开启新对话失败：{e}"})
-                else:
-                    self._send_json(
-                        {"success": False, "error": f"开启新对话失败：{e}"},
-                        HTTPStatus.INTERNAL_SERVER_ERROR,
-                    )
+                self._send_json(
+                    {"success": False, "error": f"开启新对话失败：{e}"},
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                )
                 return
 
-        if want_sse:
-            self._send_sse_headers()
-            self._write_sse({
-                "type": "done",
-                "response": self._new_conversation_summary(result),
-                "timestamp": datetime.now().isoformat(),
-            })
-        else:
-            self._send_json({
-                "success": True,
-                **result,
-                "message": self._new_conversation_summary(result),
-            })
+        self._send_json({
+            "success": True,
+            **result,
+            "message": self._new_conversation_summary(result),
+        })
 
     def _handle_chat_stream(self, data: Dict[str, Any]) -> None:
         message = str(data.get("message") or "").strip()
@@ -645,11 +643,6 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                 {"success": False, "error": f"消息过长（最多 {MAX_MESSAGE_LENGTH} 个字符）"},
                 HTTPStatus.BAD_REQUEST,
             )
-            return
-
-        # /new 命令不送给模型，直接备份主线并重开
-        if message.lower() == NEW_COMMAND:
-            self._handle_chat_new(want_sse=True)
             return
 
         logger.info("收到聊天请求 -> chars=%d", len(message))
@@ -948,6 +941,27 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
         )
 
     # ------------------------- 日历与定时任务 -------------------------
+    def _handle_blackboard_save(self, data: Dict[str, Any]) -> None:
+        friend = get_friend()
+        content = data.get("content")
+        if content is None:
+            content = ""
+        if not isinstance(content, str):
+            self._send_json(
+                {"success": False, "error": "content 必须是字符串"},
+                HTTPStatus.BAD_REQUEST,
+            )
+            return
+        try:
+            board = friend.blackboard.save(content, updated_by="user")
+        except (OSError, ValueError) as e:
+            self._send_json(
+                {"success": False, "error": f"保存小黑板失败：{e}"},
+                HTTPStatus.BAD_REQUEST,
+            )
+            return
+        self._send_json({"success": True, "blackboard": board})
+
     def _handle_calendar_events(self, parsed: Any) -> None:
         friend = get_friend()
         query = parse_qs(parsed.query)
@@ -1349,12 +1363,12 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
     # ------------------------- 记忆设置 -------------------------
     def _handle_memory_settings(self, data: Dict[str, Any]) -> None:
         kwargs: Dict[str, Any] = {}
-        for key in ("memory_percent",):
+        for key in ("blackboard_max_chars",):
             if key in data:
                 kwargs[key] = data.get(key)
         if not kwargs:
             self._send_json(
-                {"success": False, "error": "没有需要保存的记忆设置"},
+                {"success": False, "error": "没有需要保存的设置"},
                 HTTPStatus.BAD_REQUEST,
             )
             return
@@ -1372,7 +1386,10 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                 )
                 return
 
-        logger.info("记忆设置已保存 -> memory=%s%%", settings.get("memory_percent"))
+        logger.info(
+            "记忆设置已保存 -> blackboard_max_chars=%s",
+            settings.get("blackboard_max_chars"),
+        )
         self._send_json({"success": True, **settings})
 
     # ------------------------- 请求处理 -------------------------
@@ -1440,6 +1457,11 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                 self._handle_tasks_list()
             elif path == "/api/tasks/detail":
                 self._handle_task_detail(parsed)
+            elif path == "/api/blackboard":
+                self._send_json({
+                    "success": True,
+                    "blackboard": get_friend().blackboard.read(),
+                })
             elif path == "/api/chat/status":
                 self._handle_chat_status()
             elif path == "/api/chat/resume":
@@ -1524,11 +1546,6 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                     {"success": False, "error": f"消息过长（最多 {MAX_MESSAGE_LENGTH} 个字符）"},
                     HTTPStatus.BAD_REQUEST,
                 )
-                return
-
-            # /new 命令不送给模型，直接备份主线并重开
-            if message.lower() == NEW_COMMAND:
-                self._handle_chat_new()
                 return
 
             friend = get_friend()
@@ -1619,6 +1636,10 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/tasks/run":
             self._handle_task_run(data)
+            return
+
+        if path == "/api/blackboard":
+            self._handle_blackboard_save(data)
             return
 
         if path == "/api/llm/models":

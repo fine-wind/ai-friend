@@ -4,7 +4,8 @@
 所有工具按类型分组，每个分组由一个方法返回 ``ToolGroup``（工具定义 + 处理函数）：
 
     - 时间工具（time）        get_current_time / wait
-    - 记忆工具（memory）      search_memory / save_memory / get_user_profile
+    - 记忆工具（memory）      search_memory / save_memory
+    - 小黑板（blackboard）     read_blackboard / write_blackboard
     - 知识库工具（knowledge） search_knowledge_base
     - 工作空间（workspace）   list_files / read_file / write_file / edit_file / run_command
     - 日历工具（calendar）    add / list / update / delete_calendar_event
@@ -120,6 +121,7 @@ class ToolRegistry:
         workspace: Optional[Any] = None,
         calendar: Optional[Any] = None,
         tasks: Optional[Any] = None,
+        blackboard: Optional[Any] = None,
         llm_provider: Optional[Callable[[], Optional[Any]]] = None,
         distill_store: Optional[Any] = None,
     ) -> None:
@@ -128,6 +130,7 @@ class ToolRegistry:
         self.workspace = workspace
         self.calendar = calendar
         self.tasks = tasks
+        self.blackboard = blackboard
         # 返回当前 LLM 适配器的回调，供需要调用模型的工具使用。
         self.llm_provider = llm_provider
         if distill_store is not None:
@@ -154,6 +157,7 @@ class ToolRegistry:
         return [
             self._time_tools(),
             self._memory_tools(),
+            self._blackboard_tools(),
             self._knowledge_tools(),
             self._workspace_tools(),
             self._calendar_tools(),
@@ -269,8 +273,8 @@ class ToolRegistry:
                 _tool(
                     "save_memory",
                     "保存一条关于用户的重要事实或偏好，供以后对话使用。"
-                    "记忆按日期记录在日历里，默认记在今天的日期；如果这条记忆对应其他日期，"
-                    "可以传 date（YYYY-MM-DD）。当用户明确让你记住某事时使用。"
+                    "记忆按日期记录在日历里，默认记在今天的日期；如果这条记忆对应其他日期，可以传 date（YYYY-MM-DD）。"
+                    "当你认为需要记录某事或用户明确让你记住某事时使用。"
                     "保存只追加，不会删除已有记忆；同一内容重复保存会跳过。"
                     "删除记忆只能在日历页由用户操作，不要尝试删除旧记忆。",
                     {
@@ -285,15 +289,10 @@ class ToolRegistry:
                     },
                     ["content"],
                 ),
-                _tool(
-                    "get_user_profile",
-                    "获取用户 ID、偏好、当前情绪和对话主题等资料。",
-                ),
             ],
             handlers={
                 "search_memory": self._search_memory,
                 "save_memory": self._save_memory,
-                "get_user_profile": self._get_user_profile,
             },
         )
 
@@ -664,6 +663,43 @@ class ToolRegistry:
             },
         )
 
+    # ------------------------- 分组：小黑板 -------------------------
+    def _blackboard_tools(self) -> ToolGroup:
+        if self.blackboard is None:
+            return ToolGroup("blackboard")
+        return ToolGroup(
+            name="blackboard",
+            definitions=[
+                _tool(
+                    "read_blackboard",
+                    "读取小黑板上的当前内容。小黑板是用户和你的共享记事板，"
+                    "显示在planner页面上；内容不会自动进入上下文，需要时调用本工具读取。",
+                ),
+                _tool(
+                    "write_blackboard",
+                    "把信息写到小黑板（planner 页面上的共享记事板），可以随时记录临时信息。"
+                    "默认追加一段；mode=replace 覆盖全部内容；mode=clear 清空。"
+                    "内容长度上限由设置页的小黑板内容长度设定，read_blackboard 会返回 max_chars。"
+                    "需要修改已有内容时，先用 read_blackboard 读取再覆盖写入。",
+                    {
+                        "content": {
+                            "type": "string",
+                            "description": "要写入的内容；mode=clear 时可不传",
+                        },
+                        "mode": {
+                            "type": "string",
+                            "enum": ["append", "replace", "clear"],
+                            "description": "写入方式：append 追加（默认）、replace 覆盖、clear 清空",
+                        },
+                    },
+                ),
+            ],
+            handlers={
+                "read_blackboard": self._read_blackboard,
+                "write_blackboard": self._write_blackboard,
+            },
+        )
+
     # ------------------------- 分组：对话提炼 -------------------------
     def _conversation_tools(self) -> ToolGroup:
         return ToolGroup(
@@ -778,6 +814,47 @@ class ToolRegistry:
         )
 
     # ------------------------- 工具实现：时间 / 记忆 -------------------------
+    def _read_blackboard(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        if self.blackboard is None:
+            raise RuntimeError("小黑板未启用")
+        board = self.blackboard.read()
+        result: Dict[str, Any] = {
+            "ok": True,
+            "content": board.get("content", ""),
+            "updated_at": board.get("updated_at", ""),
+            "updated_by": board.get("updated_by", ""),
+            "max_chars": board.get("max_chars", 0),
+        }
+        if not result["content"]:
+            result["note"] = "小黑板目前是空的。"
+        return result
+
+    def _write_blackboard(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        if self.blackboard is None:
+            raise RuntimeError("小黑板未启用")
+        mode = str(arguments.get("mode") or "append").strip().lower()
+        if mode in ("set", "overwrite", "覆盖"):
+            mode = "replace"
+        if mode in ("add", "追加"):
+            mode = "append"
+        if mode not in ("append", "replace", "clear"):
+            raise ValueError("mode 只能是 append、replace 或 clear")
+        if mode == "clear":
+            board = self.blackboard.clear(updated_by="model")
+        else:
+            content = arguments.get("content")
+            if mode == "append":
+                board = self.blackboard.append(content, updated_by="model")
+            else:
+                board = self.blackboard.save(content, updated_by="model")
+        return {
+            "ok": True,
+            "mode": mode,
+            "content": board.get("content", ""),
+            "updated_at": board.get("updated_at", ""),
+            "updated_by": board.get("updated_by", ""),
+        }
+
     def _get_current_time(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         now = datetime.now().astimezone()
         return {
@@ -890,17 +967,6 @@ class ToolRegistry:
         if status == "duplicate":
             result["note"] = "这条记忆已经存在（内容相同），没有重复写入"
         return result
-
-    def _get_user_profile(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
-        data = self.memory.memory_data
-        context = data.get("current_context", {})
-        return {
-            "ok": True,
-            "user_id": data.get("user_id", ""),
-            "mood": context.get("mood", "unknown"),
-            "preferences": data.get("user_preferences", {}),
-            "memories_count": len(data.get("memories", [])),
-        }
 
     # ------------------------- 工具实现：知识库 -------------------------
     def _search_knowledge_base(self, arguments: Dict[str, Any]) -> Dict[str, Any]:

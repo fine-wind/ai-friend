@@ -438,7 +438,7 @@
                 <span class="card-icon" aria-hidden="true">🧠</span>
                 <span class="card-heading">
                     <span class="card-title">记忆</span>
-                    <span class="card-desc">上下文中的记忆占比</span>
+                    <span class="card-desc">小黑板内容长度</span>
                 </span>
                 <span class="card-meta">
                     <span class="card-summary muted" id="memoryCardSummary">未设置</span>
@@ -447,14 +447,15 @@
             </button>
             <div class="card-body" id="memoryBody">
                 <p class="hint" style="margin-bottom: 18px;">
-                    记忆按下面的百分比限制注入上下文。发给模型的上下文固定按
-                    「系统提示词 + 工具 + 记忆 + 本次会话」拼装。
+                    主线和分叉都不会自动把长期记忆注入模型请求，需要时由模型调用
+                    <code>search_memory</code> 检索。这里设置 planner 页面小黑板的内容
+                    最大长度，模型写入和页面编辑都受此限制。
                 </p>
 
                 <div class="field">
-                    <label for="memoryPercent">记忆（记录的事项）在上下文中的百分比</label>
-                    <input id="memoryPercent" type="number" min="1" max="100" step="1" value="20">
-                    <p class="hint">默认 20%。偏好、最近事件和长期事项最多占这么多上下文；超出时按顺序截断。</p>
+                    <label for="blackboardMaxChars">小黑板内容最大长度（字）</label>
+                    <input id="blackboardMaxChars" type="number" min="100" max="20000" step="1" value="4000">
+                    <p class="hint">默认 4000 字，范围 100-20000；调整后立即生效，不能小于小黑板当前已有内容的长度。</p>
                 </div>
 
                 <div class="actions">
@@ -606,7 +607,7 @@
         const friendPromptInput = document.getElementById('friendPrompt');
         const friendStatusBox = document.getElementById('friendStatus');
         const saveFriendBtn = document.getElementById('saveFriendBtn');
-        const memoryPercentInput = document.getElementById('memoryPercent');
+        const blackboardMaxCharsInput = document.getElementById('blackboardMaxChars');
         const memoryStatusBox = document.getElementById('memoryStatus');
         const memoryStatusHint = document.getElementById('memoryStatusHint');
         const saveMemoryBtn = document.getElementById('saveMemoryBtn');
@@ -941,27 +942,21 @@
         function renderMemoryStatus(status = {}, note = '') {
             const parts = [];
             parts.push(`本次会话 ${status.mainline_messages ?? 0} 条 / 约 ${status.mainline_tokens ?? 0} tokens`);
-            if (status.memory_budget_tokens != null) {
-                parts.push(`记忆约 ${status.memory_block_tokens ?? 0}/${status.memory_budget_tokens} tokens`);
-            } else {
-                parts.push(`记忆约 ${status.memory_block_tokens ?? 0} tokens（预算未知）`);
-            }
+            parts.push(`小黑板 ${status.blackboard_chars ?? 0}/${status.blackboard_max_chars ?? 0} 字`);
             const text = note ? `${parts.join(' · ')}\n${note}` : parts.join(' · ');
             setMemoryStatus(text, note ? 'success' : 'info');
         }
 
         function renderMemorySummary(data = {}) {
-            const memory = data.memory_percent ?? 20;
-            setCardSummary(memoryCardSummary, `记忆 ${memory}%`);
+            const maxChars = data.blackboard_max_chars ?? 4000;
+            setCardSummary(memoryCardSummary, `小黑板 ${maxChars} 字`);
         }
 
         async function loadMemorySettings() {
             try {
                 const data = await requestJson('/api/memory/settings');
-                memoryPercentInput.value = data.memory_percent ?? 20;
-                memoryStatusHint.textContent = data.context_window_tokens
-                    ? `上下文窗口由后端返回：${data.context_window_tokens} tokens。`
-                    : '后端未返回上下文窗口，百分比暂不可用。';
+                blackboardMaxCharsInput.value = data.blackboard_max_chars ?? 4000;
+                memoryStatusHint.textContent = '调整后立即生效。';
                 renderMemoryStatus(data.status || {});
                 renderMemorySummary(data);
             } catch (error) {
@@ -979,9 +974,9 @@
         }
 
         async function saveMemorySettings() {
-            let memoryPercent;
+            let maxChars;
             try {
-                memoryPercent = readMemoryNumber(memoryPercentInput, '记忆占比', 1, 100);
+                maxChars = readMemoryNumber(blackboardMaxCharsInput, '小黑板内容长度', 100, 20000);
             } catch (error) {
                 setMemoryStatus(error.message, 'error');
                 return;
@@ -994,13 +989,13 @@
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
-                        memory_percent: memoryPercent
+                        blackboard_max_chars: maxChars
                     })
                 });
                 if (!data.success) {
                     throw new Error(data.error || '保存失败');
                 }
-                memoryPercentInput.value = data.memory_percent;
+                blackboardMaxCharsInput.value = data.blackboard_max_chars;
                 renderMemoryStatus(data.status || {}, '记忆设定已保存。');
                 renderMemorySummary(data);
             } catch (error) {

@@ -48,7 +48,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_MEMORY_PATH = PROJECT_ROOT / "data" / "memory.md"
 DEFAULT_MAIN_PATH = PROJECT_ROOT / "data" / "main.json"
 # 这些是后台任务产生的“数据”，不是规则；进入模型上下文时统一用 user 角色 +
-# <background_event> 包裹，system 角色只留给系统提示词和工具规则。
+# <background_event> 包裹，system 角色只留给系统提示词和规则。
 BACKGROUND_EVENT_KINDS = {
     "branch_result",
     "scheduled_task",
@@ -930,7 +930,7 @@ class MemoryManager:
         return history
 
     def render_memory_block(self, max_tokens: Optional[int] = None) -> str:
-        """把记忆渲染成注入上下文的文本块（不含时间戳等易变字段）。
+        """把记忆渲染成文本块（供页面预览与统计使用，不含时间戳等易变字段）。
 
         只包含用户偏好、最近事件和长期记忆，情绪等每轮都会变的内容不进入
         上下文，保证这段文本逐字节稳定。

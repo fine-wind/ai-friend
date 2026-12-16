@@ -527,6 +527,7 @@
 
         .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
         .field-hint { margin-top: 5px; color: #718096; font-size: 0.76rem; line-height: 1.45; }
+        #blackboardContent { min-height: 320px; font-size: 0.9rem; }
 
         .weekday-picker { display: flex; flex-wrap: wrap; gap: 6px; }
 
@@ -645,6 +646,7 @@
         <div class="tabs">
             <button class="tab active" id="calendarTab" type="button" data-tab="calendar">日历</button>
             <button class="tab" id="tasksTab" type="button" data-tab="tasks">定时任务</button>
+            <button class="tab" id="blackboardTab" type="button" data-tab="blackboard">小黑板</button>
         </div>
 
         <section class="panel" id="calendarPanel">
@@ -692,6 +694,27 @@
                     <button class="btn primary" id="addTaskBtn" type="button">＋ 新建定时任务</button>
                 </div>
                 <div class="task-list" id="taskList"></div>
+            </div>
+        </section>
+
+        <section class="panel" id="blackboardPanel" hidden>
+            <div class="card">
+                <div class="toolbar">
+                    <div class="scheduler-status" id="blackboardMeta">正在读取小黑板…</div>
+                    <div class="toolbar-actions">
+                        <button class="btn" id="refreshBlackboardBtn" type="button">刷新</button>
+                        <button class="btn" id="clearBlackboardBtn" type="button">清空</button>
+                        <button class="btn primary" id="saveBlackboardBtn" type="button">保存</button>
+                    </div>
+                </div>
+                <p class="muted" style="margin-bottom: 12px;">
+                    模型可以在对话中通过工具随时写入小黑板；也可以在这里直接编辑后保存。
+                </p>
+                <div class="field">
+                    <label for="blackboardContent">小黑板内容</label>
+                    <textarea id="blackboardContent" rows="14" maxlength="4000" placeholder="这里还没有内容"></textarea>
+                    <p class="field-hint" id="blackboardHint">0 / 4000</p>
+                </div>
             </div>
         </section>
     </div>
@@ -951,21 +974,35 @@
         // ------------------------- 标签页 -------------------------
         const calendarPanel = document.getElementById('calendarPanel');
         const tasksPanel = document.getElementById('tasksPanel');
+        const blackboardPanel = document.getElementById('blackboardPanel');
         const calendarTab = document.getElementById('calendarTab');
         const tasksTab = document.getElementById('tasksTab');
+        const blackboardTab = document.getElementById('blackboardTab');
+        const tabPanels = {
+            calendar: calendarPanel,
+            tasks: tasksPanel,
+            blackboard: blackboardPanel,
+        };
+        const tabButtons = {
+            calendar: calendarTab,
+            tasks: tasksTab,
+            blackboard: blackboardTab,
+        };
 
         function switchTab(name) {
-            const isTasks = name === 'tasks';
-            calendarPanel.hidden = isTasks;
-            tasksPanel.hidden = !isTasks;
-            calendarTab.classList.toggle('active', !isTasks);
-            tasksTab.classList.toggle('active', isTasks);
-            location.hash = isTasks ? 'tasks' : 'calendar';
-            if (isTasks) loadTasks();
+            if (!tabPanels[name]) name = 'calendar';
+            Object.keys(tabPanels).forEach((key) => {
+                tabPanels[key].hidden = key !== name;
+                tabButtons[key].classList.toggle('active', key === name);
+            });
+            location.hash = name;
+            if (name === 'tasks') loadTasks();
+            if (name === 'blackboard') loadBlackboard();
         }
 
         calendarTab.addEventListener('click', () => switchTab('calendar'));
         tasksTab.addEventListener('click', () => switchTab('tasks'));
+        blackboardTab.addEventListener('click', () => switchTab('blackboard'));
 
         // ------------------------- 日历 -------------------------
         async function loadCalendar() {
@@ -1646,6 +1683,95 @@
 
         document.getElementById('addTaskBtn').addEventListener('click', () => openTaskModal(null));
 
+        // ------------------------- 小黑板 -------------------------
+        const blackboardContent = document.getElementById('blackboardContent');
+        const blackboardMeta = document.getElementById('blackboardMeta');
+        const blackboardHint = document.getElementById('blackboardHint');
+        let blackboardMaxChars = 4000;
+        let blackboardDirty = false;
+
+        function formatBlackboardTime(value) {
+            if (!value) return '';
+            const date = new Date(value);
+            if (Number.isNaN(date.getTime())) return String(value);
+            return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ` +
+                `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
+        }
+
+        function updateBlackboardHint() {
+            blackboardHint.textContent = `${blackboardContent.value.length} / ${blackboardMaxChars}`;
+        }
+
+        function applyBlackboard(board, force = false) {
+            const data = board || {};
+            const maxChars = Number(data.max_chars);
+            if (Number.isFinite(maxChars) && maxChars > 0) {
+                blackboardMaxChars = maxChars;
+                blackboardContent.maxLength = maxChars;
+            }
+            if (force || !blackboardDirty) {
+                blackboardContent.value = String(data.content || '');
+                blackboardDirty = false;
+            }
+            const when = formatBlackboardTime(data.updated_at);
+            const who = data.updated_by === 'model'
+                ? '模型'
+                : (data.updated_by === 'user' ? '我' : '');
+            blackboardMeta.textContent = data.content
+                ? `最后更新：${when || '未知'}${who ? ` · ${who}` : ''}`
+                : '小黑板目前是空的';
+            updateBlackboardHint();
+        }
+
+        async function loadBlackboard(force = false) {
+            try {
+                const data = await apiGet('/api/blackboard');
+                applyBlackboard(data.blackboard || {}, force);
+            } catch (error) {
+                blackboardMeta.textContent = `读取小黑板失败：${error.message}`;
+            }
+        }
+
+        blackboardContent.addEventListener('input', () => {
+            blackboardDirty = true;
+            updateBlackboardHint();
+        });
+
+        document.getElementById('refreshBlackboardBtn').addEventListener('click', () => {
+            if (blackboardDirty && !confirm('刷新会丢弃尚未保存的修改，继续吗？')) return;
+            blackboardDirty = false;
+            loadBlackboard(true);
+        });
+
+        document.getElementById('saveBlackboardBtn').addEventListener('click', async (event) => {
+            const button = event.currentTarget;
+            button.disabled = true;
+            try {
+                const data = await apiPost('/api/blackboard', {
+                    content: blackboardContent.value,
+                });
+                blackboardDirty = false;
+                applyBlackboard(data.blackboard || {}, true);
+                showToast('小黑板已保存');
+            } catch (error) {
+                showToast(`保存小黑板失败：${error.message}`, 'error');
+            } finally {
+                button.disabled = false;
+            }
+        });
+
+        document.getElementById('clearBlackboardBtn').addEventListener('click', async () => {
+            if (!confirm('确定清空小黑板吗？')) return;
+            try {
+                const data = await apiPost('/api/blackboard', { content: '' });
+                blackboardDirty = false;
+                applyBlackboard(data.blackboard || {}, true);
+                showToast('小黑板已清空');
+            } catch (error) {
+                showToast(`清空小黑板失败：${error.message}`, 'error');
+            }
+        });
+
         // ------------------------- 弹框通用 -------------------------
         document.querySelectorAll('[data-close]').forEach((element) => {
             element.addEventListener('click', () => {
@@ -1666,12 +1792,13 @@
         // ------------------------- 初始化 -------------------------
         async function init() {
             const hash = location.hash.replace('#', '');
-            switchTab(hash === 'tasks' ? 'tasks' : 'calendar');
+            switchTab(['tasks', 'blackboard'].includes(hash) ? hash : 'calendar');
             await Promise.all([loadNames(), loadCalendar(), loadTasks()]);
         }
 
         setInterval(() => {
             if (!tasksPanel.hidden && taskModal.hidden) loadTasks();
+            if (!blackboardPanel.hidden && !blackboardDirty) loadBlackboard();
         }, 5000);
 
         init();

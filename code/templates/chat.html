@@ -47,6 +47,29 @@
             font-weight: 600;
         }
 
+        .header h1.friend-title {
+            cursor: pointer;
+            user-select: none;
+            border-radius: 10px;
+            padding: 3px 7px;
+            margin: -3px -7px;
+            transition: background 0.15s ease, opacity 0.15s ease;
+        }
+
+        .header h1.friend-title:hover {
+            background: rgba(255, 255, 255, 0.16);
+        }
+
+        .header h1.friend-title:focus-visible {
+            outline: 2px solid rgba(255, 255, 255, 0.85);
+            outline-offset: 3px;
+        }
+
+        .header h1.friend-title.is-busy {
+            cursor: progress;
+            opacity: 0.72;
+        }
+
         .header-actions {
             display: flex;
             align-items: center;
@@ -1341,7 +1364,8 @@
 </head>
 <body>
     <div class="header">
-        <h1>🤖 <span id="friendName">AI 朋友</span></h1>
+        <h1 class="friend-title" id="newConversationBtn" role="button" tabindex="0"
+            title="点击开启新会话（会先备份并总结旧会话）">🤖 <span id="friendName">AI 朋友</span></h1>
         <div class="header-actions">
             <a class="settings-link" href="/planner">📅 日程</a>
             <a class="settings-link" href="/settings">⚙ 设置</a>
@@ -1448,6 +1472,7 @@
         const queueSaveBtn = document.getElementById('queueSaveBtn');
         const queueCancelEditBtn = document.getElementById('queueCancelEditBtn');
         const friendNameEl = document.getElementById('friendName');
+        const newConversationBtn = document.getElementById('newConversationBtn');
         const setupBanner = document.getElementById('setupBanner');
         const contextMeter = document.getElementById('contextMeter');
         const contextRingBtn = document.getElementById('contextRingBtn');
@@ -1474,6 +1499,7 @@
         let queuedEditing = false;
         let queuedBackup = '';
         let drainInProgress = false;
+        let newConversationInProgress = false;
         const pendingAsks = [];
 
         // 是否跟随回复自动滚到底部：用户往上翻时暂停，回到底部后恢复。
@@ -1792,7 +1818,7 @@
             if (key === 'system') {
                 renderTextBlockDetail(
                     contextDetailData,
-                    '实际发送给模型的稳定前缀（系统提示词 + 工具 + 记忆）'
+                    '实际发送给模型的稳定前缀（系统提示词）'
                 );
             } else if (key === 'memory') {
                 renderMemoryDetail(contextDetailData);
@@ -1829,17 +1855,14 @@
             const memoryRows = records.map(item =>
                 `<li>${item.date ? `<strong>${escapeHtml(String(item.date))}</strong> · ` : ''}${escapeHtml(String(item.content || ''))}</li>`
             ).join('');
-            const budgetText = detail.budget_tokens != null
-                ? `${formatContextTokens(detail.budget_tokens)} tokens（上下文的 ${detail.memory_percent}%）`
-                : '上下文窗口未知，暂不截断';
             contextModalBody.innerHTML = `
                 <div class="context-field-hint">
-                    ${escapeHtml(detail.note || '')}预算：${budgetText}。
+                    ${escapeHtml(detail.note || '')}
                     长期记忆直接保存在朋友日历里（记忆事项），只能在日历页删除；
                     <a href="/planner#calendar">前往日历</a>。
                 </div>
                 <div class="context-section-head">
-                    <span class="context-section-title">注入上下文的记忆块（约 ${formatContextTokens(detail.tokens)} tokens）</span>
+                    <span class="context-section-title">记忆块预览（不自动注入，约 ${formatContextTokens(detail.tokens)} tokens）</span>
                 </div>
                 <pre class="context-code">${escapeHtml(detail.rendered || '（目前为空）')}</pre>
                 <div class="context-section-head">
@@ -3571,6 +3594,50 @@
             }
         }
 
+        // 点击左上角朋友名称开启新会话：后端会先备份旧会话，再总结并整理记忆/小黑板
+        async function startNewConversation() {
+            if (newConversationInProgress) return;
+            if (isAiTyping) {
+                renderMessage('system', '正在回复中，请稍候再开启新会话');
+                return;
+            }
+            newConversationInProgress = true;
+            const previousTitle = newConversationBtn.title;
+            newConversationBtn.classList.add('is-busy');
+            newConversationBtn.setAttribute('aria-busy', 'true');
+            newConversationBtn.title = '正在备份并整理旧会话…';
+            disablePendingAsks();
+            isAiTyping = true;
+            renderQueue();
+            showTyping();
+            try {
+                const response = await fetch('/api/chat/new', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: '{}'
+                });
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok || !data.success) {
+                    throw new Error(data.error || `HTTP ${response.status}`);
+                }
+                chatContainer.innerHTML = '';
+                await loadHistory();
+                loadContextUsage();
+                renderMessage('system', data.message || '新对话已开始。');
+            } catch (error) {
+                renderMessage('system', `开启新会话失败：${error.message}`);
+            } finally {
+                hideTyping();
+                isAiTyping = false;
+                newConversationInProgress = false;
+                newConversationBtn.classList.remove('is-busy');
+                newConversationBtn.removeAttribute('aria-busy');
+                newConversationBtn.title = previousTitle;
+                renderQueue();
+                messageInput.focus();
+            }
+        }
+
         // 输入框高度：默认一行，随换行增高（最高 150px）
         function autoResizeInput() {
             messageInput.style.height = 'auto';
@@ -3582,6 +3649,14 @@
 
         // 事件绑定：发送快捷键由朋友资料里的 send_key 控制
         sendBtn.addEventListener('click', sendMessage);
+        newConversationBtn.addEventListener('click', () => {
+            void startNewConversation();
+        });
+        newConversationBtn.addEventListener('keydown', (event) => {
+            if (event.key !== 'Enter' && event.key !== ' ') return;
+            event.preventDefault();
+            void startNewConversation();
+        });
         messageInput.addEventListener('keydown', function(e) {
             if (e.isComposing) return;
             if (e.key !== 'Enter') return;

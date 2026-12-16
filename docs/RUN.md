@@ -59,6 +59,7 @@ Get-ChildItem code/tests/test_*.py | ForEach-Object { python -u $_.FullName }
 ```
 
 - 测试只使用临时目录和随机空闲端口，不依赖外部 LLM 服务
-- `test_context_blocks.py` 覆盖「系统提示词 + 工具 + 记忆 + 本次会话」的拼装与稳定性
+- `test_context_blocks.py` 覆盖「系统提示词 + 本次会话」的拼装与稳定性（记忆不再自动注入）
+- `test_blackboard.py` 覆盖小黑板存储；`test_tools.py` / `test_web.py` 覆盖小黑板工具与接口
 - `test_streaming.py` 覆盖异步分叉与结果回调，`test_scheduler.py` 覆盖定时任务与日历提醒推送
 - Windows 上如果临时目录不可写，把 `TEMP` / `TMP` 指到项目内的可写目录再跑

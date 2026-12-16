@@ -2,9 +2,10 @@
 
 配置、本次会话、提炼记录和记忆都用 JSON。
 
-发给模型的消息列表按「系统提示词 + 工具 + 记忆 + 本次会话」拼：
-system 只放规则与工具，记忆放在紧随其后的 `<context>` 用户消息里作为背景
-资料。详见 [系统设计](DESIGN.md#消息拼装每轮发给模型的内容)。
+发给模型的消息列表按「系统提示词 + 本次会话」拼：
+system 只放规则；长期记忆不自动注入 messages，需要时由模型调用
+`search_memory` 工具检索；工具定义通过请求体的 `tools` 参数单独发送。详见
+[系统设计](DESIGN.md#消息拼装每轮发给模型的内容)。
 
 ## `config/friend.json`
 
@@ -28,13 +29,12 @@ system 只放规则与工具，记忆放在紧随其后的 `<context>` 用户消
 
 ```json
 {
-  "memory_percent": 20
+  "blackboard_max_chars": 4000
 }
 ```
 
-- `memory_percent`：记忆（记录的事项）最多占上下文窗口的百分比，`1-100`，默认 `20`
-- 上下文窗口由后端 LLM 返回；后端没有返回时，百分比预算暂不可用
-- 可以在设置页「记忆」里修改，保存后立即生效
+- `blackboard_max_chars`：小黑板内容最大长度（字），范围 `100-20000`，默认 `4000`；不能小于小黑板当前已有内容的长度
+- 可以在设置页「记忆」里修改，保存后立即生效；模型写入和页面编辑都受此限制
 
 ## `config/llm.json`
 
@@ -102,15 +102,16 @@ system 只放规则与工具，记忆放在紧随其后的 `<context>` 用户消
 }
 ```
 
-- 只保存**本次会话**：`distill` 或 `/new` 后 `session.id` 换新
+- 只保存**本次会话**：`distill` 或点击朋友名称开启新会话后 `session.id` 换新
 - 只记录主线对话；支线内部的执行过程不会写进来
 - 用户消息在发送时立即写入，AI 回复在生成完成后写入；刷新页面不会丢已发送的消息
 - 询问消息会额外带 `options`（选项）和 `answered`（是否已回答）；未回答的提问刷新后仍可继续选择
 - 带思考或工具的 AI 消息会带 `steps`（展示步骤：`thinking` / `message` / `tool_call` / `tool_result`），以及 `reasoning` / `reasoning_field`（思考原文，供带 tools 的请求回传）；手工改写消息正文会清掉这些字段
 - `distill` 会把提炼结果和被提炼的原消息保存到 `data/distill/<时间>.json`（`{"提炼": ..., "原内容": [...]}`）并开启新会话，不往 `main.json` 写提炼消息；随后通过 `read_distill` 读取最近一次 / 指定时间的提炼结果或原聊天记录
+- 开启新会话时会先备份当前主线到 `data/archive/`，再总结旧会话并按需调用 `save_memory` / `write_blackboard`；总结同样保存到 `data/distill/`，最后清空 `main.json` 并换新 `session.id`；`/new` 不再是特殊命令
 - 消息可能带 `turn_id`，用于刷新页面后把“已从历史加载的消息”和“正在续接的 SSE 回复”去重
 - 分叉完成后的分支输出是 `delegate_task` 的工具结果：`hidden: true`、`role: "tool"`、`kind: "branch_result"`，附带原 `tool_call_id`、`tool_name`、`tool_arguments`（以及可选的 `tool_call_reasoning` / 字段名）。拼请求时会补出配对的 assistant `tool_calls`
-- 定时任务结果（`kind=scheduled_task`）和日历提醒（`kind=calendar_reminder`）不是工具，保存为 `role: "user"` 的后台数据；拼请求时包成 `<background_event kind="...">`，`system` 只放规则与工具
+- 定时任务结果（`kind=scheduled_task`）和日历提醒（`kind=calendar_reminder`）不是工具，保存为 `role: "user"` 的后台数据；拼请求时包成 `<background_event kind="...">`，`system` 只放规则
 - 旧会话里可能还留有 `kind=auto_trigger` 的固定触发话术；新流程不再生成，页面也不展示
 - 日历提醒消息带 `kind=calendar_reminder` 和 `event_id`，是可见的后台提醒；用户确认后
   `/api/history` 里的 `ackable` 变为 `false`
@@ -157,6 +158,20 @@ system 只放规则与工具，记忆放在紧随其后的 `<context>` 用户消
 
 每次分叉会写一个独立的 Markdown 文件：`data/branches/<时间>.md`，记录任务和最终结果。
 同一秒内重复会追加序号。它只用于回看，不会进入模型上下文。
+
+## `data/blackboard.json`（小黑板）
+
+```json
+{
+  "content": "待办：周五前确认行程",
+  "updated_at": "2026-12-16T16:30:00",
+  "updated_by": "model"
+}
+```
+
+- `content`：小黑板当前内容，最多 `blackboard_max_chars` 字（默认 4000，可在设置页修改）；模型通过 `read_blackboard` / `write_blackboard` 工具读写，用户可在 planner 页面的「小黑板」标签页编辑
+- `updated_by`：最后写入者，`model` 或 `user`
+- 小黑板内容不会自动注入模型上下文
 
 ## 旧文件
 

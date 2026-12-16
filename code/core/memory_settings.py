@@ -3,13 +3,13 @@
 设置用 JSON 记录，默认位于 ``config/memory.json``：
 
     {
-      "memory_percent": 20,
+      "blackboard_max_chars": 4000,
       "updated_at": "2026-12-14T12:00:00"
     }
 
-- ``memory_percent``：记忆（记录的事项）最多占上下文窗口的百分比
+- ``blackboard_max_chars``：小黑板内容最大长度（字）
 
-它限制注入上下文的记忆块。
+主线和分叉都不会自动注入长期记忆，需要时由模型调用 ``search_memory`` 检索。
 """
 
 from __future__ import annotations
@@ -18,15 +18,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from .blackboard import DEFAULT_MAX_CHARS, MAX_MAX_CHARS, MIN_MAX_CHARS
 from .storage import read_json, write_json
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG_PATH = PROJECT_ROOT / "config" / "memory.json"
-
-DEFAULT_MEMORY_PERCENT = 20
-
-MIN_PERCENT = 1
-MAX_PERCENT = 100
 
 
 def _coerce_int(
@@ -52,7 +48,7 @@ def _coerce_int(
 
 
 class MemorySettingsStore:
-    """读写记忆占比设置。"""
+    """读写记忆设置（目前保存小黑板内容长度上限）。"""
 
     def __init__(self, config_path: Optional[str] = None) -> None:
         self.config_path = Path(config_path) if config_path else DEFAULT_CONFIG_PATH
@@ -62,7 +58,7 @@ class MemorySettingsStore:
     def load(self) -> Dict[str, Any]:
         """从磁盘加载设置；文件缺失或损坏时使用默认值。"""
         defaults = {
-            "memory_percent": DEFAULT_MEMORY_PERCENT,
+            "blackboard_max_chars": DEFAULT_MAX_CHARS,
             "updated_at": "",
         }
         if not self.config_path.exists():
@@ -76,56 +72,51 @@ class MemorySettingsStore:
             return self.data
 
         self.data = {
-            "memory_percent": _coerce_int(
-                raw.get("memory_percent"),
-                DEFAULT_MEMORY_PERCENT,
-                MIN_PERCENT,
-                MAX_PERCENT,
+            "blackboard_max_chars": _coerce_int(
+                raw.get("blackboard_max_chars"),
+                DEFAULT_MAX_CHARS,
+                MIN_MAX_CHARS,
+                MAX_MAX_CHARS,
             ),
             "updated_at": str(raw.get("updated_at") or ""),
         }
         return self.data
 
+    @staticmethod
+    def validate_blackboard_max_chars(value: Any) -> int:
+        return _coerce_int(
+            value,
+            DEFAULT_MAX_CHARS,
+            MIN_MAX_CHARS,
+            MAX_MAX_CHARS,
+            strict=True,
+        )
+
     def save(
         self,
-        memory_percent: Optional[Any] = None,
+        blackboard_max_chars: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """保存设置；未传入的字段保持当前值。"""
-        if memory_percent is not None:
-            memory_percent = _coerce_int(
-                memory_percent,
-                DEFAULT_MEMORY_PERCENT,
-                MIN_PERCENT,
-                MAX_PERCENT,
-                strict=True,
-            )
+        if blackboard_max_chars is not None:
+            value = self.validate_blackboard_max_chars(blackboard_max_chars)
         else:
-            memory_percent = self.data.get(
-                "memory_percent", DEFAULT_MEMORY_PERCENT
+            value = int(
+                self.data.get("blackboard_max_chars", DEFAULT_MAX_CHARS)
             )
 
         data = {
-            "memory_percent": memory_percent,
+            "blackboard_max_chars": value,
             "updated_at": datetime.now().isoformat(),
         }
         write_json(self.config_path, data)
         self.data = data
         return data
 
-    def memory_budget_tokens(self, window_tokens: Optional[int]) -> Optional[int]:
-        """返回记忆（记录的事项）可占用的 token 预算；窗口未知时返回 None。"""
-        percent = int(self.data.get("memory_percent", DEFAULT_MEMORY_PERCENT))
-        if not window_tokens or window_tokens <= 0:
-            return None
-        budget = round(window_tokens * percent / 100)
-        return max(64, budget)
-
-    def public(self, window_tokens: Optional[int] = None) -> Dict[str, Any]:
+    def public(self) -> Dict[str, Any]:
         """返回可给前端展示的设置。"""
         return {
-            "memory_percent": int(
-                self.data.get("memory_percent", DEFAULT_MEMORY_PERCENT)
+            "blackboard_max_chars": int(
+                self.data.get("blackboard_max_chars", DEFAULT_MAX_CHARS)
             ),
-            "context_window_tokens": window_tokens,
             "updated_at": str(self.data.get("updated_at") or ""),
         }
