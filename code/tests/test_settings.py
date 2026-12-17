@@ -44,6 +44,53 @@ class LLMSettingsStoreTestCase(unittest.TestCase):
         self.assertNotIn("secret-key", json.dumps(public))
         self.assertNotIn("api_key", public)
 
+    def test_thinking_settings_roundtrip(self):
+        store = LLMSettingsStore(str(self.path))
+        store.save(
+            "openai",
+            "http://127.0.0.1:8000",
+            "m1",
+            "k",
+            thinking_enabled=False,
+            thinking_level="xhigh",
+        )
+
+        reloaded = LLMSettingsStore(str(self.path))
+        self.assertFalse(reloaded.data["thinking_enabled"])
+        self.assertEqual(reloaded.data["thinking_level"], "xhigh")
+        self.assertFalse(reloaded.public()["thinking_enabled"])
+        self.assertEqual(reloaded.public()["thinking_level"], "xhigh")
+
+        options = reloaded.to_llm_options()
+        self.assertFalse(options["llm_thinking_enabled"])
+        self.assertEqual(options["llm_thinking_level"], "xhigh")
+
+    def test_thinking_settings_default_for_legacy_file(self):
+        self.path.write_text(
+            json.dumps({
+                "backend": "openai",
+                "base_url": "http://127.0.0.1:8000",
+                "model": "m1",
+            }),
+            encoding="utf-8",
+        )
+        store = LLMSettingsStore(str(self.path))
+        self.assertTrue(store.data["thinking_enabled"])
+        self.assertEqual(store.data["thinking_level"], "default")
+        self.assertTrue(store.to_llm_options()["llm_thinking_enabled"])
+        self.assertEqual(store.to_llm_options()["llm_thinking_level"], "default")
+
+    def test_save_rejects_invalid_thinking_level(self):
+        store = LLMSettingsStore(str(self.path))
+        with self.assertRaises(ValueError):
+            store.save(
+                "openai",
+                "http://127.0.0.1:8000",
+                "m1",
+                "k",
+                thinking_level="medium",
+            )
+
     def test_to_llm_options_uses_saved_config_only(self):
         store = LLMSettingsStore(str(self.path))
         store.save("lmstudio", "http://127.0.0.1:1234", "model-a", "")

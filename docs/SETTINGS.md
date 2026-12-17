@@ -4,7 +4,7 @@
 
 - **朋友设定**：朋友名称、你的名称（用户名称）、发送消息快捷键、系统提示词，保存到 `config/friend.json`，立即生效
 - **记忆**：小黑板内容最大长度，保存到 `config/memory.json`，立即生效
-- **LLM 后端**：选择后端、填写地址和密钥、获取模型列表，保存到 `config/llm.json`，立即生效
+- **LLM 后端**：选择后端、填写地址和密钥、获取模型列表，可设置是否允许思考及思考等级（`reasoning_effort`），保存到 `config/llm.json`，立即生效
 - **Embedding / RAG**：配置 Embedding 模型、启停 RAG、维护知识库，写入 `config/llm.json`
 
 > 设置页没有登录鉴权，默认只监听 `127.0.0.1`，不要直接暴露到公网。

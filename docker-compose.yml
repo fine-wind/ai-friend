@@ -30,7 +30,8 @@ services:
       - ./code:/app/code
       - "./${FRIEND_DIR:-.}/config:/app/config"
       - "./${FRIEND_DIR:-.}/data:/app/data"
-      - "./${FRIEND_DIR:-.}/code:/work"
+      - "./${FRIEND_DIR:-.}/work:/work"
+#      - "D:\workspaces:/work"
 
     # .env 可选，仅在没有已保存配置时生效；不存在时自动忽略
     env_file:

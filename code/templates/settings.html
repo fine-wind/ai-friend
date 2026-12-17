@@ -292,6 +292,7 @@
         }
 
         .checkbox input { width: 15px; height: 15px; }
+        select:disabled { opacity: 0.55; }
 
         .btn {
             border: none;
@@ -521,6 +522,25 @@
                     <p class="hint" id="modelHint">Ollama / LM Studio 留空时会自动选择第一个模型；OpenAI 兼容接口必须指定模型。</p>
                 </div>
 
+                <div class="field">
+                    <label class="checkbox">
+                        <input type="checkbox" id="thinkingEnabled" checked>
+                        允许模型思考
+                    </label>
+                    <p class="hint">取消勾选后请求会带 <code>reasoning_effort: "none"</code>，让模型关闭思考。</p>
+                </div>
+
+                <div class="field">
+                    <label for="thinkingLevel">思考等级</label>
+                    <select id="thinkingLevel">
+                        <option value="default">默认（不指定，由模型决定）</option>
+                        <option value="low">低（low）</option>
+                        <option value="high">高（high）</option>
+                        <option value="xhigh">最高（xhigh）</option>
+                    </select>
+                    <p class="hint">通过请求的 <code>reasoning_effort</code> 发送；实际支持哪些等级取决于模型，例如 Qwen4 支持 low / high / xhigh。</p>
+                </div>
+
                 <div class="actions">
                     <button class="btn primary" id="saveBtn" type="button">保存并应用</button>
                     <button class="btn danger" id="clearBtn" type="button">清除配置</button>
@@ -592,6 +612,8 @@
         const apiKeyInput = document.getElementById('apiKey');
         const clearKeyCheckbox = document.getElementById('clearKey');
         const modelInput = document.getElementById('model');
+        const thinkingEnabledCheckbox = document.getElementById('thinkingEnabled');
+        const thinkingLevelSelect = document.getElementById('thinkingLevel');
         const modelList = document.getElementById('modelList');
         const backendHint = document.getElementById('backendHint');
         const keyHint = document.getElementById('keyHint');
@@ -701,6 +723,10 @@
             }
         }
 
+        function updateThinkingUi() {
+            thinkingLevelSelect.disabled = !thinkingEnabledCheckbox.checked;
+        }
+
         async function loadConfig() {
             try {
                 const data = await requestJson('/api/llm/config');
@@ -715,6 +741,9 @@
                 previousBackend = null;
                 baseUrlInput.value = config.base_url || (current && current.base_url) || '';
                 modelInput.value = config.model || (current && current.model_path) || '';
+                thinkingEnabledCheckbox.checked = config.thinking_enabled !== false;
+                thinkingLevelSelect.value = config.thinking_level || 'default';
+                updateThinkingUi();
 
                 if (apiKeyInput.value === '' && config.api_key_set) {
                     apiKeyInput.placeholder = '已保存密钥，留空保持不变';
@@ -808,7 +837,9 @@
                         base_url: baseUrl,
                         model: model,
                         api_key: apiKeyInput.value.trim(),
-                        clear_api_key: clearKeyCheckbox.checked
+                        clear_api_key: clearKeyCheckbox.checked,
+                        thinking_enabled: thinkingEnabledCheckbox.checked,
+                        thinking_level: thinkingLevelSelect.value
                     })
                 });
                 if (!data.success) {
@@ -1253,6 +1284,7 @@
             modelList.innerHTML = '';
             clearStatus();
         });
+        thinkingEnabledCheckbox.addEventListener('change', updateThinkingUi);
         fetchBtn.addEventListener('click', fetchModels);
         saveBtn.addEventListener('click', saveConfig);
         clearBtn.addEventListener('click', clearConfig);

@@ -13,6 +13,8 @@ LLM 适配器 - 支持 Ollama、LM Studio 以及任意 OpenAI 兼容接口（Dee
     AIFRIEND_API_KEY=API Key（可选，本地无鉴权服务可省略）
     AIFRIEND_OLLAMA_URL=Ollama 地址，默认 http://localhost:11434
     AIFRIEND_LMSTUDIO_URL=LM Studio 地址，默认 http://127.0.0.1:1234
+    AIFRIEND_THINKING_ENABLED=on|off（不设置时允许思考；off 会发送 reasoning_effort=none）
+    AIFRIEND_THINKING_LEVEL=default|low|high|xhigh（默认 default，不指定等级）
 
 也可以把上述配置写在项目根目录的 .env 文件中，系统环境变量优先。
 """
@@ -31,6 +33,13 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
+from ..core.cancellation import GenerationCancelled
+from ..core.llm_settings import (
+    DEFAULT_THINKING_LEVEL,
+    THINKING_EFFORT_LEVELS,
+    coerce_bool,
+    normalize_thinking_level,
+)
 from ..core.logging_utils import elapsed_ms, get_logger, preview
 
 CONNECT_TIMEOUT = 2.0      # 探测本地服务超时（秒）
@@ -104,7 +113,7 @@ def _payload_summary(payload: Optional[Dict[str, Any]]) -> str:
     if not isinstance(payload, dict):
         return ""
     parts: List[str] = []
-    for key in ("model", "stream", "max_tokens", "temperature"):
+    for key in ("model", "stream", "max_tokens", "temperature", "reasoning_effort"):
         if key in payload:
             parts.append(f"{key}={payload[key]}")
     for key in ("messages", "tools", "input"):
@@ -337,8 +346,11 @@ def _iter_sse_data(
     payload: Dict[str, Any],
     headers: Optional[Dict[str, str]],
     timeout: float,
+    cancel_event: Optional[Any] = None,
 ) -> Iterator[str]:
     """逐行读取 SSE 响应中的 data 内容"""
+    if cancel_event is not None and cancel_event.is_set():
+        raise GenerationCancelled()
     response = _open_request(
         url,
         method="POST",
@@ -346,9 +358,22 @@ def _iter_sse_data(
         headers=headers,
         timeout=timeout,
     )
+    close_response = response.close
+    if cancel_event is not None and cancel_event.is_set():
+        response.close()
+        raise GenerationCancelled()
+    if cancel_event is not None and hasattr(cancel_event, "add_callback"):
+        cancel_event.add_callback(close_response)
     try:
         while True:
-            raw = response.readline()
+            if cancel_event is not None and cancel_event.is_set():
+                raise GenerationCancelled()
+            try:
+                raw = response.readline()
+            except Exception as exc:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise GenerationCancelled() from exc
+                raise
             if not raw:
                 break
             line = raw.decode("utf-8", errors="replace").strip()
@@ -357,7 +382,16 @@ def _iter_sse_data(
             data = line[5:].strip()
             if data:
                 yield data
+    except GenerationCancelled:
+        raise
+    except Exception as exc:
+        # 用户取消时会直接关闭连接，读取报错应视为正常停止
+        if cancel_event is not None and cancel_event.is_set():
+            raise GenerationCancelled() from exc
+        raise
     finally:
+        if cancel_event is not None and hasattr(cancel_event, "remove_callback"):
+            cancel_event.remove_callback(close_response)
         response.close()
 
 
@@ -559,6 +593,8 @@ def _stream_openai_chat(
     *,
     temperature: float = 0.7,
     max_tokens: Optional[int] = None,
+    reasoning_effort: Optional[str] = None,
+    cancel_event: Optional[Any] = None,
 ) -> Iterator[Dict[str, Any]]:
     """调用 OpenAI 兼容的流式对话接口，产出 reasoning / text / tool_calls 事件
 
@@ -582,6 +618,8 @@ def _stream_openai_chat(
     }
     if max_tokens is not None:
         payload["max_tokens"] = max_tokens
+    if reasoning_effort:
+        payload["reasoning_effort"] = reasoning_effort
     if tools:
         payload["tools"] = tools
         payload["tool_choice"] = "auto"
@@ -594,10 +632,11 @@ def _stream_openai_chat(
     reasoning_parts_all: List[str] = []
     content_filter = _DSMLContentFilter()
     logger.info(
-        "模型流式请求 -> model=%s messages=%d tools=%d",
+        "模型流式请求 -> model=%s messages=%d tools=%d reasoning_effort=%s",
         model,
         len(messages),
         len(tools or []),
+        reasoning_effort or "默认",
     )
 
     for data in _iter_sse_data(
@@ -605,7 +644,10 @@ def _stream_openai_chat(
         payload,
         _auth_headers(api_key),
         GENERATE_TIMEOUT,
+        cancel_event=cancel_event,
     ):
+        if cancel_event is not None and cancel_event.is_set():
+            raise GenerationCancelled()
         if data == "[DONE]":
             break
         try:
@@ -677,6 +719,8 @@ def _stream_openai_chat(
         if reasoning:
             reasoning_chars += len(reasoning)
             reasoning_parts_all.append(reasoning)
+            if cancel_event is not None and cancel_event.is_set():
+                raise GenerationCancelled()
             yield {
                 "type": "reasoning",
                 "text": reasoning,
@@ -688,6 +732,8 @@ def _stream_openai_chat(
             for piece in content_filter.feed(text):
                 if not piece:
                     continue
+                if cancel_event is not None and cancel_event.is_set():
+                    raise GenerationCancelled()
                 text_chars += len(piece)
                 text_parts_all.append(piece)
                 yield {"type": "text", "text": piece}
@@ -717,6 +763,8 @@ def _stream_openai_chat(
     for piece in content_filter.finish():
         if not piece:
             continue
+        if cancel_event is not None and cancel_event.is_set():
+            raise GenerationCancelled()
         text_chars += len(piece)
         text_parts_all.append(piece)
         yield {"type": "text", "text": piece}
@@ -902,13 +950,31 @@ class LLMAdapter(ABC):
 
     kind = "base"
 
-    def __init__(self, model_path: str, max_tokens: int = 4096, temperature: float = 0.7):
+    def __init__(
+        self,
+        model_path: str,
+        max_tokens: int = 4096,
+        temperature: float = 0.7,
+        *,
+        thinking_enabled: Any = True,
+        thinking_level: Any = DEFAULT_THINKING_LEVEL,
+    ):
         self.model_path = model_path
         self.max_tokens = max_tokens
         self.temperature = temperature
+        self.thinking_enabled = coerce_bool(thinking_enabled, True)
+        self.thinking_level = normalize_thinking_level(thinking_level)
         self._context_window: Optional[int] = None
         self._context_window_at = 0.0
         self._context_window_error_logged = False
+
+    def reasoning_effort(self) -> Optional[str]:
+        """转换为请求里的 reasoning_effort；默认不传，交给模型自行决定。"""
+        if not self.thinking_enabled:
+            return "none"
+        if self.thinking_level in THINKING_EFFORT_LEVELS:
+            return self.thinking_level
+        return None
 
     @abstractmethod
     def generate(self, prompt: str, history: Optional[List[Dict]] = None) -> str:
@@ -924,8 +990,11 @@ class LLMAdapter(ABC):
         self,
         messages: List[Dict[str, Any]],
         tools: Optional[List[Dict[str, Any]]] = None,
+        cancel_event: Optional[Any] = None,
     ) -> Iterator[Dict[str, Any]]:
         """兼容只实现 generate 的旧适配器：退化为一次性文本输出"""
+        if cancel_event is not None and cancel_event.is_set():
+            raise GenerationCancelled()
         prompt = ""
         history: List[Dict[str, Any]] = []
         if messages and messages[-1].get("role") == "user":
@@ -935,6 +1004,8 @@ class LLMAdapter(ABC):
             history = list(messages)
 
         content = self.generate(prompt, history)
+        if cancel_event is not None and cancel_event.is_set():
+            raise GenerationCancelled()
         if content:
             yield {"type": "text", "text": str(content)}
 
@@ -982,6 +1053,9 @@ class LLMAdapter(ABC):
             "max_tokens": self.max_tokens,
             "temperature": self.temperature,
             "context_window": self._context_window,
+            "thinking_enabled": self.thinking_enabled,
+            "thinking_level": self.thinking_level,
+            "reasoning_effort": self.reasoning_effort(),
         }
 
 
@@ -990,8 +1064,19 @@ class OllamaAdapter(LLMAdapter):
 
     kind = "ollama"
 
-    def __init__(self, model_path: str = "", url: Optional[str] = None):
-        super().__init__(model_path or "")
+    def __init__(
+        self,
+        model_path: str = "",
+        url: Optional[str] = None,
+        *,
+        thinking_enabled: Any = True,
+        thinking_level: Any = DEFAULT_THINKING_LEVEL,
+    ):
+        super().__init__(
+            model_path or "",
+            thinking_enabled=thinking_enabled,
+            thinking_level=thinking_level,
+        )
         self.url = (url or _env("AIFRIEND_OLLAMA_URL", DEFAULT_OLLAMA_URL) or "").rstrip("/")
         self._explicit_model = bool(model_path)
         self._models: Optional[List[str]] = None
@@ -1052,15 +1137,24 @@ class OllamaAdapter(LLMAdapter):
         messages = _history_to_messages(history)
         messages.append({"role": "user", "content": prompt})
 
+        payload: Dict[str, Any] = {
+            "model": model,
+            "messages": messages,
+            "stream": False,
+            "options": {"temperature": self.temperature},
+        }
+        if not self.thinking_enabled:
+            payload["think"] = False
+        elif self.thinking_level in THINKING_EFFORT_LEVELS:
+            # Ollama 的原生 /api/chat 只识别 low / medium / high（或布尔值）
+            payload["think"] = (
+                "high" if self.thinking_level == "xhigh" else self.thinking_level
+            )
+
         data = _http_json(
             f"{self.url}/api/chat",
             method="POST",
-            payload={
-                "model": model,
-                "messages": messages,
-                "stream": False,
-                "options": {"temperature": self.temperature},
-            },
+            payload=payload,
             timeout=GENERATE_TIMEOUT,
         )
         content = data.get("message", {}).get("content", "") if isinstance(data, dict) else ""
@@ -1072,6 +1166,7 @@ class OllamaAdapter(LLMAdapter):
         self,
         messages: List[Dict[str, Any]],
         tools: Optional[List[Dict[str, Any]]] = None,
+        cancel_event: Optional[Any] = None,
     ) -> Iterator[Dict[str, Any]]:
         # 流式与工具调用走 Ollama 的 OpenAI 兼容端点（/v1/chat/completions）
         model = self._resolve_model()
@@ -1082,6 +1177,8 @@ class OllamaAdapter(LLMAdapter):
             messages,
             tools,
             temperature=self.temperature,
+            reasoning_effort=self.reasoning_effort(),
+            cancel_event=cancel_event,
         )
 
     def embed(self, texts: List[str], model: Optional[str] = None) -> List[List[float]]:
@@ -1093,8 +1190,19 @@ class LMStudioAdapter(LLMAdapter):
 
     kind = "lmstudio"
 
-    def __init__(self, model_path: str = "", url: Optional[str] = None):
-        super().__init__(model_path or "")
+    def __init__(
+        self,
+        model_path: str = "",
+        url: Optional[str] = None,
+        *,
+        thinking_enabled: Any = True,
+        thinking_level: Any = DEFAULT_THINKING_LEVEL,
+    ):
+        super().__init__(
+            model_path or "",
+            thinking_enabled=thinking_enabled,
+            thinking_level=thinking_level,
+        )
         self.url = (url or _env("AIFRIEND_LMSTUDIO_URL", DEFAULT_LMSTUDIO_URL) or "").rstrip("/")
         self._explicit_model = bool(model_path)
         self._models: Optional[List[str]] = None
@@ -1161,6 +1269,11 @@ class LMStudioAdapter(LLMAdapter):
                 "temperature": self.temperature,
                 "max_tokens": self.max_tokens,
                 "stream": False,
+                **(
+                    {"reasoning_effort": self.reasoning_effort()}
+                    if self.reasoning_effort()
+                    else {}
+                ),
             },
             timeout=GENERATE_TIMEOUT,
         )
@@ -1173,6 +1286,7 @@ class LMStudioAdapter(LLMAdapter):
         self,
         messages: List[Dict[str, Any]],
         tools: Optional[List[Dict[str, Any]]] = None,
+        cancel_event: Optional[Any] = None,
     ) -> Iterator[Dict[str, Any]]:
         model = self._resolve_model()
         yield from _stream_openai_chat(
@@ -1183,6 +1297,8 @@ class LMStudioAdapter(LLMAdapter):
             tools,
             temperature=self.temperature,
             max_tokens=self.max_tokens,
+            reasoning_effort=self.reasoning_effort(),
+            cancel_event=cancel_event,
         )
 
     def embed(self, texts: List[str], model: Optional[str] = None) -> List[List[float]]:
@@ -1197,8 +1313,20 @@ class OpenAICompatibleAdapter(LLMAdapter):
 
     kind = "openai"
 
-    def __init__(self, model_path: str, base_url: str, api_key: str):
-        super().__init__(model_path)
+    def __init__(
+        self,
+        model_path: str,
+        base_url: str,
+        api_key: str,
+        *,
+        thinking_enabled: Any = True,
+        thinking_level: Any = DEFAULT_THINKING_LEVEL,
+    ):
+        super().__init__(
+            model_path,
+            thinking_enabled=thinking_enabled,
+            thinking_level=thinking_level,
+        )
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
 
@@ -1241,6 +1369,11 @@ class OpenAICompatibleAdapter(LLMAdapter):
                 "temperature": self.temperature,
                 "max_tokens": self.max_tokens,
                 "stream": False,
+                **(
+                    {"reasoning_effort": self.reasoning_effort()}
+                    if self.reasoning_effort()
+                    else {}
+                ),
             },
             headers=self._headers(),
             timeout=GENERATE_TIMEOUT,
@@ -1254,6 +1387,7 @@ class OpenAICompatibleAdapter(LLMAdapter):
         self,
         messages: List[Dict[str, Any]],
         tools: Optional[List[Dict[str, Any]]] = None,
+        cancel_event: Optional[Any] = None,
     ) -> Iterator[Dict[str, Any]]:
         if not self.can_use():
             raise RuntimeError(
@@ -1267,6 +1401,8 @@ class OpenAICompatibleAdapter(LLMAdapter):
             tools,
             temperature=self.temperature,
             max_tokens=self.max_tokens,
+            reasoning_effort=self.reasoning_effort(),
+            cancel_event=cancel_event,
         )
 
     def embed(self, texts: List[str], model: Optional[str] = None) -> List[List[float]]:
@@ -1281,6 +1417,8 @@ def find_available_local_model(
     base_url: Optional[str] = None,
     api_key: Optional[str] = None,
     allow_env: bool = True,
+    thinking_enabled: Optional[bool] = None,
+    thinking_level: Optional[str] = None,
 ) -> Optional[LLMAdapter]:
     """按配置和可用性选择 LLM 适配器。
 
@@ -1293,6 +1431,10 @@ def find_available_local_model(
         model = model or _env("AIFRIEND_MODEL")
         base_url = base_url or _env("AIFRIEND_BASE_URL")
         api_key = api_key or _env("AIFRIEND_API_KEY")
+        if thinking_enabled is None and _env("AIFRIEND_THINKING_ENABLED") is not None:
+            thinking_enabled = coerce_bool(_env("AIFRIEND_THINKING_ENABLED"), True)
+        if thinking_level is None:
+            thinking_level = _env("AIFRIEND_THINKING_LEVEL")
     else:
         backend = backend or "auto"
         model = model or ""
@@ -1300,20 +1442,32 @@ def find_available_local_model(
         api_key = api_key or ""
 
     backend = backend.strip().lower().replace("-", "").replace("_", "")
+    thinking_enabled = coerce_bool(thinking_enabled, True)
+    thinking_level = normalize_thinking_level(thinking_level)
 
     if backend in ("rule", "rules", "offline", "builtin", "none"):
         print("内置规则引擎已移除，请配置 Ollama、LM Studio 或 OpenAI 兼容接口")
         return None
 
     if backend == "ollama":
-        adapter = OllamaAdapter(model_path=model or "", url=base_url)
+        adapter = OllamaAdapter(
+            model_path=model or "",
+            url=base_url,
+            thinking_enabled=thinking_enabled,
+            thinking_level=thinking_level,
+        )
         if adapter.can_use():
             return adapter
         print("未连接到 Ollama：请确认 Ollama 已启动且至少安装了一个模型")
         return None
 
     if backend == "lmstudio":
-        adapter = LMStudioAdapter(model_path=model or "", url=base_url)
+        adapter = LMStudioAdapter(
+            model_path=model or "",
+            url=base_url,
+            thinking_enabled=thinking_enabled,
+            thinking_level=thinking_level,
+        )
         if adapter.can_use():
             return adapter
         print("未连接到 LM Studio：请确认本地服务器已开启并加载了模型")
@@ -1324,23 +1478,43 @@ def find_available_local_model(
             print("OpenAI 兼容接口配置不完整：需要 AIFRIEND_BASE_URL 和 AIFRIEND_MODEL"
                   "（本地无鉴权服务可省略 API Key）")
             return None
-        return OpenAICompatibleAdapter(model, base_url, api_key or "")
+        return OpenAICompatibleAdapter(
+            model,
+            base_url,
+            api_key or "",
+            thinking_enabled=thinking_enabled,
+            thinking_level=thinking_level,
+        )
 
     if backend != "auto":
         print(f"未知的 LLM 后端：{backend}，将使用自动探测")
 
     # auto: 本地 Ollama -> 本地 LM Studio -> 已配置的 OpenAI 兼容接口
     # 自动探测时只使用各自的专用地址变量，避免把 OpenAI 的 base_url 误当成 Ollama 地址
-    ollama = OllamaAdapter(model_path=model or "")
+    ollama = OllamaAdapter(
+        model_path=model or "",
+        thinking_enabled=thinking_enabled,
+        thinking_level=thinking_level,
+    )
     if ollama.can_use():
         return ollama
 
-    lmstudio = LMStudioAdapter(model_path=model or "")
+    lmstudio = LMStudioAdapter(
+        model_path=model or "",
+        thinking_enabled=thinking_enabled,
+        thinking_level=thinking_level,
+    )
     if lmstudio.can_use():
         return lmstudio
 
     if base_url and model:
-        return OpenAICompatibleAdapter(model, base_url, api_key or "")
+        return OpenAICompatibleAdapter(
+            model,
+            base_url,
+            api_key or "",
+            thinking_enabled=thinking_enabled,
+            thinking_level=thinking_level,
+        )
 
     return None
 

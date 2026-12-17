@@ -10,6 +10,8 @@ LLM 后端配置的持久化
       "api_key": "",
       "embedding_model": "",
       "rag_enabled": false,
+      "thinking_enabled": true,
+      "thinking_level": "default",
       "updated_at": "2026-12-11T15:39:02"
     }
 
@@ -26,6 +28,31 @@ from .storage import read_json, write_json
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG_PATH = PROJECT_ROOT / "config" / "llm.json"
 ALLOWED_BACKENDS = ("ollama", "lmstudio", "openai")
+THINKING_LEVELS = ("default", "low", "high", "xhigh")
+THINKING_EFFORT_LEVELS = ("low", "high", "xhigh")
+DEFAULT_THINKING_LEVEL = "default"
+
+
+def normalize_thinking_level(value: Any, default: str = DEFAULT_THINKING_LEVEL) -> str:
+    """把思考等级归一化为受支持的取值，无效时返回默认值。"""
+    level = str(value or "").strip().lower()
+    return level if level in THINKING_LEVELS else default
+
+
+def coerce_bool(value: Any, default: bool = False) -> bool:
+    """兼容 JSON 布尔值和配置文件里常见的字符串写法。"""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in ("1", "true", "yes", "on"):
+            return True
+        if text in ("0", "false", "no", "off"):
+            return False
+        return default
+    if value is None:
+        return default
+    return bool(value)
 
 
 class LLMSettingsStore:
@@ -58,6 +85,8 @@ class LLMSettingsStore:
             "api_key": str(raw.get("api_key") or "").strip(),
             "embedding_model": str(raw.get("embedding_model") or "").strip(),
             "rag_enabled": bool(raw.get("rag_enabled", False)),
+            "thinking_enabled": coerce_bool(raw.get("thinking_enabled"), True),
+            "thinking_level": normalize_thinking_level(raw.get("thinking_level")),
             "updated_at": str(raw.get("updated_at") or ""),
         }
         return self.data
@@ -75,6 +104,8 @@ class LLMSettingsStore:
         api_key: str = "",
         embedding_model: Optional[str] = None,
         rag_enabled: Optional[bool] = None,
+        thinking_enabled: Optional[bool] = None,
+        thinking_level: Optional[str] = None,
     ) -> Dict[str, Any]:
         """保存配置（原子写入，POSIX 下尝试权限 600）"""
         backend = (backend or "").strip().lower()
@@ -85,6 +116,17 @@ class LLMSettingsStore:
             embedding_model = self.data.get("embedding_model", "")
         if rag_enabled is None:
             rag_enabled = bool(self.data.get("rag_enabled", False))
+        if thinking_enabled is None:
+            thinking_enabled = bool(self.data.get("thinking_enabled", True))
+
+        if thinking_level is None:
+            level = normalize_thinking_level(self.data.get("thinking_level"))
+        else:
+            level = str(thinking_level).strip().lower()
+            if level not in THINKING_LEVELS:
+                raise ValueError(
+                    "思考等级必须是 " + "、".join(THINKING_LEVELS)
+                )
 
         data = {
             "backend": backend,
@@ -93,6 +135,8 @@ class LLMSettingsStore:
             "api_key": (api_key or "").strip(),
             "embedding_model": (embedding_model or "").strip(),
             "rag_enabled": bool(rag_enabled),
+            "thinking_enabled": bool(thinking_enabled),
+            "thinking_level": level,
             "updated_at": datetime.now().isoformat(),
         }
         return self._write_data(data)
@@ -116,6 +160,8 @@ class LLMSettingsStore:
             "api_key_set": bool(self.data.get("api_key")),
             "embedding_model": self.data.get("embedding_model", ""),
             "rag_enabled": bool(self.data.get("rag_enabled", False)),
+            "thinking_enabled": bool(self.data.get("thinking_enabled", True)),
+            "thinking_level": normalize_thinking_level(self.data.get("thinking_level")),
         }
 
     def get_api_key(self) -> str:
@@ -132,6 +178,10 @@ class LLMSettingsStore:
             "llm_api_key": self.data.get("api_key", ""),
             "embedding_model": self.data.get("embedding_model", ""),
             "rag_enabled": bool(self.data.get("rag_enabled", False)),
+            "llm_thinking_enabled": bool(self.data.get("thinking_enabled", True)),
+            "llm_thinking_level": normalize_thinking_level(
+                self.data.get("thinking_level")
+            ),
             "llm_use_env": False,
         }
 

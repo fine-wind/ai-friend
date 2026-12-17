@@ -167,6 +167,18 @@ class WebAPITestCase(unittest.TestCase):
         self.assertIn('href="/planner"', text)
         self.assertIn('id="queuePanel"', text)
         self.assertIn('id="queueInput"', text)
+        self.assertIn('id="queueSendBtn"', text)
+        self.assertIn('id="attachBtn"', text)
+        self.assertIn('id="fileInput"', text)
+        self.assertIn('id="attachmentBar"', text)
+        self.assertIn('id="sendBtn"', text)
+        self.assertIn('id="stopBtn"', text)
+        self.assertIn('data-mode="send"', text)
+        self.assertIn("stopActiveTurn", text)
+        self.assertIn("interjectQueuedMessage", text)
+        self.assertIn("queueSendBtn.disabled = false", text)
+        self.assertIn("retryLastMessage", text)
+        self.assertIn("context_usage", text)
         self.assertIn('id="newConversationBtn"', text)
         self.assertIn('点击开启新会话', text)
 
@@ -256,6 +268,43 @@ class WebAPITestCase(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertFalse(data["success"])
 
+    def test_save_llm_config_persists_thinking_settings(self):
+        adapter = StaticAdapter()
+        with patch.object(
+            web_interface._friend, "configure_llm", return_value=adapter
+        ) as configure:
+            status, data = self._post(
+                "/api/llm/config",
+                {
+                    "backend": "openai",
+                    "base_url": "http://127.0.0.1:9999",
+                    "model": "m1",
+                    "thinking_enabled": False,
+                    "thinking_level": "xhigh",
+                },
+            )
+
+        self.assertEqual(status, 200)
+        self.assertTrue(data["success"])
+        kwargs = configure.call_args.kwargs
+        self.assertFalse(kwargs["thinking_enabled"])
+        self.assertEqual(kwargs["thinking_level"], "xhigh")
+        self.assertFalse(data["config"]["thinking_enabled"])
+        self.assertEqual(data["config"]["thinking_level"], "xhigh")
+
+    def test_save_llm_config_rejects_invalid_thinking_level(self):
+        status, data = self._post(
+            "/api/llm/config",
+            {
+                "backend": "openai",
+                "base_url": "http://127.0.0.1:9999",
+                "model": "m1",
+                "thinking_level": "medium",
+            },
+        )
+        self.assertEqual(status, 400)
+        self.assertFalse(data["success"])
+
     def test_clear_llm_config(self):
         web_interface._settings.save("openai", "http://127.0.0.1:9999", "m1", "k")
         config_path = web_interface._settings.config_path
@@ -303,7 +352,7 @@ class WebAPITestCase(unittest.TestCase):
         self.assertIn("旧消息", contents)
         self.assertIn("/new", contents)
 
-    def test_new_conversation_endpoint_backs_up_and_returns_summary(self):
+    def test_new_conversation_endpoint_backs_up_and_returns_immediately(self):
         web_interface._friend.memory.append_message("user", "旧消息")
         before = web_interface._friend.memory.get_session()["id"]
 
@@ -311,10 +360,14 @@ class WebAPITestCase(unittest.TestCase):
 
         self.assertEqual(status, 200)
         self.assertTrue(data["success"])
+        self.assertTrue(data["summary_pending"])
         self.assertIn("已备份旧对话", data["message"])
+        self.assertIn("后台总结", data["message"])
         self.assertTrue(Path(data["backup"]).is_file())
         self.assertNotEqual(web_interface._friend.memory.get_session()["id"], before)
         self.assertEqual(web_interface._friend.memory.get_recent_history(0), [])
+        self.assertTrue(web_interface._friend.wait_for_wrapups(5))
+        self.assertIsNotNone(web_interface._friend.get_last_wrapup_result())
 
     def test_chat_rejects_empty_message(self):
         status, data = self._post("/api/chat", {"message": "   "})
@@ -370,6 +423,7 @@ class WebAPITestCase(unittest.TestCase):
         adapter = SlowAdapter()
         web_interface._friend.llm_adapter = adapter
         first_result = {}
+        second_result = {}
 
         def consume_first():
             request = urllib.request.Request(
@@ -388,7 +442,8 @@ class WebAPITestCase(unittest.TestCase):
         status, data = self._get_json("/api/chat/status")
         self.assertEqual(status, 200)
         self.assertTrue(data["active"])
-        self.assertTrue(data["turn_id"])
+        first_turn_id = data["turn_id"]
+        self.assertTrue(first_turn_id)
 
         resume_result = {}
 
@@ -401,18 +456,47 @@ class WebAPITestCase(unittest.TestCase):
         resume_thread = threading.Thread(target=consume_resume)
         resume_thread.start()
 
-        status, data = self._post("/api/chat/stream", {"message": "第二句"})
-        self.assertEqual(status, 409)
-        self.assertTrue(data["busy"])
+        def consume_second():
+            request = urllib.request.Request(
+                self.base + "/api/chat/stream",
+                data=json.dumps({"message": "第二句"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(request, timeout=10) as response:
+                second_result["status"] = response.status
+                second_result["body"] = response.read().decode("utf-8")
+
+        second_thread = threading.Thread(target=consume_second)
+        second_thread.start()
+
+        # 回复中直接发送会取消旧轮次并开启新轮次（插话），不再返回 409
+        deadline = time.time() + 5
+        second_turn_id = None
+        while time.time() < deadline:
+            status, data = self._get_json("/api/chat/status")
+            if data.get("active") and data.get("turn_id") != first_turn_id:
+                second_turn_id = data.get("turn_id")
+                break
+            time.sleep(0.05)
+        self.assertTrue(second_turn_id)
 
         adapter.release.set()
         first_thread.join(timeout=10)
         resume_thread.join(timeout=10)
+        second_thread.join(timeout=10)
 
-        self.assertIn("慢回复", first_result["body"])
-        self.assertIn("done", first_result["body"])
-        self.assertIn("慢回复", resume_result["body"])
-        self.assertIn("done", resume_result["body"])
+        self.assertIn("cancelled", first_result["body"])
+        self.assertIn("cancelled", resume_result["body"])
+        self.assertEqual(second_result.get("status"), 200)
+        self.assertIn("慢回复", second_result["body"])
+        self.assertIn("done", second_result["body"])
+        contents = [
+            entry.get("content")
+            for entry in web_interface._friend.memory.get_visible_history(0)
+        ]
+        self.assertIn("第一句", contents)
+        self.assertIn("第二句", contents)
 
         status, data = self._get_json("/api/chat/status")
         self.assertFalse(data["active"])

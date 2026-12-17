@@ -26,6 +26,11 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .distill_store import DistillStore
+from .attachments import (
+    MAX_ATTACHMENT_BYTES,
+    attachment_kind,
+    guess_attachment_mime,
+)
 from .logging_utils import elapsed_ms, get_logger, preview
 from .memory import MemoryManager
 
@@ -37,6 +42,7 @@ DELEGATE_TOOL_NAME = "delegate_task"
 ASK_TOOL_NAME = "ask_user"
 DISTILL_TOOL_NAME = "distill"
 READ_DISTILL_TOOL_NAME = "read_distill"
+VIEW_IMAGE_TOOL_NAME = "view_image"
 
 DISTILL_DEFAULT_KEEP_LATEST = 4
 SEARCH_RESULT_CONTENT_LIMIT = 1000
@@ -124,6 +130,7 @@ class ToolRegistry:
         blackboard: Optional[Any] = None,
         llm_provider: Optional[Callable[[], Optional[Any]]] = None,
         distill_store: Optional[Any] = None,
+        attachments: Optional[Any] = None,
     ) -> None:
         self.memory = memory
         self.rag = rag
@@ -133,6 +140,7 @@ class ToolRegistry:
         self.blackboard = blackboard
         # 返回当前 LLM 适配器的回调，供需要调用模型的工具使用。
         self.llm_provider = llm_provider
+        self.attachments = attachments
         if distill_store is not None:
             self.distill_store = distill_store
         else:
@@ -362,6 +370,19 @@ class ToolRegistry:
                     ["path"],
                 ),
                 _tool(
+                    "view_image",
+                    "直接查看工作空间里的图片（截图、照片等）。"
+                    "调用后图片会直接作为视觉输入给你，能自己看到图片内容；"
+                    "需要查看屏幕截图或图片时优先调用它，不要先用 OCR 文本代替。",
+                    {
+                        "path": {
+                            "type": "string",
+                            "description": "图片路径，相对于工作空间根目录",
+                        },
+                    },
+                    ["path"],
+                ),
+                _tool(
                     "write_file",
                     "把内容写入工作空间文件；默认不覆盖已存在的文件。",
                     {
@@ -427,6 +448,7 @@ class ToolRegistry:
             handlers={
                 "list_files": self._list_files,
                 "read_file": self._read_file,
+                "view_image": self._view_image,
                 "write_file": self._write_file,
                 "edit_file": self._edit_file,
                 "run_command": self._run_command,
@@ -1241,6 +1263,40 @@ class ToolRegistry:
             path=str(arguments.get("path") or ""),
             max_chars=arguments.get("max_chars", 20000),
         )
+
+    def _view_image(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        """读取工作空间图片并保存为附件，供 AIFriend 注入下一轮模型请求。"""
+        workspace = self._workspace()
+        if self.attachments is None:
+            return {"ok": False, "error": "附件存储未启用，无法查看图片"}
+        path = str(arguments.get("path") or "").strip()
+        if not path:
+            return {"ok": False, "error": "缺少图片路径"}
+        target = workspace.resolve(path)
+        if not target.exists() or not target.is_file():
+            return {"ok": False, "error": f"图片不存在：{path}"}
+        try:
+            data = target.read_bytes()
+        except OSError as e:
+            return {"ok": False, "error": f"读取图片失败：{e}"}
+        if len(data) > MAX_ATTACHMENT_BYTES:
+            return {
+                "ok": False,
+                "error": (
+                    f"图片过大（最多 {MAX_ATTACHMENT_BYTES // (1024 * 1024)} MB）"
+                ),
+            }
+        mime = guess_attachment_mime(target.name)
+        if attachment_kind(target.name, mime) != "image":
+            return {"ok": False, "error": f"不是图片文件：{path}"}
+        meta = self.attachments.save(target.name, mime, data)
+        public = self.attachments.public(meta)
+        return {
+            "ok": True,
+            "path": workspace.relative(target),
+            "attachment": public,
+            "note": "直接识别图片内容，根据情况自主区分是否需要详细描述。",
+        }
 
     def _write_file(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         return self._workspace().write_file(

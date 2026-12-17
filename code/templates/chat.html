@@ -295,8 +295,6 @@
             min-width: 0;
             overflow: hidden;
             white-space: nowrap;
-            text-overflow: ellipsis;
-            direction: rtl;
             text-align: left;
             opacity: 0.78;
         }
@@ -336,6 +334,19 @@
 
         .tool-group[open] > summary::before {
             content: '▾';
+        }
+
+        .tool-group > summary::after {
+            content: '点击展开';
+            margin-left: auto;
+            font-size: 0.7rem;
+            color: #8a94b8;
+            opacity: 0.8;
+            flex-shrink: 0;
+        }
+
+        .tool-group[open] > summary::after {
+            content: '点击收起';
         }
 
         .tool-group-body {
@@ -495,6 +506,67 @@
             border-top: 1px solid rgba(0, 0, 0, 0.1);
         }
 
+        .message .interrupted-note {
+            display: inline-block;
+            margin-top: 6px;
+            padding: 2px 8px;
+            border-radius: 999px;
+            background: rgba(160, 174, 192, 0.18);
+            color: #718096;
+            font-size: 0.72rem;
+        }
+
+        .message-attachments {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            margin-top: 8px;
+        }
+
+        .message-attachments:empty {
+            display: none;
+        }
+
+        .message-attachment-image {
+            display: block;
+            max-width: min(320px, 100%);
+            max-height: 260px;
+            border-radius: 12px;
+            object-fit: contain;
+            background: rgba(0, 0, 0, 0.08);
+        }
+
+        .message-attachment-media {
+            display: block;
+            width: min(360px, 100%);
+            max-width: 100%;
+            border-radius: 12px;
+        }
+
+        .message-attachment-file {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            max-width: 100%;
+            padding: 8px 11px;
+            border-radius: 10px;
+            background: rgba(255, 255, 255, 0.16);
+            color: inherit;
+            text-decoration: none;
+            font-size: 0.84rem;
+            word-break: break-all;
+        }
+
+        .message.user .message-attachment-file {
+            background: rgba(255, 255, 255, 0.22);
+            color: white;
+        }
+
+        .message.ai .message-attachment-file {
+            background: rgba(92, 107, 192, 0.1);
+            color: #3b4a9e;
+        }
+
         .reminder-ack {
             margin-top: 8px;
         }
@@ -518,6 +590,30 @@
             cursor: default;
         }
 
+        .retry-bar {
+            margin-top: 8px;
+        }
+
+        .retry-btn {
+            font-size: 0.78rem;
+            padding: 5px 12px;
+            border-radius: 999px;
+            border: 1px solid rgba(92, 107, 192, 0.45);
+            background: rgba(255, 255, 255, 0.9);
+            cursor: pointer;
+            color: #3b4a9e;
+            font-family: inherit;
+        }
+
+        .retry-btn:hover:not(:disabled) {
+            background: #eef2ff;
+        }
+
+        .retry-btn:disabled {
+            opacity: 0.55;
+            cursor: default;
+        }
+
         .message.ai .timestamp {
             color: #718096;
         }
@@ -531,10 +627,131 @@
             backdrop-filter: blur(10px);
             padding: 15px 20px;
             display: flex;
+            flex-direction: column;
+            align-items: stretch;
             gap: 12px;
-            align-items: flex-end;
             flex-shrink: 0;
             border-radius: 24px 24px 0 0;
+        }
+
+        .input-row {
+            display: flex;
+            gap: 12px;
+            align-items: flex-end;
+            min-width: 0;
+        }
+
+        .attach-btn {
+            flex: 0 0 50px;
+            width: 50px;
+            height: 50px;
+            border: none;
+            border-radius: 50%;
+            background: rgba(255, 255, 255, 0.18);
+            color: white;
+            font-size: 1.25rem;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            transition: background 0.2s, transform 0.2s;
+        }
+
+        .attach-btn:hover {
+            background: rgba(255, 255, 255, 0.3);
+            transform: scale(1.04);
+        }
+
+        .attachment-bar {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            padding: 2px 2px 0;
+        }
+
+        .attachment-bar[hidden] {
+            display: none;
+        }
+
+        .attachment-chip {
+            position: relative;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            max-width: min(280px, 100%);
+            padding: 5px 28px 5px 6px;
+            border-radius: 12px;
+            background: rgba(255, 255, 255, 0.92);
+            color: #2d3748;
+            font-size: 0.78rem;
+            box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12);
+        }
+
+        .attachment-chip.is-error {
+            background: #fff5f5;
+            color: #c53030;
+        }
+
+        .attachment-chip-thumb {
+            flex: 0 0 38px;
+            width: 38px;
+            height: 38px;
+            border-radius: 8px;
+            overflow: hidden;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: rgba(92, 107, 192, 0.12);
+            font-size: 1.1rem;
+        }
+
+        .attachment-chip-thumb img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+        }
+
+        .attachment-chip-info {
+            min-width: 0;
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+        }
+
+        .attachment-chip-name {
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            font-weight: 600;
+        }
+
+        .attachment-chip-status {
+            font-size: 0.68rem;
+            color: #718096;
+        }
+
+        .attachment-chip.is-error .attachment-chip-status {
+            color: #c53030;
+        }
+
+        .attachment-chip-remove {
+            position: absolute;
+            top: 4px;
+            right: 4px;
+            width: 20px;
+            height: 20px;
+            border: none;
+            border-radius: 50%;
+            background: rgba(45, 55, 72, 0.1);
+            color: #4a5568;
+            font-size: 0.7rem;
+            line-height: 1;
+            cursor: pointer;
+        }
+
+        .attachment-chip-remove:hover {
+            background: rgba(229, 62, 62, 0.16);
+            color: #c53030;
         }
 
         .input-area textarea {
@@ -604,18 +821,35 @@
             word-break: break-word;
         }
 
-        .queue-text[hidden] {
+        .queue-text[hidden],
+        .queue-attachments[hidden],
+        .queue-actions[hidden],
+        .queue-editor[hidden] {
             display: none;
+        }
+
+        .queue-attachments {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+        }
+
+        .queue-attachment {
+            padding: 2px 8px;
+            border-radius: 999px;
+            background: rgba(92, 107, 192, 0.1);
+            color: #4c5bb0;
+            font-size: 0.72rem;
+            max-width: 100%;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
         }
 
         .queue-actions {
             display: flex;
             justify-content: flex-end;
             gap: 8px;
-        }
-
-        .queue-actions[hidden] {
-            display: none;
         }
 
         .queue-btn {
@@ -645,6 +879,10 @@
             font-weight: 600;
         }
 
+        .queue-btn.primary:hover:not(:disabled) {
+            background: #5a67d8;
+        }
+
         .queue-btn.danger {
             color: #c53030;
         }
@@ -653,10 +891,6 @@
             display: flex;
             flex-direction: column;
             gap: 7px;
-        }
-
-        .queue-editor[hidden] {
-            display: none;
         }
 
         .queue-editor textarea {
@@ -1221,6 +1455,38 @@
             transform: scale(0.95);
         }
 
+        .send-btn.stop {
+            background: #e53e3e;
+            box-shadow: 0 4px 18px rgba(229, 62, 62, 0.36);
+        }
+
+        .send-btn.stop:hover {
+            background: #c53030;
+            box-shadow: 0 5px 20px rgba(229, 62, 62, 0.46);
+        }
+
+        .send-btn:disabled {
+            opacity: 0.55;
+            cursor: default;
+            transform: none;
+        }
+
+        .send-btn[hidden] {
+            display: none;
+        }
+
+        .send-btn.stop-secondary {
+            width: 44px;
+            height: 44px;
+            margin-bottom: 3px;
+            flex: 0 0 44px;
+        }
+
+        .send-btn.stop-secondary svg {
+            width: 20px;
+            height: 20px;
+        }
+
         .send-btn svg {
             width: 24px;
             height: 24px;
@@ -1384,11 +1650,12 @@
         <div class="queue-panel" id="queuePanel" hidden>
             <div class="queue-head">
                 <span class="queue-label">待发送</span>
-                <span id="queueHint">当前回复结束后自动发送</span>
+                <span id="queueHint">点击「发送」立即插话，或等待当前回复结束后自动发送</span>
             </div>
             <div class="queue-text" id="queueText"></div>
+            <div class="queue-attachments" id="queueAttachments" hidden></div>
             <div class="queue-actions" id="queueActions">
-                <button class="queue-btn" id="queueSendBtn" type="button">发送</button>
+                <button class="queue-btn primary" id="queueSendBtn" type="button">发送</button>
                 <button class="queue-btn" id="queueEditBtn" type="button">编辑</button>
                 <button class="queue-btn danger" id="queueCancelBtn" type="button">取消</button>
             </div>
@@ -1404,31 +1671,45 @@
         </div>
 
         <div class="input-area">
-            <textarea id="messageInput" rows="1" placeholder="输入消息… Ctrl+Enter 发送" maxlength="1000"></textarea>
-            <div class="context-meter" id="contextMeter">
-                <button class="context-ring" id="contextRingBtn" type="button"
-                        aria-label="查看上下文情况" aria-expanded="false">
-                    <svg viewBox="0 0 44 44" aria-hidden="true">
-                        <circle class="context-ring-track" cx="22" cy="22" r="18" pathLength="100"></circle>
-                        <circle class="context-ring-fill" id="contextRingFill" cx="22" cy="22" r="18" pathLength="100"></circle>
-                    </svg>
-                    <span class="context-ring-label" id="contextRingLabel">0%</span>
-                </button>
-                <div class="context-popover" id="contextPopover" hidden>
-                    <div class="context-popover-title">上下文情况</div>
-                    <div class="context-popover-total" id="contextPopoverTotal">暂无数据</div>
-                    <div class="context-popover-list" id="contextPopoverList"></div>
-                    <div class="context-popover-hint">
-                        点击任一条目查看详情；本次会话可以直接编辑。估算值包含最近一轮知识库检索。
+            <div class="attachment-bar" id="attachmentBar" hidden></div>
+            <div class="input-row">
+                <button class="attach-btn" id="attachBtn" type="button"
+                        aria-label="添加图片、音频、视频或文件"
+                        title="添加图片、音频、视频或文件（也可以直接粘贴）">📎</button>
+                <input type="file" id="fileInput" multiple hidden>
+                <textarea id="messageInput" rows="1" placeholder="输入消息… Ctrl+Enter 发送" maxlength="4000"></textarea>
+                <div class="context-meter" id="contextMeter">
+                    <button class="context-ring" id="contextRingBtn" type="button"
+                            aria-label="查看上下文情况" aria-expanded="false">
+                        <svg viewBox="0 0 44 44" aria-hidden="true">
+                            <circle class="context-ring-track" cx="22" cy="22" r="18" pathLength="100"></circle>
+                            <circle class="context-ring-fill" id="contextRingFill" cx="22" cy="22" r="18" pathLength="100"></circle>
+                        </svg>
+                        <span class="context-ring-label" id="contextRingLabel">0%</span>
+                    </button>
+                    <div class="context-popover" id="contextPopover" hidden>
+                        <div class="context-popover-title">上下文情况</div>
+                        <div class="context-popover-total" id="contextPopoverTotal">暂无数据</div>
+                        <div class="context-popover-list" id="contextPopoverList"></div>
+                        <div class="context-popover-hint">
+                            点击任一条目查看详情；本次会话可以直接编辑。估算值包含最近一轮知识库检索。
+                        </div>
                     </div>
                 </div>
-            </div>
 
-            <button class="send-btn" id="sendBtn">
-                <svg viewBox="0 0 24 24">
-                    <path d="M2.01 21L23 12L2.01 3 2 10l15 2-15 2z"/>
-                </svg>
-            </button>
+                <button class="send-btn stop stop-secondary" id="stopBtn" type="button"
+                        hidden aria-label="停止生成" title="停止推理">
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <rect x="6" y="6" width="12" height="12" rx="2"/>
+                    </svg>
+                </button>
+                <button class="send-btn" id="sendBtn" type="button"
+                        data-mode="send" aria-label="发送">
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M2.01 21L23 12L2.01 3 2 10l15 2-15 2z"/>
+                    </svg>
+                </button>
+            </div>
         </div>
     </div>
 
@@ -1459,9 +1740,14 @@
         const chatContainer = document.getElementById('chatContainer');
         const messageInput = document.getElementById('messageInput');
         const sendBtn = document.getElementById('sendBtn');
+        const stopBtn = document.getElementById('stopBtn');
+        const attachBtn = document.getElementById('attachBtn');
+        const fileInput = document.getElementById('fileInput');
+        const attachmentBar = document.getElementById('attachmentBar');
         const queuePanel = document.getElementById('queuePanel');
         const queueHint = document.getElementById('queueHint');
         const queueText = document.getElementById('queueText');
+        const queueAttachments = document.getElementById('queueAttachments');
         const queueActions = document.getElementById('queueActions');
         const queueSendBtn = document.getElementById('queueSendBtn');
         const queueEditBtn = document.getElementById('queueEditBtn');
@@ -1495,12 +1781,20 @@
         let contextUsage = null;
         let contextPinned = false;
         let sendKeyMode = 'ctrl+enter';
-        let queuedMessage = null;
-        let queuedEditing = false;
-        let queuedBackup = '';
-        let drainInProgress = false;
         let newConversationInProgress = false;
         const pendingAsks = [];
+        const SEND_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.01 21L23 12L2.01 3 2 10l15 2-15 2z"/></svg>';
+        const STOP_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>';
+        let activeTurn = null; // { promise, abortController }
+        let stopRequested = false;
+        let suppressStopNotice = false;
+        let queuedMessage = null; // { text, attachments }
+        let queuedEditing = false;
+        let queuedBackup = null;
+        let drainInProgress = false;
+        let attachments = []; // 待发送附件（含上传中的占位）
+        let attachmentSeq = 0;
+        let lastVisibleHistoryEntry = null;
 
         // 是否跟随回复自动滚到底部：用户往上翻时暂停，回到底部后恢复。
         const CHAT_BOTTOM_THRESHOLD = 48;
@@ -1586,13 +1880,545 @@
 
         function updateInputPlaceholder() {
             if (isAiTyping) {
-                messageInput.placeholder = '回复中…发送的内容会合并到待发送';
+                messageInput.placeholder = stopRequested
+                    ? '正在停止…'
+                    : '回复中…发送的消息会先进入待发送，点击待发送的「发送」可立即插话';
                 return;
             }
             messageInput.placeholder = sendKeyMode === 'enter'
                 ? '输入消息… Enter 发送，Shift+Enter 换行'
                 : '输入消息… Ctrl+Enter 发送';
         }
+
+        function hasDraftContent() {
+            return Boolean(
+                messageInput.value.trim()
+                || attachments.some((item) => item.status === 'ready')
+            );
+        }
+
+        function updateSendButton() {
+            const stopMode = isAiTyping && !hasDraftContent();
+            sendBtn.classList.toggle('stop', stopMode);
+            sendBtn.dataset.mode = stopMode ? 'stop' : 'send';
+            sendBtn.innerHTML = stopMode ? STOP_ICON : SEND_ICON;
+            sendBtn.disabled = false;
+            stopBtn.hidden = !(isAiTyping && !stopMode);
+            stopBtn.disabled = false;
+            stopBtn.title = stopRequested ? '正在停止…' : '停止推理';
+            if (stopMode) {
+                sendBtn.setAttribute(
+                    'aria-label',
+                    stopRequested ? '正在停止生成' : '停止生成'
+                );
+                sendBtn.title = stopRequested ? '正在停止…' : '停止推理';
+            } else if (isAiTyping) {
+                sendBtn.setAttribute('aria-label', '发送到待发送');
+                sendBtn.title = '发送到待发送；点击待发送里的「发送」可立即插话';
+            } else {
+                sendBtn.setAttribute('aria-label', '发送');
+                sendBtn.title = '发送';
+            }
+            updateInputPlaceholder();
+        }
+
+        function updateComposerState() {
+            updateSendButton();
+        }
+
+        // ---------- 附件：选择 / 粘贴 / 预览 / 上传 ----------
+        const MAX_ATTACHMENT_BYTES = 30 * 1024 * 1024;
+        const MAX_ATTACHMENTS_PER_MESSAGE = 8;
+
+        function formatFileSize(bytes) {
+            const value = Number(bytes) || 0;
+            if (value < 1024) return `${value} B`;
+            if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
+            return `${(value / (1024 * 1024)).toFixed(1)} MB`;
+        }
+
+        function attachmentKindFromFile(file) {
+            const type = String(file.type || '').toLowerCase();
+            const name = String(file.name || '').toLowerCase();
+            if (type.startsWith('image/') || /\.(png|jpe?g|gif|webp|bmp|svg|tiff?|avif)$/.test(name)) {
+                return 'image';
+            }
+            if (type.startsWith('audio/') || /\.(mp3|wav|m4a|ogg|oga|flac|aac|opus|wma)$/.test(name)) {
+                return 'audio';
+            }
+            if (type.startsWith('video/') || /\.(mp4|webm|mov|mkv|avi|m4v|mpe?g|3gp)$/.test(name)) {
+                return 'video';
+            }
+            return 'file';
+        }
+
+        function attachmentIcon(kind) {
+            if (kind === 'image') return '🖼️';
+            if (kind === 'audio') return '🎵';
+            if (kind === 'video') return '🎬';
+            return '📄';
+        }
+
+        function renderAttachmentBar() {
+            if (!attachments.length) {
+                attachmentBar.hidden = true;
+                attachmentBar.innerHTML = '';
+                updateSendButton();
+                return;
+            }
+            attachmentBar.hidden = false;
+            attachmentBar.innerHTML = attachments.map((item) => {
+                const error = item.status === 'error';
+                const preview = item.localUrl
+                    ? `<img src="${escapeHtml(item.localUrl)}" alt="">`
+                    : escapeHtml(attachmentIcon(item.kind));
+                const status = item.status === 'uploading'
+                    ? '上传中…'
+                    : (error
+                        ? (item.error || '上传失败')
+                        : formatFileSize(item.size));
+                return `
+                    <div class="attachment-chip${error ? ' is-error' : ''}"
+                         data-attachment-key="${escapeHtml(item.key)}">
+                        <span class="attachment-chip-thumb">${preview}</span>
+                        <span class="attachment-chip-info">
+                            <span class="attachment-chip-name"
+                                  title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</span>
+                            <span class="attachment-chip-status">${escapeHtml(status)}</span>
+                        </span>
+                        <button class="attachment-chip-remove" type="button"
+                                data-remove-attachment="1"
+                                aria-label="移除附件">✕</button>
+                    </div>`;
+            }).join('');
+            updateSendButton();
+        }
+
+        async function uploadAttachment(record, file) {
+            const controller = new AbortController();
+            record.abortController = controller;
+            try {
+                const response = await fetch(
+                    `/api/attachments?name=${encodeURIComponent(record.name)}`,
+                    {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': file.type || 'application/octet-stream',
+                        },
+                        body: file,
+                        signal: controller.signal,
+                    }
+                );
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok || !data.success) {
+                    throw new Error(data.error || `HTTP ${response.status}`);
+                }
+                record.meta = data.attachment;
+                record.kind = data.attachment.kind || record.kind;
+                record.status = 'ready';
+                record.error = '';
+            } catch (error) {
+                if (error && error.name === 'AbortError') return;
+                record.status = 'error';
+                record.error = error.message || '上传失败';
+                renderMessage(
+                    'system',
+                    `附件「${record.name}」上传失败：${record.error}`
+                );
+            } finally {
+                renderAttachmentBar();
+            }
+        }
+
+        function addFiles(fileList) {
+            const files = Array.from(fileList || []);
+            if (!files.length) return;
+            for (const file of files) {
+                if (attachments.length >= MAX_ATTACHMENTS_PER_MESSAGE) {
+                    renderMessage(
+                        'system',
+                        `一条消息最多添加 ${MAX_ATTACHMENTS_PER_MESSAGE} 个附件`
+                    );
+                    break;
+                }
+                if (file.size > MAX_ATTACHMENT_BYTES) {
+                    renderMessage(
+                        'system',
+                        `附件「${file.name}」过大（最多 ${Math.floor(MAX_ATTACHMENT_BYTES / (1024 * 1024))} MB）`
+                    );
+                    continue;
+                }
+                const kind = attachmentKindFromFile(file);
+                const record = {
+                    key: `a${++attachmentSeq}`,
+                    name: file.name || '粘贴的附件',
+                    mime: file.type || '',
+                    size: file.size || 0,
+                    kind,
+                    status: 'uploading',
+                    error: '',
+                    localUrl: kind === 'image' ? URL.createObjectURL(file) : '',
+                    meta: null,
+                    abortController: null,
+                    promise: null,
+                };
+                attachments.push(record);
+                record.promise = uploadAttachment(record, file);
+            }
+            renderAttachmentBar();
+            messageInput.focus();
+        }
+
+        function removeAttachment(key) {
+            const index = attachments.findIndex((item) => item.key === key);
+            if (index < 0) return;
+            const [record] = attachments.splice(index, 1);
+            if (record.abortController) {
+                try { record.abortController.abort(); } catch (error) { /* ignore */ }
+            }
+            if (record.localUrl) {
+                try { URL.revokeObjectURL(record.localUrl); } catch (error) { /* ignore */ }
+            }
+            renderAttachmentBar();
+            messageInput.focus();
+        }
+
+        function clearAttachments() {
+            attachments.forEach((record) => {
+                if (record.localUrl) {
+                    try { URL.revokeObjectURL(record.localUrl); } catch (error) { /* ignore */ }
+                }
+            });
+            attachments = [];
+            renderAttachmentBar();
+        }
+
+        function restoreAttachments(metaList) {
+            (metaList || []).forEach((meta) => {
+                if (!meta || !meta.id) return;
+                if (attachments.some((item) => item.meta && item.meta.id === meta.id)) return;
+                attachments.push({
+                    key: `a${++attachmentSeq}`,
+                    name: meta.name || '附件',
+                    mime: meta.mime || '',
+                    size: meta.size || 0,
+                    kind: meta.kind || 'file',
+                    status: 'ready',
+                    error: '',
+                    localUrl: '',
+                    meta,
+                    abortController: null,
+                    promise: Promise.resolve(),
+                });
+            });
+            renderAttachmentBar();
+        }
+
+        async function prepareAttachmentsForSend() {
+            if (!attachments.length) return [];
+            await Promise.all(
+                attachments.map((item) => item.promise || Promise.resolve())
+            );
+            if (attachments.some((item) => item.status === 'uploading')) {
+                renderMessage('system', '附件仍在上传，请稍候再发送');
+                return null;
+            }
+            if (attachments.some((item) => item.status === 'error')) {
+                renderMessage('system', '有附件上传失败，请移除后重试');
+                return null;
+            }
+            return attachments
+                .map((item) => item.meta)
+                .filter(Boolean);
+        }
+
+        attachBtn.addEventListener('click', () => fileInput.click());
+        fileInput.addEventListener('change', () => {
+            addFiles(fileInput.files);
+            fileInput.value = '';
+        });
+        attachmentBar.addEventListener('click', (event) => {
+            const button = event.target.closest('[data-remove-attachment]');
+            if (!button) return;
+            const chip = button.closest('[data-attachment-key]');
+            if (chip) removeAttachment(chip.dataset.attachmentKey);
+        });
+        document.addEventListener('paste', (event) => {
+            if (!contextModal.hidden) return;
+            const clipboard = event.clipboardData;
+            if (!clipboard) return;
+            const files = [];
+            Array.from(clipboard.files || []).forEach((file) => files.push(file));
+            if (!files.length) {
+                Array.from(clipboard.items || []).forEach((item) => {
+                    if (item.kind !== 'file') return;
+                    const file = item.getAsFile();
+                    if (file) files.push(file);
+                });
+            }
+            if (!files.length) return;
+            const target = event.target;
+            if (
+                target
+                && target !== messageInput
+                && target.closest
+                && target.closest('input, textarea, [contenteditable="true"]')
+            ) {
+                return;
+            }
+            event.preventDefault();
+            addFiles(files);
+        });
+
+        // ---------- 待发送（回复中发送会先进入这里，点击“发送”才会插话） ----------
+        const MAX_QUEUED_TEXT_LENGTH = 4000;
+
+        function mergeQueuedAttachments(existing, incoming) {
+            const merged = [...(existing || []), ...(incoming || [])];
+            if (merged.length > MAX_ATTACHMENTS_PER_MESSAGE) {
+                renderMessage(
+                    'system',
+                    `一条消息最多附带 ${MAX_ATTACHMENTS_PER_MESSAGE} 个附件`
+                );
+                return merged.slice(0, MAX_ATTACHMENTS_PER_MESSAGE);
+            }
+            return merged;
+        }
+
+        function mergeQueuedPayloads(existing, incoming) {
+            const first = existing || { text: '', attachments: [] };
+            const second = incoming || {};
+            let text = [String(first.text || '').trim(), String(second.text || '').trim()]
+                .filter(Boolean)
+                .join('\n');
+            if (text.length > MAX_QUEUED_TEXT_LENGTH) {
+                text = text.slice(0, MAX_QUEUED_TEXT_LENGTH);
+                renderMessage(
+                    'system',
+                    `待发送内容过长，已截断到 ${MAX_QUEUED_TEXT_LENGTH} 个字符`
+                );
+            }
+            return {
+                text,
+                attachments: mergeQueuedAttachments(
+                    first.attachments || [],
+                    second.attachments || []
+                ),
+            };
+        }
+
+        function renderQueue() {
+            const visible = queuedEditing || Boolean(queuedMessage);
+            queuePanel.hidden = !visible;
+            if (!visible) {
+                queueText.textContent = '';
+                queueAttachments.innerHTML = '';
+                queueInput.value = '';
+                return;
+            }
+            queueText.hidden = queuedEditing;
+            queueActions.hidden = queuedEditing;
+            queueEditor.hidden = !queuedEditing;
+            queueAttachments.hidden = queuedEditing
+                || !queuedMessage
+                || !(queuedMessage.attachments || []).length;
+            if (queuedEditing) {
+                queueHint.textContent = '编辑中，不会自动发送';
+                queueText.textContent = '';
+                queueAttachments.innerHTML = '';
+                return;
+            }
+            queueText.textContent = queuedMessage.text || '（仅附件）';
+            queueAttachments.innerHTML = (queuedMessage.attachments || [])
+                .map((item) => (
+                    `<span class="queue-attachment">📎 ${escapeHtml(item.name || '附件')}</span>`
+                ))
+                .join('');
+            queueHint.textContent = isAiTyping
+                ? '点击「发送」立即插话，或等待当前回复结束后自动发送'
+                : '当前没有回复，可以直接发送';
+            queueSendBtn.disabled = false;
+        }
+
+        function enqueueMessage(payload) {
+            const text = String(payload && payload.text || '').trim();
+            const attachments = Array.isArray(payload && payload.attachments)
+                ? payload.attachments
+                : [];
+            if (!text && !attachments.length) return;
+            if (queuedEditing) {
+                let mergedText = [queueInput.value.trim(), text]
+                    .filter(Boolean)
+                    .join('\n');
+                if (mergedText.length > MAX_QUEUED_TEXT_LENGTH) {
+                    mergedText = mergedText.slice(0, MAX_QUEUED_TEXT_LENGTH);
+                    renderMessage(
+                        'system',
+                        `待发送内容过长，已截断到 ${MAX_QUEUED_TEXT_LENGTH} 个字符`
+                    );
+                }
+                queueInput.value = mergedText;
+                queuedBackup = {
+                    text: (queuedBackup && queuedBackup.text) || '',
+                    attachments: mergeQueuedAttachments(
+                        (queuedBackup && queuedBackup.attachments) || [],
+                        attachments
+                    ),
+                };
+                queueEditHint.textContent = '编辑中，不会自动发送';
+                queueEditHint.classList.remove('error');
+                queueInput.focus();
+                return;
+            }
+            queuedMessage = queuedMessage
+                ? mergeQueuedPayloads(queuedMessage, { text, attachments })
+                : { text, attachments: mergeQueuedAttachments([], attachments) };
+            renderQueue();
+        }
+
+        function startEditingQueued() {
+            if (!queuedMessage) return;
+            queuedBackup = queuedMessage;
+            queuedMessage = null;
+            queuedEditing = true;
+            queueInput.value = queuedBackup.text || '';
+            queueEditHint.textContent = '编辑中，不会自动发送';
+            queueEditHint.classList.remove('error');
+            renderQueue();
+            queueInput.focus();
+            queueInput.setSelectionRange(
+                queueInput.value.length,
+                queueInput.value.length
+            );
+        }
+
+        function saveQueuedEdit() {
+            const value = queueInput.value.trim();
+            if (!value) {
+                queueEditHint.textContent = '内容不能为空';
+                queueEditHint.classList.add('error');
+                queueInput.focus();
+                return;
+            }
+            queuedMessage = {
+                text: value,
+                attachments: (queuedBackup && queuedBackup.attachments) || [],
+            };
+            queuedBackup = null;
+            queuedEditing = false;
+            queueEditHint.classList.remove('error');
+            renderQueue();
+            if (!isAiTyping) {
+                void drainQueuedMessages();
+            }
+        }
+
+        function cancelQueuedEdit() {
+            queuedEditing = false;
+            queuedMessage = queuedBackup;
+            queuedBackup = null;
+            queueEditHint.classList.remove('error');
+            renderQueue();
+        }
+
+        function discardQueuedMessage() {
+            queuedMessage = null;
+            queuedBackup = null;
+            queuedEditing = false;
+            queueInput.value = '';
+            queueEditHint.classList.remove('error');
+            renderQueue();
+        }
+
+        async function drainQueuedMessages() {
+            if (drainInProgress) return;
+            if (isAiTyping || queuedEditing || !queuedMessage) return;
+            drainInProgress = true;
+            try {
+                while (!isAiTyping && !queuedEditing && queuedMessage) {
+                    const payload = queuedMessage;
+                    queuedMessage = null;
+                    renderQueue();
+                    const completed = await sendTextMessage(payload);
+                    if (!completed) break;
+                }
+            } finally {
+                drainInProgress = false;
+            }
+        }
+
+        function finishQueueUiAfterTurn() {
+            renderQueue();
+            if (queuedMessage && !queuedEditing) {
+                setTimeout(() => {
+                    void drainQueuedMessages();
+                }, 0);
+            }
+        }
+
+        async function interjectQueuedMessage() {
+            if (queuedEditing || !queuedMessage) return;
+            const payload = queuedMessage;
+            queuedMessage = null;
+            renderQueue();
+            if (!isAiTyping) {
+                await sendTextMessage(payload);
+                return;
+            }
+            if (!activeTurn) {
+                queuedMessage = payload;
+                renderQueue();
+                renderMessage('system', '正在处理中，请稍候');
+                return;
+            }
+            const userEl = renderMessage('user', payload.text, '', {
+                attachments: payload.attachments,
+            });
+            scrollChatToBottom(true);
+            const previous = activeTurn;
+            suppressStopNotice = true;
+            try {
+                await stopActiveTurn();
+            } finally {
+                suppressStopNotice = false;
+            }
+            if (previous && previous.promise) {
+                await previous.promise.catch(() => {});
+            }
+            if (isAiTyping) {
+                userEl.remove();
+                queuedMessage = payload;
+                renderQueue();
+                renderSystemNotice('上一轮回复还在停止中，请稍后再试', {
+                    retry: false,
+                });
+                return;
+            }
+            await sendTextMessage(payload, { userEl });
+        }
+
+        queueEditBtn.addEventListener('click', startEditingQueued);
+        queueCancelBtn.addEventListener('click', discardQueuedMessage);
+        queueSaveBtn.addEventListener('click', saveQueuedEdit);
+        queueCancelEditBtn.addEventListener('click', cancelQueuedEdit);
+        queueSendBtn.addEventListener('click', () => {
+            if (isAiTyping) {
+                void interjectQueuedMessage();
+                return;
+            }
+            void drainQueuedMessages();
+        });
+        queueInput.addEventListener('keydown', (event) => {
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                cancelQueuedEdit();
+                return;
+            }
+            if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+                event.preventDefault();
+                saveQueuedEdit();
+            }
+        });
 
         // ---------- 上下文占用圈圈 ----------
         function formatContextTokens(value) {
@@ -2381,24 +3207,137 @@
             };
         }
 
-        // 「思考」标题后显示最新思考内容；不按字符截断，由 CSS 单行省略并优先显示末尾。
-        function setThinkingPreview(previewEl, text) {
-            if (!previewEl) return;
-            previewEl.textContent = String(text || '').replace(/\s+/g, ' ').trim();
+        // 「思考 ·」后面的预览保持单行：不横向滚动，按段显示；一段放不下时
+        // 从最左侧开始显示下一段。完整思考内容仍在展开区域里全部保留。
+        const thinkingPreviewStates = new WeakMap();
+        let thinkingMeasureCanvas = null;
+
+        function thinkingMeasureContext(previewEl) {
+            if (!thinkingMeasureCanvas) {
+                thinkingMeasureCanvas = document.createElement('canvas');
+            }
+            const context = thinkingMeasureCanvas.getContext('2d');
+            if (!context) return null;
+            const style = window.getComputedStyle(previewEl);
+            context.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+            return context;
         }
 
-        // 思考内容不滚动：按行分页，满一页就清空并从新的一页继续展示。
-        const THINKING_DISPLAY_LINES = 15;
+        function thinkingTextWidth(context, text) {
+            return context.measureText(text).width;
+        }
+
+        function largestThinkingPrefix(context, text, width) {
+            let low = 1;
+            let high = text.length;
+            let best = 0;
+            while (low <= high) {
+                const middle = Math.floor((low + high) / 2);
+                if (thinkingTextWidth(context, text.slice(0, middle)) <= width) {
+                    best = middle;
+                    low = middle + 1;
+                } else {
+                    high = middle - 1;
+                }
+            }
+            return Math.max(1, best);
+        }
+
+        function appendThinkingPreviewText(state, context, addition) {
+            let remaining = state.current + addition;
+            state.current = '';
+            while (remaining) {
+                if (thinkingTextWidth(context, remaining) <= state.width) {
+                    state.current = remaining;
+                    return;
+                }
+                const fit = largestThinkingPrefix(context, remaining, state.width);
+                state.segments.push(remaining.slice(0, fit));
+                remaining = remaining.slice(fit);
+            }
+        }
+
+        function rebuildThinkingPreview(state, context) {
+            state.segments = [];
+            state.current = '';
+            appendThinkingPreviewText(state, context, state.normalized);
+        }
+
+        function updateThinkingPreview(previewEl) {
+            if (!previewEl) return;
+            const fullText = previewEl._thinkingFullText || '';
+            if (!fullText) {
+                previewEl.textContent = '';
+                return;
+            }
+            const width = previewEl.clientWidth;
+            if (!previewEl.isConnected) return;
+            if (width <= 1) {
+                previewEl.textContent = fullText;
+                if (!previewEl._thinkingPreviewRetry) {
+                    previewEl._thinkingPreviewRetry = true;
+                    requestAnimationFrame(() => {
+                        previewEl._thinkingPreviewRetry = false;
+                        updateThinkingPreview(previewEl);
+                    });
+                }
+                return;
+            }
+            const context = thinkingMeasureContext(previewEl);
+            if (!context) {
+                previewEl.textContent = fullText;
+                return;
+            }
+            const style = window.getComputedStyle(previewEl);
+            const fontKey = `${style.fontWeight}|${style.fontSize}|${style.fontFamily}`;
+            const normalized = String(fullText).replace(/\s+/g, ' ').trim();
+            const availableWidth = Math.max(1, width - 2);
+            let state = thinkingPreviewStates.get(previewEl);
+            if (
+                !state
+                || state.width !== availableWidth
+                || state.fontKey !== fontKey
+                || !normalized.startsWith(state.normalized)
+            ) {
+                state = {
+                    width: availableWidth,
+                    fontKey,
+                    normalized,
+                    segments: [],
+                    current: '',
+                };
+                thinkingPreviewStates.set(previewEl, state);
+                rebuildThinkingPreview(state, context);
+            } else if (normalized.length > state.normalized.length) {
+                const addition = normalized.slice(state.normalized.length);
+                state.normalized = normalized;
+                appendThinkingPreviewText(state, context, addition);
+            }
+            previewEl.textContent = state.current || state.normalized;
+        }
+
+        function setThinkingPreview(previewEl, text) {
+            if (!previewEl) return;
+            const normalized = String(text || '').replace(/\s+/g, ' ').trim();
+            previewEl._thinkingFullText = normalized;
+            if (previewEl._thinkingPreviewQueued) return;
+            previewEl._thinkingPreviewQueued = true;
+            requestAnimationFrame(() => {
+                previewEl._thinkingPreviewQueued = false;
+                updateThinkingPreview(previewEl);
+            });
+        }
+
+        window.addEventListener('resize', () => {
+            document.querySelectorAll('.trace-summary-preview').forEach((previewEl) => {
+                if (previewEl._thinkingFullText === undefined) return;
+                updateThinkingPreview(previewEl);
+            });
+        });
 
         function visibleThinkingText(text) {
-            const raw = String(text || '');
-            if (!raw) return '';
-            const lines = raw.split('\n');
-            if (lines.length <= THINKING_DISPLAY_LINES) return raw;
-            const pageStart = Math.floor(
-                (lines.length - 1) / THINKING_DISPLAY_LINES
-            ) * THINKING_DISPLAY_LINES;
-            return lines.slice(pageStart).join('\n');
+            // 完整保留思考内容，不再按行分页删除前面的部分
+            return String(text || '');
         }
 
         function createTraceRenderState(options = {}) {
@@ -2676,6 +3615,67 @@
             }
         }
 
+        function createAttachmentView(items) {
+            const wrap = document.createElement('div');
+            wrap.className = 'message-attachments';
+            (Array.isArray(items) ? items : []).forEach((item) => {
+                if (!item || !item.url) return;
+                const kind = String(item.kind || 'file');
+                const url = String(item.url);
+                const name = String(item.name || '附件');
+                if (kind === 'image') {
+                    const link = document.createElement('a');
+                    link.href = url;
+                    link.target = '_blank';
+                    link.rel = 'noopener noreferrer';
+                    const image = document.createElement('img');
+                    image.className = 'message-attachment-image';
+                    image.src = url;
+                    image.alt = name;
+                    image.loading = 'lazy';
+                    link.appendChild(image);
+                    wrap.appendChild(link);
+                } else if (kind === 'audio') {
+                    const audio = document.createElement('audio');
+                    audio.className = 'message-attachment-media';
+                    audio.controls = true;
+                    audio.preload = 'metadata';
+                    audio.src = url;
+                    wrap.appendChild(audio);
+                } else if (kind === 'video') {
+                    const video = document.createElement('video');
+                    video.className = 'message-attachment-media';
+                    video.controls = true;
+                    video.preload = 'metadata';
+                    video.src = url;
+                    wrap.appendChild(video);
+                } else {
+                    const link = document.createElement('a');
+                    link.className = 'message-attachment-file';
+                    link.href = url;
+                    link.target = '_blank';
+                    link.rel = 'noopener noreferrer';
+                    link.download = name;
+                    const icon = document.createElement('span');
+                    icon.textContent = attachmentIcon(kind === 'file' ? 'file' : kind);
+                    const text = document.createElement('span');
+                    text.textContent = `${name} · ${formatFileSize(item.size)}`;
+                    link.appendChild(icon);
+                    link.appendChild(text);
+                    wrap.appendChild(link);
+                }
+            });
+            return wrap;
+        }
+
+        function appendInterruptedNote(container) {
+            if (!container || container.querySelector('.interrupted-note')) return;
+            const note = document.createElement('span');
+            note.className = 'interrupted-note';
+            note.textContent = '已停止生成';
+            container.appendChild(note);
+        }
+
         function renderTraceEntry(entry, extraMessage = '', options = {}) {
             const created = createTraceMessageElement();
             const state = createTraceRenderState(options);
@@ -2689,6 +3689,9 @@
                 timeSpan.className = 'timestamp';
                 timeSpan.textContent = timeText;
                 created.msgDiv.appendChild(timeSpan);
+            }
+            if (entry.interrupted) {
+                appendInterruptedNote(created.msgDiv);
             }
             chatContainer.appendChild(created.msgDiv);
             scrollChatToBottom();
@@ -2709,6 +3712,12 @@
                 contentDiv.textContent = content;
             }
             msgDiv.appendChild(contentDiv);
+            if (Array.isArray(options.attachments) && options.attachments.length) {
+                const attachmentEl = createAttachmentView(options.attachments);
+                if (attachmentEl.childElementCount) {
+                    msgDiv.appendChild(attachmentEl);
+                }
+            }
 
             // 日历提醒：给一个「我看到了」按钮，确认后不再提醒
             if (options.ackEventId) {
@@ -2730,6 +3739,7 @@
                 timeSpan.textContent = timeText;
                 msgDiv.appendChild(timeSpan);
             }
+            if (options.interrupted) appendInterruptedNote(msgDiv);
 
             chatContainer.appendChild(msgDiv);
             scrollChatToBottom();
@@ -2792,6 +3802,7 @@
                 const legacyBranchResults = branchInfo.byTaskId;
                 const consumedBranchIds = new Set();
                 const consumedLegacyTasks = new Set();
+                lastVisibleHistoryEntry = null;
                 history.forEach(msg => {
                     if (
                         activeTurnId
@@ -2835,6 +3846,7 @@
                             options: msg.options,
                             steps: msg.steps,
                         });
+                        lastVisibleHistoryEntry = msg;
                     } else if (
                         msg.role === 'ai'
                         && Array.isArray(msg.steps) && msg.steps.length
@@ -2856,15 +3868,20 @@
                                 consumedLegacyTasks,
                             }
                         );
+                        lastVisibleHistoryEntry = msg;
                     } else if (msg.kind === 'calendar_reminder') {
                         // 后台事件在模型侧是 user 角色的数据，页面仍按日历提醒样式展示
                         renderMessage('system', msg.content, msg.timestamp, {
                             ackEventId: msg.ackable ? msg.event_id : ''
                         });
+                        lastVisibleHistoryEntry = msg;
                     } else {
                         renderMessage(msg.role, msg.content, msg.timestamp, {
-                            ackEventId: msg.ackable ? msg.event_id : ''
+                            ackEventId: msg.ackable ? msg.event_id : '',
+                            attachments: msg.attachments,
+                            interrupted: Boolean(msg.interrupted),
                         });
+                        lastVisibleHistoryEntry = msg;
                     }
                 });
             } catch (error) {
@@ -2891,6 +3908,8 @@
             await loadHistory(activeTurnId);
             if (activeTurnId) {
                 await attachToTurn();
+            } else {
+                maybeShowRetryHint();
             }
         }
 
@@ -3053,8 +4072,11 @@
                 doneEvent: null,
                 awaitingAnswer: false,
                 hadError: false,
+                cancelled: false,
+                failed: false,
                 historyChanged: false,
                 sawText: false,
+                lastUserMessageId: '',
                 ensureStreamMessage() {
                     if (!this.streamEl) {
                         const created = createStreamingMessage();
@@ -3170,6 +4192,9 @@
 
         function handleChatEvent(event, ctx) {
             if (!event || !event.type) return;
+            if (event.user_message_id) {
+                ctx.lastUserMessageId = String(event.user_message_id);
+            }
 
             if (event.type === 'ask') {
                 hideTyping();
@@ -3185,6 +4210,13 @@
 
             if (event.type === 'thinking') {
                 ctx.addThinkingDelta(event.text || '');
+                return;
+            }
+
+            if (event.type === 'context_usage') {
+                if (event.context_usage) {
+                    updateContextMeter(event.context_usage);
+                }
                 return;
             }
 
@@ -3242,11 +4274,55 @@
             if (event.type === 'error') {
                 hideTyping();
                 ctx.hadError = true;
+                ctx.failed = true;
+                if (event.context_usage) {
+                    updateContextMeter(event.context_usage);
+                }
                 if (event.needs_setup) setupBanner.hidden = false;
                 if (ctx.streamEl && !ctx.hasTraceContent()) {
                     ctx.resetStream();
                 }
-                renderMessage('system', `错误：${event.error || '未知错误'}`);
+                const messageId = event.user_message_id || '';
+                const noticeEl = renderSystemNotice(
+                    `错误：${event.error || '未知错误'}`,
+                    {
+                        retry: event.retryable !== false && !event.needs_setup,
+                        messageId,
+                        onRetry: () => {
+                            if (ctx.streamEl) ctx.streamEl.remove();
+                            noticeEl.remove();
+                            void retryLastMessage({ messageId });
+                        },
+                    }
+                );
+                return;
+            }
+
+            if (event.type === 'cancelled') {
+                hideTyping();
+                ctx.cancelled = true;
+                if (event.history_changed) ctx.historyChanged = true;
+                if (event.context_usage) {
+                    updateContextMeter(event.context_usage);
+                }
+                ctx.finishPending();
+                if (!ctx.streamEl) {
+                    if (Array.isArray(event.steps) && event.steps.length) {
+                        ctx.ensureStreamMessage();
+                        renderTraceStepsInto(ctx.stepsEl, event.steps, ctx.traceState);
+                    } else if (event.response) {
+                        ctx.ensureStreamMessage();
+                        ctx.addReplyDelta(event.response);
+                        ctx.finishPending();
+                    }
+                }
+                if (ctx.streamEl) {
+                    appendInterruptedNote(ctx.streamEl);
+                    finalizeStreamMessage(ctx.streamEl, event.timestamp);
+                    scrollChatToBottom();
+                } else if (!suppressStopNotice) {
+                    renderMessage('system', '已停止生成');
+                }
                 return;
             }
 
@@ -3313,285 +4389,359 @@
             }
         }
 
-        // ---------- 待发送队列（同一时间只保留一条） ----------
-        const MAX_QUEUED_MESSAGE_LENGTH = 4000;
-
-        function mergeQueuedText(existing, addition) {
-            const first = String(existing || '').trim();
-            const second = String(addition || '').trim();
-            if (!first && !second) return '';
-            let merged = first ? `${first}\n${second}` : second;
-            if (!second) merged = first;
-            if (merged.length > MAX_QUEUED_MESSAGE_LENGTH) {
-                merged = merged.slice(0, MAX_QUEUED_MESSAGE_LENGTH);
-                renderMessage('system', `待发送内容过长，已截断到 ${MAX_QUEUED_MESSAGE_LENGTH} 个字符`);
+        function renderSystemNotice(text, options = {}) {
+            const msgDiv = document.createElement('div');
+            msgDiv.className = 'message system';
+            const textDiv = document.createElement('div');
+            textDiv.textContent = text;
+            msgDiv.appendChild(textDiv);
+            if (options.retry) {
+                const bar = document.createElement('div');
+                bar.className = 'retry-bar';
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'retry-btn';
+                button.textContent = '重试';
+                button.dataset.messageId = options.messageId || '';
+                button.addEventListener('click', () => {
+                    if (isAiTyping || button.disabled) return;
+                    button.disabled = true;
+                    if (typeof options.onRetry === 'function') {
+                        options.onRetry();
+                    } else {
+                        void retryLastMessage({ messageId: options.messageId || '' });
+                    }
+                });
+                bar.appendChild(button);
+                msgDiv.appendChild(bar);
             }
-            return merged;
+            chatContainer.appendChild(msgDiv);
+            scrollChatToBottom();
+            return msgDiv;
         }
 
-        function renderQueue() {
-            updateInputPlaceholder();
-            const editing = queuedEditing;
-            const hasMessage = Boolean(queuedMessage);
-            const visible = editing || hasMessage;
-            queuePanel.hidden = !visible;
-            if (!visible) {
-                queueText.textContent = '';
-                queueInput.value = '';
+        function invalidateRetryButtons() {
+            chatContainer.querySelectorAll('.retry-btn').forEach((button) => {
+                button.disabled = true;
+            });
+        }
+
+        function maybeShowRetryHint() {
+            if (isAiTyping) return;
+            const last = lastVisibleHistoryEntry;
+            if (!last || String(last.role || '') !== 'user') return;
+            if (last.kind) return;
+            if (chatContainer.querySelector('.retry-btn')) return;
+            renderSystemNotice('模型没有回应，可以点击重试。', {
+                retry: true,
+                messageId: last.id || '',
+            });
+        }
+
+        function restoreDraft(payload) {
+            messageInput.value = payload.text || '';
+            autoResizeInput();
+            restoreAttachments(payload.attachments || []);
+            updateComposerState();
+        }
+
+        function connectionRetryOptions(ctx, messageId, text) {
+            const options = {
+                retry: true,
+                messageId: messageId || '',
+            };
+            options.onRetry = () => {
+                if (ctx.streamEl) ctx.streamEl.remove();
+                notice.remove();
+                void retryLastMessage({ messageId: options.messageId });
+            };
+            const notice = renderSystemNotice(text, options);
+            return notice;
+        }
+
+        // 停止当前生成（点击停止键或发送插话之前调用）
+        async function stopActiveTurn() {
+            if (!isAiTyping) return;
+            const turn = activeTurn;
+            if (!turn) return;
+            if (stopRequested) {
+                await turn.promise.catch(() => {});
                 return;
             }
-            queueText.hidden = editing;
-            queueActions.hidden = editing;
-            queueEditor.hidden = !editing;
-            if (editing) {
-                queueHint.textContent = '编辑中，不会自动发送';
-                return;
-            }
-            queueText.textContent = queuedMessage || '';
-            queueHint.textContent = isAiTyping
-                ? '当前回复结束后自动发送'
-                : '可以发送时作为一条消息发送';
-            queueSendBtn.disabled = isAiTyping;
-        }
-
-        function enqueueMessage(message, options = {}) {
-            const text = String(message || '').trim();
-            if (!text) return;
-            const prepend = Boolean(options.prepend);
-
-            if (queuedEditing) {
-                const current = queueInput.value;
-                queueInput.value = prepend
-                    ? mergeQueuedText(text, current)
-                    : mergeQueuedText(current, text);
-                queueEditHint.textContent = '编辑中，不会自动发送';
-                queueEditHint.classList.remove('error');
-                queueInput.focus();
-                return;
-            }
-
-            queuedMessage = prepend
-                ? mergeQueuedText(text, queuedMessage)
-                : mergeQueuedText(queuedMessage, text);
-            renderQueue();
-        }
-
-        function startEditingQueued() {
-            if (!queuedMessage) return;
-            queuedBackup = queuedMessage;
-            queuedMessage = null;
-            queuedEditing = true;
-            queueInput.value = queuedBackup;
-            queueEditHint.textContent = '编辑中，不会自动发送';
-            queueEditHint.classList.remove('error');
-            renderQueue();
-            queueInput.focus();
-            queueInput.setSelectionRange(queueInput.value.length, queueInput.value.length);
-        }
-
-        function saveQueuedEdit() {
-            const value = queueInput.value.trim();
-            if (!value) {
-                queueEditHint.textContent = '内容不能为空';
-                queueEditHint.classList.add('error');
-                queueInput.focus();
-                return;
-            }
-            queuedMessage = value;
-            queuedBackup = '';
-            queuedEditing = false;
-            queueEditHint.classList.remove('error');
-            renderQueue();
-            void drainQueuedMessages();
-        }
-
-        function cancelQueuedEdit() {
-            queuedEditing = false;
-            queuedMessage = queuedBackup || null;
-            queuedBackup = '';
-            queueEditHint.classList.remove('error');
-            renderQueue();
-        }
-
-        function discardQueuedMessage() {
-            queuedMessage = null;
-            queuedBackup = '';
-            queuedEditing = false;
-            queueInput.value = '';
-            queueEditHint.classList.remove('error');
-            renderQueue();
-        }
-
-        async function drainQueuedMessages() {
-            if (drainInProgress) return;
-            if (isAiTyping || queuedEditing || !queuedMessage) return;
-            drainInProgress = true;
+            stopRequested = true;
+            updateComposerState();
+            const stopAbort = new AbortController();
+            const stopTimer = setTimeout(() => {
+                try { stopAbort.abort(); } catch (error) { /* ignore */ }
+            }, 5000);
             try {
-                while (!isAiTyping && !queuedEditing && queuedMessage) {
-                    const message = queuedMessage;
-                    queuedMessage = null;
-                    renderQueue();
-                    const completed = await sendTextMessage(message);
-                    if (!completed) break;
-                }
+                await fetch('/api/chat/stop', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: '{}',
+                    signal: stopAbort.signal,
+                });
+            } catch (error) {
+                console.error('停止生成请求失败:', error);
             } finally {
-                drainInProgress = false;
+                clearTimeout(stopTimer);
             }
+            setTimeout(() => {
+                // 兜底：后端取消已经生效但 SSE 连接仍卡住时，前端主动断开
+                if (isAiTyping && activeTurn === turn) {
+                    try { turn.abortController.abort(); } catch (error) { /* ignore */ }
+                }
+            }, 3500);
+            await turn.promise.catch(() => {});
+            stopRequested = false;
+            updateComposerState();
         }
-
-        queueEditBtn.addEventListener('click', startEditingQueued);
-        queueCancelBtn.addEventListener('click', discardQueuedMessage);
-        queueSaveBtn.addEventListener('click', saveQueuedEdit);
-        queueCancelEditBtn.addEventListener('click', cancelQueuedEdit);
-        queueSendBtn.addEventListener('click', () => {
-            void drainQueuedMessages();
-        });
-        queueInput.addEventListener('keydown', (event) => {
-            if (event.key === 'Escape') {
-                event.preventDefault();
-                cancelQueuedEdit();
-                return;
-            }
-            if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
-                event.preventDefault();
-                saveQueuedEdit();
-            }
-        });
 
         // 刷新后如果后端还在回复，续接当前轮次的 SSE
-        async function attachToTurn(options = {}) {
+        async function attachToTurn() {
             if (isAiTyping) return false;
-            const shouldDrain = options.drain !== false;
             isAiTyping = true;
-            renderQueue();
+            stopRequested = false;
+            updateComposerState();
             showTyping();
             const ctx = createStreamContext();
+            const abortController = new AbortController();
             let attached = false;
-
-            try {
-                const response = await fetch('/api/chat/resume', { method: 'GET' });
-                if (!response.ok) return false;
-                await consumeSseResponse(response, ctx);
-                attached = true;
-                if (!ctx.doneEvent && !ctx.awaitingAnswer && !ctx.hadError) {
-                    renderMessage('system', '连接中断，未能继续接收回复');
+            const task = (async () => {
+                try {
+                    const response = await fetch('/api/chat/resume', {
+                        method: 'GET',
+                        signal: abortController.signal,
+                    });
+                    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                    await consumeSseResponse(response, ctx);
+                    attached = true;
+                    if (!ctx.doneEvent && !ctx.awaitingAnswer && !ctx.hadError && !ctx.cancelled) {
+                        connectionRetryOptions(
+                            ctx,
+                            ctx.lastUserMessageId || '',
+                            ctx.streamEl
+                                ? '连接中断，回复可能不完整；可重试。'
+                                : '连接中断，未收到模型回复；可重试。'
+                        );
+                    }
+                } catch (error) {
+                    if (error && error.name === 'AbortError' && stopRequested) {
+                        return false;
+                    }
+                    console.error('续接回复失败:', error);
+                    if (!ctx.hadError) {
+                        connectionRetryOptions(
+                            ctx,
+                            ctx.lastUserMessageId || '',
+                            `续接回复失败：${error.message}`
+                        );
+                    }
+                } finally {
+                    hideTyping();
+                    isAiTyping = false;
+                    stopRequested = false;
+                    activeTurn = null;
+                    updateComposerState();
+                    finishQueueUiAfterTurn();
+                    messageInput.focus();
+                    if (ctx.historyChanged) {
+                        ctx.historyChanged = false;
+                        await reloadChatHistory();
+                    }
                 }
-            } catch (error) {
-                console.error('续接回复失败:', error);
-                renderMessage('system', `续接回复失败：${error.message}`);
-            } finally {
-                hideTyping();
-                isAiTyping = false;
-                renderQueue();
-                messageInput.focus();
-                if (ctx.historyChanged) {
-                    ctx.historyChanged = false;
-                    await reloadChatHistory();
-                }
-                if (attached && shouldDrain) {
-                    void drainQueuedMessages();
-                }
-            }
-            return attached;
+                return attached;
+            })();
+            activeTurn = { promise: task, abortController };
+            return await task;
         }
 
-        // 发送消息：正在回复时进入单条待发送队列
+        async function retryLastMessage(options = {}) {
+            if (isAiTyping) return false;
+            const messageId = options.messageId || '';
+            invalidateRetryButtons();
+            isAiTyping = true;
+            stopRequested = false;
+            updateComposerState();
+            showTyping();
+            const ctx = createStreamContext();
+            ctx.lastUserMessageId = messageId;
+            const abortController = new AbortController();
+            const task = (async () => {
+                try {
+                    const response = await fetch('/api/chat/retry', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(messageId ? { message_id: messageId } : {}),
+                        signal: abortController.signal,
+                    });
+                    if (!response.ok) {
+                        const errorData = await response.json().catch(() => ({}));
+                        if (errorData.needs_setup) setupBanner.hidden = false;
+                        throw new Error(errorData.error || `HTTP ${response.status}`);
+                    }
+                    await consumeSseResponse(response, ctx);
+                    if (!ctx.doneEvent && !ctx.awaitingAnswer && !ctx.hadError && !ctx.cancelled) {
+                        connectionRetryOptions(
+                            ctx,
+                            messageId,
+                            ctx.streamEl
+                                ? '连接中断，回复可能不完整；可重试。'
+                                : '连接中断，未收到模型回复；可重试。'
+                        );
+                    }
+                    return true;
+                } catch (error) {
+                    if (error && error.name === 'AbortError' && stopRequested) {
+                        return false;
+                    }
+                    hideTyping();
+                    if (ctx.streamEl && !ctx.hasTraceContent()) ctx.resetStream();
+                    if (!ctx.hadError) {
+                        renderSystemNotice(`重试失败：${error.message}`, {
+                            retry: true,
+                            messageId,
+                        });
+                    }
+                    return false;
+                } finally {
+                    hideTyping();
+                    isAiTyping = false;
+                    stopRequested = false;
+                    activeTurn = null;
+                    updateComposerState();
+                    finishQueueUiAfterTurn();
+                    messageInput.focus();
+                    if (ctx.historyChanged) {
+                        ctx.historyChanged = false;
+                        await reloadChatHistory();
+                    }
+                }
+            })();
+            activeTurn = { promise: task, abortController };
+            return await task;
+        }
+
+        // 实际发送一条消息（SSE 流式）；正在回复时由调用方先停止旧轮次再插话
+        async function sendTextMessage(payload, options = {}) {
+            const message = String(payload.text || '').trim();
+            const attachmentList = Array.isArray(payload.attachments)
+                ? payload.attachments
+                : [];
+            if (isAiTyping) return false;
+
+            disablePendingAsks();
+            invalidateRetryButtons();
+            const userEl = options.userEl
+                || renderMessage('user', message, '', { attachments: attachmentList });
+            scrollChatToBottom(true);
+            isAiTyping = true;
+            stopRequested = false;
+            updateComposerState();
+            showTyping();
+            const ctx = createStreamContext();
+            const abortController = new AbortController();
+            let accepted = false;
+            const task = (async () => {
+                try {
+                    const response = await fetch('/api/chat/stream', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            message,
+                            attachments: attachmentList.map((item) => item.id || item),
+                        }),
+                        signal: abortController.signal,
+                    });
+                    if (!response.ok) {
+                        const errorData = await response.json().catch(() => ({}));
+                        if (errorData.needs_setup) setupBanner.hidden = false;
+                        throw new Error(errorData.error || `HTTP ${response.status}`);
+                    }
+                    accepted = true;
+                    await consumeSseResponse(response, ctx);
+                    if (!ctx.doneEvent && !ctx.awaitingAnswer && !ctx.hadError && !ctx.cancelled) {
+                        connectionRetryOptions(
+                            ctx,
+                            ctx.lastUserMessageId || '',
+                            ctx.streamEl
+                                ? '连接中断，回复可能不完整；可重试。'
+                                : '连接中断，未收到模型回复；可重试。'
+                        );
+                    }
+                    return true;
+                } catch (error) {
+                    if (error && error.name === 'AbortError' && stopRequested) {
+                        ctx.cancelled = true;
+                        return false;
+                    }
+                    hideTyping();
+                    if (!accepted) {
+                        userEl.remove();
+                        restoreDraft(payload);
+                    }
+                    if (ctx.streamEl && !ctx.hasTraceContent()) {
+                        ctx.resetStream();
+                    }
+                    if (!ctx.hadError) {
+                        renderSystemNotice(`发送失败：${error.message}`, {
+                            retry: accepted,
+                            messageId: ctx.lastUserMessageId || '',
+                        });
+                    }
+                    return false;
+                } finally {
+                    hideTyping();
+                    isAiTyping = false;
+                    stopRequested = false;
+                    activeTurn = null;
+                    updateComposerState();
+                    finishQueueUiAfterTurn();
+                    messageInput.focus();
+                    if (ctx.historyChanged) {
+                        ctx.historyChanged = false;
+                        await reloadChatHistory();
+                    }
+                }
+            })();
+            activeTurn = { promise: task, abortController };
+            return await task;
+        }
+
+        // 发送消息：回复进行中直接发送会先停止旧轮次，再把新消息作为插话发出
         async function sendMessage() {
-            const message = messageInput.value.trim();
-            if (!message) return;
+            if (isAiTyping && !hasDraftContent()) {
+                await stopActiveTurn();
+                return;
+            }
+            if (!hasDraftContent()) return;
+            if (isAiTyping && !activeTurn) {
+                renderMessage('system', '正在处理中，请稍候');
+                return;
+            }
+            const prepared = await prepareAttachmentsForSend();
+            if (prepared === null) return;
+            const text = messageInput.value.trim();
+            if (!text && !prepared.length) return;
+
             messageInput.value = '';
             autoResizeInput();
+            clearAttachments();
+            updateComposerState();
+            const payload = { text, attachments: prepared };
 
-            if (isAiTyping || drainInProgress || queuedEditing) {
-                enqueueMessage(message);
+            // 回复进行中：先把消息放进待发送，不打断当前回复；
+            // 点击待发送的「发送」才会停止旧回复并立即插话。
+            if (isAiTyping || queuedEditing) {
+                enqueueMessage(payload);
                 return;
             }
             if (queuedMessage) {
-                enqueueMessage(message);
+                enqueueMessage(payload);
                 void drainQueuedMessages();
                 return;
             }
-            await sendTextMessage(message);
-        }
-
-        // 实际发送一条消息（SSE 流式）
-        async function sendTextMessage(message) {
-            if (isAiTyping) {
-                enqueueMessage(message);
-                return false;
-            }
-
-            disablePendingAsks();
-            const userEl = renderMessage('user', message);
-            scrollChatToBottom(true);
-            isAiTyping = true;
-            renderQueue();
-            showTyping();
-            const ctx = createStreamContext();
-            let accepted = false;
-            let turnFinished = false;
-            let needsDrainAfterAttach = false;
-
-            try {
-                const response = await fetch('/api/chat/stream', {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                    },
-                    body: JSON.stringify({ message: message })
-                });
-
-                if (!response.ok) {
-                    const errorData = await response.json().catch(() => ({}));
-                    if (errorData.busy) {
-                        userEl.remove();
-                        isAiTyping = false;
-                        hideTyping();
-                        renderQueue();
-                        enqueueMessage(message, { prepend: true });
-                        const attached = await attachToTurn({ drain: false });
-                        needsDrainAfterAttach = attached;
-                        return attached;
-                    }
-                    if (errorData.needs_setup) setupBanner.hidden = false;
-                    throw new Error(errorData.error || `HTTP ${response.status}`);
-                }
-
-                accepted = true;
-                await consumeSseResponse(response, ctx);
-                turnFinished = true;
-                if (!ctx.doneEvent && !ctx.awaitingAnswer && !ctx.hadError) {
-                    if (!ctx.streamEl) {
-                        renderMessage('system', '错误：连接中断，未收到模型回复');
-                    } else {
-                        renderMessage('system', '连接中断，回复可能不完整');
-                    }
-                }
-                return true;
-            } catch (error) {
-                hideTyping();
-                if (!accepted) {
-                    userEl.remove();
-                    enqueueMessage(message, { prepend: true });
-                }
-                if (ctx.streamEl && !ctx.hasTraceContent()) {
-                    ctx.resetStream();
-                }
-                renderMessage('system', `发送失败：${error.message}`);
-                return false;
-            } finally {
-                hideTyping();
-                isAiTyping = false;
-                renderQueue();
-                messageInput.focus();
-                if (ctx.historyChanged) {
-                    ctx.historyChanged = false;
-                    await reloadChatHistory();
-                }
-                if (turnFinished || needsDrainAfterAttach) {
-                    void drainQueuedMessages();
-                }
-            }
+            await sendTextMessage(payload);
         }
 
         // 点击左上角朋友名称开启新会话：后端会先备份旧会话，再总结并整理记忆/小黑板
@@ -3605,10 +4755,10 @@
             const previousTitle = newConversationBtn.title;
             newConversationBtn.classList.add('is-busy');
             newConversationBtn.setAttribute('aria-busy', 'true');
-            newConversationBtn.title = '正在备份并整理旧会话…';
+            newConversationBtn.title = '正在备份旧会话…';
             disablePendingAsks();
             isAiTyping = true;
-            renderQueue();
+            updateComposerState();
             showTyping();
             try {
                 const response = await fetch('/api/chat/new', {
@@ -3633,7 +4783,7 @@
                 newConversationBtn.classList.remove('is-busy');
                 newConversationBtn.removeAttribute('aria-busy');
                 newConversationBtn.title = previousTitle;
-                renderQueue();
+                updateComposerState();
                 messageInput.focus();
             }
         }
@@ -3645,10 +4795,22 @@
             messageInput.style.height = `${height}px`;
             messageInput.style.overflowY = messageInput.scrollHeight > 150 ? 'auto' : 'hidden';
         }
-        messageInput.addEventListener('input', autoResizeInput);
+        messageInput.addEventListener('input', () => {
+            autoResizeInput();
+            updateComposerState();
+        });
 
         // 事件绑定：发送快捷键由朋友资料里的 send_key 控制
-        sendBtn.addEventListener('click', sendMessage);
+        stopBtn.addEventListener('click', () => {
+            void stopActiveTurn();
+        });
+        sendBtn.addEventListener('click', () => {
+            if (isAiTyping && !hasDraftContent()) {
+                void stopActiveTurn();
+                return;
+            }
+            void sendMessage();
+        });
         newConversationBtn.addEventListener('click', () => {
             void startNewConversation();
         });
@@ -3664,13 +4826,13 @@
             if (sendKeyMode === 'enter') {
                 if (e.shiftKey) return;  // Shift+Enter 换行
                 e.preventDefault();
-                sendMessage();
+                void sendMessage();
                 return;
             }
 
             if (e.ctrlKey || e.metaKey) {
                 e.preventDefault();
-                sendMessage();
+                void sendMessage();
             }
         });
 
@@ -3680,6 +4842,9 @@
         async function reloadChatHistory(activeTurnId = null) {
             chatContainer.innerHTML = '';
             await loadHistory(activeTurnId);
+            if (!activeTurnId && !isAiTyping) {
+                maybeShowRetryHint();
+            }
         }
 
         function handlePushEvent(event) {
@@ -3698,8 +4863,25 @@
                 const turnId = event.turn_id || null;
                 void (async () => {
                     await reloadChatHistory(turnId);
-                    await attachToTurn({ drain: false });
+                    await attachToTurn();
                 })();
+                return;
+            }
+            if (event.type === 'wrapup_done') {
+                if (event.ok) {
+                    const notes = [];
+                    if (event.memories_saved) {
+                        notes.push(`记录 ${event.memories_saved} 条记忆`);
+                    }
+                    if (event.blackboard_updated) {
+                        notes.push('更新小黑板');
+                    }
+                    const suffix = notes.length ? `：${notes.join('，')}` : '';
+                    renderMessage('system', `🧠 旧会话后台总结完成${suffix}。`);
+                } else if (event.error) {
+                    renderMessage('system', `⚠️ 旧会话后台总结失败：${event.error}`);
+                }
+                loadContextUsage();
                 return;
             }
             if (
@@ -3732,6 +4914,7 @@
 
         // 初始化
         autoResizeInput();
+        updateComposerState();
         checkHealth();
         loadFriend();
         loadContextUsage();

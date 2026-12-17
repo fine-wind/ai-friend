@@ -3,6 +3,7 @@
 import json
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -16,13 +17,14 @@ from code.models.llm_adapter import LLMAdapter
 
 
 class WrapupAdapter(LLMAdapter):
-    """第一轮调用 save_memory / write_blackboard，第二轮返回总结。"""
+    """第一轮先给总结并调用工具，第二轮只做简短确认。"""
 
     def __init__(self, friend):
         super().__init__("fake")
         self.friend = friend
         self.calls = 0
         self.tool_names = []
+        self.first_messages = []
         self.backup_seen_before_summary = False
 
     def can_use(self):
@@ -33,6 +35,10 @@ class WrapupAdapter(LLMAdapter):
 
     def stream_chat(self, messages, tools=None):
         self.calls += 1
+        if self.calls == 1:
+            self.first_messages = [
+                dict(item) for item in messages
+            ]
         self.tool_names = [
             tool["function"]["name"]
             for tool in (tools or [])
@@ -40,6 +46,10 @@ class WrapupAdapter(LLMAdapter):
         if self.calls == 1:
             archive_dir = self.friend.memory.main_path.parent / "archive"
             self.backup_seen_before_summary = any(archive_dir.glob("*.json"))
+            yield {
+                "type": "text",
+                "text": "旧会话总结：用户喜欢蓝色，待办是买牛奶。",
+            }
             yield {
                 "type": "tool_calls",
                 "tool_calls": [
@@ -61,8 +71,28 @@ class WrapupAdapter(LLMAdapter):
             return
         yield {
             "type": "text",
-            "text": "旧会话总结：用户喜欢蓝色，待办是买牛奶。",
+            "text": "已完成。",
         }
+
+
+class BlockingWrapupAdapter(LLMAdapter):
+    """卡住后台总结，用来验证新会话不会等待总结结束。"""
+
+    def __init__(self):
+        super().__init__("fake")
+        self.started = threading.Event()
+        self.release = threading.Event()
+
+    def can_use(self):
+        return True
+
+    def generate(self, prompt, history=None):
+        return ""
+
+    def stream_chat(self, messages, tools=None):
+        self.started.set()
+        self.release.wait(timeout=5)
+        yield {"type": "text", "text": "阻塞后的总结"}
 
 
 class NewConversationTestCase(unittest.TestCase):
@@ -94,47 +124,86 @@ class NewConversationTestCase(unittest.TestCase):
 
         self.assertTrue(result["success"])
         self.assertEqual(result["archived_messages"], 2)
-        self.assertTrue(self.adapter.backup_seen_before_summary)
-        self.assertEqual(
-            set(self.adapter.tool_names),
-            {
-                "search_memory",
-                "save_memory",
-                "read_blackboard",
-                "write_blackboard",
-            },
-        )
-
+        self.assertTrue(result["summary_pending"])
+        self.assertEqual(result["summary"], "")
         backup_path = Path(result["backup"])
         self.assertTrue(backup_path.is_file())
-        backup = json.loads(backup_path.read_text(encoding="utf-8"))
-        self.assertEqual(
-            [item["content"] for item in backup["messages"]],
-            ["我喜欢蓝色", "记下了，要买牛奶。"],
-        )
-
         self.assertNotEqual(
             self.friend.memory.get_session()["id"],
             old_session,
         )
         self.assertEqual(self.friend.memory.get_recent_history(0), [])
 
-        self.assertEqual(result["summary"], "旧会话总结：用户喜欢蓝色，待办是买牛奶。")
-        summary_path = Path(result["summary_file"])
+        self.assertTrue(self.friend.wait_for_wrapups(5))
+        final = self.friend.get_last_wrapup_result()
+        self.assertIsNotNone(final)
+        self.assertTrue(final["ok"], final)
+        self.assertTrue(self.adapter.backup_seen_before_summary)
+        self.assertEqual(
+            self.adapter.tool_names,
+            [
+                tool["function"]["name"]
+                for tool in self.friend.tools.definitions(mainline=True)
+            ],
+        )
+        messages = self.adapter.first_messages
+        prefix = self.friend.build_prefix_messages()
+        self.assertEqual(messages[:len(prefix)], prefix)
+        self.assertEqual(messages[len(prefix)]["content"], "我喜欢蓝色")
+        self.assertEqual(messages[len(prefix) + 1]["content"], "记下了，要买牛奶。")
+        self.assertEqual(messages[-1]["role"], "user")
+        self.assertIn("收尾整理", messages[-1]["content"])
+        self.assertIn("上面的本次会话", messages[-1]["content"])
+        self.assertNotIn("我喜欢蓝色", messages[-1]["content"])
+
+        backup = json.loads(backup_path.read_text(encoding="utf-8"))
+        self.assertEqual(
+            [item["content"] for item in backup["messages"]],
+            ["我喜欢蓝色", "记下了，要买牛奶。"],
+        )
+
+        self.assertEqual(final["summary"], "旧会话总结：用户喜欢蓝色，待办是买牛奶。")
+        summary_path = Path(final["summary_file"])
         self.assertTrue(summary_path.is_file())
         summary_record = json.loads(summary_path.read_text(encoding="utf-8"))
-        self.assertEqual(summary_record["提炼"], result["summary"])
+        self.assertEqual(summary_record["提炼"], final["summary"])
         self.assertEqual(len(summary_record["原内容"]), 2)
 
         self.assertIn("用户喜欢蓝色", self.friend.memory.get_memories())
-        self.assertEqual(result["saved_memories"], ["用户喜欢蓝色"])
+        self.assertEqual(final["saved_memories"], ["用户喜欢蓝色"])
         board = self.friend.blackboard.read()
         self.assertEqual(
             board["content"],
             "原有黑板内容\n待办：买牛奶",
         )
         self.assertEqual(board["updated_by"], "model")
-        self.assertTrue(result["blackboard_updated"])
+        self.assertTrue(final["blackboard_updated"])
+
+    def test_new_session_starts_before_background_summary_finishes(self):
+        adapter = BlockingWrapupAdapter()
+        self.friend.llm_adapter = adapter
+        old_session = self.friend.memory.get_session()["id"]
+
+        try:
+            result = self.friend.new_conversation()
+
+            self.assertTrue(result["summary_pending"])
+            self.assertTrue(adapter.started.wait(3))
+            self.assertNotEqual(
+                self.friend.memory.get_session()["id"],
+                old_session,
+            )
+            self.assertEqual(self.friend.memory.get_recent_history(0), [])
+            self.assertTrue(Path(result["backup"]).is_file())
+            self.assertIsNone(self.friend.get_last_wrapup_result())
+        finally:
+            adapter.release.set()
+
+        self.assertTrue(self.friend.wait_for_wrapups(5))
+        final = self.friend.get_last_wrapup_result()
+        self.assertIsNotNone(final)
+        self.assertTrue(final["ok"], final)
+        self.assertEqual(final["summary"], "阻塞后的总结")
 
     def test_new_conversation_without_llm_still_backs_up_and_resets(self):
         self.friend.llm_adapter = None
@@ -143,6 +212,7 @@ class NewConversationTestCase(unittest.TestCase):
         result = self.friend.new_conversation()
 
         self.assertTrue(result["success"])
+        self.assertFalse(result["summary_pending"])
         self.assertTrue(Path(result["backup"]).is_file())
         self.assertIn("未总结旧会话", result["summary_error"])
         self.assertNotEqual(

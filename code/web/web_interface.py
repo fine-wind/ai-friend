@@ -48,6 +48,7 @@ Web 交互界面 - 提供网页聊天、SSE 流式对话与设置页面
 
 from __future__ import annotations
 
+import base64
 import json
 import queue
 import sys
@@ -61,15 +62,25 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, Optional
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from code.core.ai_friend import AIFriend  # noqa: E402
+from code.core.attachments import (  # noqa: E402
+    MAX_ATTACHMENT_BYTES,
+    MAX_ATTACHMENTS_PER_MESSAGE,
+)
+from code.core.cancellation import CancelToken  # noqa: E402
 from code.core.friend_profile import SEND_KEY_OPTIONS  # noqa: E402
-from code.core.llm_settings import LLMSettingsStore  # noqa: E402
+from code.core.llm_settings import (  # noqa: E402
+    LLMSettingsStore,
+    THINKING_LEVELS,
+    coerce_bool,
+    normalize_thinking_level,
+)
 from code.core.logging_utils import (  # noqa: E402
     configure_logging,
     elapsed_ms,
@@ -87,6 +98,7 @@ logger = get_logger("web")
 
 TEMPLATE_DIR = PROJECT_ROOT / "code" / "templates"
 MAX_BODY_BYTES = 1024 * 1024       # 1 MB
+MAX_UPLOAD_BODY_BYTES = MAX_ATTACHMENT_BYTES + 64 * 1024
 MAX_MESSAGE_LENGTH = 4000
 MAX_PROMPT_LENGTH = 20000
 MAX_NAME_LENGTH = 80
@@ -114,6 +126,13 @@ class ChatTurn:
         self.events: list[Dict[str, Any]] = []
         self.done = False
         self.condition = threading.Condition()
+        self.cancel_token = CancelToken()
+        self.user_message_id: Optional[str] = None
+        self.cancelled = False
+        self.failed = False
+
+    def cancel(self) -> None:
+        self.cancel_token.cancel()
 
 
 class EventBus:
@@ -235,9 +254,19 @@ def _run_turn(
                 continuation=continuation,
                 background_turn=background_turn,
                 trigger_id=trigger_id,
+                cancel_event=turn.cancel_token,
             ):
+                current = dict(event)
+                event_type = str(current.get("type") or "")
+                if event_type in ("error", "cancelled", "done"):
+                    if turn.user_message_id:
+                        current.setdefault("user_message_id", turn.user_message_id)
+                if event_type == "error":
+                    turn.failed = True
+                elif event_type == "cancelled":
+                    turn.cancelled = True
                 with turn.condition:
-                    turn.events.append(event)
+                    turn.events.append(current)
                     turn.condition.notify_all()
     except Exception as e:  # 保证订阅者一定能收到结束信号
         logger.exception("对话轮次异常 -> turn=%s", turn.id)
@@ -248,6 +277,12 @@ def _run_turn(
                 "error": f"生成回复失败：{e}",
                 "needs_setup": False,
                 "turn_id": turn.id,
+                "retryable": True,
+                **(
+                    {"user_message_id": turn.user_message_id}
+                    if turn.user_message_id
+                    else {}
+                ),
             })
     finally:
         with turn.condition:
@@ -268,6 +303,8 @@ def start_chat_turn(
     continuation: bool = False,
     background_turn: bool = False,
     trigger_id: Optional[str] = None,
+    attachments: Optional[list[Dict[str, Any]]] = None,
+    user_message_id: Optional[str] = None,
 ) -> Optional[ChatTurn]:
     """启动一轮对话；已有回复在进行时返回 None
 
@@ -280,6 +317,7 @@ def start_chat_turn(
         if _current_turn is not None and not _current_turn.done:
             return None
         turn = ChatTurn(uuid.uuid4().hex)
+        turn.user_message_id = user_message_id
         _current_turn = turn
         logger.info("创建对话轮次 -> turn=%s chars=%d", turn.id, len(message))
 
@@ -287,7 +325,13 @@ def start_chat_turn(
     if record_user and not continuation:
         try:
             with _chat_lock:
-                friend.memory.append_message("user", message, turn_id=turn.id)
+                entry = friend.memory.append_message(
+                    "user",
+                    message,
+                    turn_id=turn.id,
+                    attachments=list(attachments or []) or None,
+                )
+                turn.user_message_id = str(entry.get("id") or "") or None
         except Exception as e:
             traceback.print_exc()
 
@@ -312,9 +356,34 @@ def start_chat_turn(
                 "error": f"无法启动回复：{e}",
                 "needs_setup": False,
                 "turn_id": turn.id,
+                "retryable": True,
+                **(
+                    {"user_message_id": turn.user_message_id}
+                    if turn.user_message_id
+                    else {}
+                ),
             })
             turn.done = True
             turn.condition.notify_all()
+    return turn
+
+
+def _current_turn_is_active() -> bool:
+    with _turn_lock:
+        return _current_turn is not None and not _current_turn.done
+
+
+def cancel_current_turn(wait_timeout: float = 5.0) -> Optional[ChatTurn]:
+    """请求取消当前轮次，并等待它释放对话锁。"""
+    with _turn_lock:
+        turn = _current_turn
+    if turn is None:
+        return None
+    if not turn.done:
+        turn.cancel()
+        with turn.condition:
+            if wait_timeout > 0:
+                turn.condition.wait_for(lambda: turn.done, timeout=wait_timeout)
     return turn
 
 
@@ -360,7 +429,13 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
     sys_version = ""
 
     # ------------------------- 响应辅助方法 -------------------------
-    def _send_bytes(self, body: bytes, content_type: str, status: int = 200) -> None:
+    def _send_bytes(
+        self,
+        body: bytes,
+        content_type: str,
+        status: int = 200,
+        extra_headers: Optional[Dict[str, str]] = None,
+    ) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
@@ -368,6 +443,8 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        for key, value in (extra_headers or {}).items():
+            self.send_header(key, value)
         self.end_headers()
         try:
             self.wfile.write(body)
@@ -386,7 +463,7 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.end_headers()
 
-    def _read_json(self) -> Dict[str, Any]:
+    def _read_json(self, max_bytes: Optional[int] = None) -> Dict[str, Any]:
         """读取并校验 JSON 请求体"""
         raw_length = self.headers.get("Content-Length")
         try:
@@ -396,7 +473,8 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
 
         if length <= 0:
             return {}
-        if length > MAX_BODY_BYTES:
+        limit = MAX_BODY_BYTES if max_bytes is None else max_bytes
+        if length > limit:
             raise ValueError("请求体过大")
 
         raw = self.rfile.read(length)
@@ -409,6 +487,23 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
         if not isinstance(data, dict):
             raise ValueError("请求体必须是 JSON 对象")
         return data
+
+    def _read_raw_body(self, max_bytes: int) -> bytes:
+        raw_length = self.headers.get("Content-Length")
+        try:
+            length = int(raw_length or 0)
+        except (TypeError, ValueError):
+            raise ValueError("Content-Length 无效")
+        if length <= 0:
+            raise ValueError("请求体为空")
+        if length > max_bytes:
+            raise ValueError(
+                f"附件过大（最多 {MAX_ATTACHMENT_BYTES // (1024 * 1024)} MB）"
+            )
+        raw = self.rfile.read(length)
+        if len(raw) != length:
+            raise ValueError("附件上传不完整")
+        return raw
 
     def _serve_template(self, filename: str) -> None:
         template_path = TEMPLATE_DIR / filename
@@ -498,12 +593,34 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
         else:
             api_key = ""
 
+        if "thinking_enabled" in data:
+            thinking_enabled = coerce_bool(
+                data.get("thinking_enabled"), stored.get("thinking_enabled", True)
+            )
+        else:
+            thinking_enabled = bool(stored.get("thinking_enabled", True))
+        if "thinking_level" in data:
+            thinking_level = str(data.get("thinking_level") or "").strip().lower()
+            if thinking_level not in THINKING_LEVELS:
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": "思考等级必须是 " + "、".join(THINKING_LEVELS),
+                    },
+                    HTTPStatus.BAD_REQUEST,
+                )
+                return
+        else:
+            thinking_level = normalize_thinking_level(stored.get("thinking_level"))
+
         friend = get_friend()
         logger.info(
-            "保存 LLM 配置 -> backend=%s model=%s base_url=%s",
+            "保存 LLM 配置 -> backend=%s model=%s base_url=%s thinking=%s/%s",
             backend,
             model or "auto",
             base_url,
+            "on" if thinking_enabled else "off",
+            thinking_level,
         )
         with _chat_lock:
             adapter = friend.configure_llm(
@@ -512,6 +629,8 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                 base_url=base_url,
                 api_key=api_key,
                 use_env=False,
+                thinking_enabled=thinking_enabled,
+                thinking_level=thinking_level,
             )
 
         if adapter is None:
@@ -526,7 +645,14 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
 
         resolved_model = adapter.model_path or model
         try:
-            settings.save(backend, base_url, resolved_model, api_key)
+            settings.save(
+                backend,
+                base_url,
+                resolved_model,
+                api_key,
+                thinking_enabled=thinking_enabled,
+                thinking_level=thinking_level,
+            )
         except (OSError, ValueError) as e:
             self._send_json(
                 {"success": False, "error": f"配置已生效，但写入配置文件失败：{e}"},
@@ -546,6 +672,73 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
         with _chat_lock:
             friend.clear_llm()
         self._send_json({"success": True})
+
+    # ------------------------- 附件上传与读取 -------------------------
+    def _handle_attachment_upload(self, parsed: Any) -> None:
+        friend = get_friend()
+        query = parse_qs(parsed.query)
+        header_name = self.headers.get("X-File-Name", "")
+        name = query.get("name", [""])[0] or header_name or "附件"
+        content_type = self.headers.get("Content-Type", "")
+        media_type = content_type.split(";", 1)[0].strip().lower()
+
+        try:
+            if media_type == "application/json":
+                payload = self._read_json(
+                    max_bytes=int(MAX_ATTACHMENT_BYTES * 4 / 3) + 2 * 1024 * 1024
+                )
+                name = payload.get("name") or name
+                mime = payload.get("mime") or payload.get("type") or ""
+                inline = payload.get("data")
+                if inline is None:
+                    inline = payload.get("content")
+                if not isinstance(inline, str) or not inline.strip():
+                    raise ValueError("缺少附件内容")
+                meta = friend.attachments.resolve([
+                    {"name": name, "mime": mime, "data": inline}
+                ])[0]
+            else:
+                if not media_type or media_type == "application/octet-stream":
+                    mime = ""
+                else:
+                    mime = media_type
+                body = self._read_raw_body(MAX_UPLOAD_BODY_BYTES)
+                saved = friend.attachments.save(name, mime, body)
+                meta = friend.attachments.public(saved)
+        except ValueError as e:
+            self._send_json(
+                {"success": False, "error": str(e)},
+                HTTPStatus.BAD_REQUEST,
+            )
+            return
+        except OSError as e:
+            traceback.print_exc()
+            self._send_json(
+                {"success": False, "error": f"保存附件失败：{e}"},
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+            )
+            return
+
+        self._send_json({"success": True, "attachment": meta})
+
+    def _handle_attachment_get(self, attachment_id: str) -> None:
+        friend = get_friend()
+        meta = friend.attachments.get(attachment_id)
+        data = friend.attachments.read(attachment_id) if meta else None
+        if meta is None or data is None:
+            self._send_json(
+                {"success": False, "error": "附件不存在或已失效"},
+                HTTPStatus.NOT_FOUND,
+            )
+            return
+        file_name = quote(str(meta.get("name") or "attachment"))
+        self._send_bytes(
+            data,
+            str(meta.get("mime") or "application/octet-stream"),
+            extra_headers={
+                "Content-Disposition": f"inline; filename*=UTF-8''{file_name}",
+            },
+        )
 
     # ------------------------- SSE 聊天 -------------------------
     def _write_sse(self, event: Dict[str, Any]) -> None:
@@ -589,7 +782,9 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
             )
         else:
             lines.append("🔄 没有过往对话需要备份。")
-        if result.get("summary_time"):
+        if result.get("summary_pending"):
+            lines.append("🧠 旧会话正在后台总结，完成后会按需记录记忆或写入小黑板。")
+        elif result.get("summary_time"):
             lines.append("🧠 旧会话已总结并保存。")
         saved_memories = result.get("saved_memories") or []
         if saved_memories:
@@ -602,7 +797,7 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
         return "\n".join(lines)
 
     def _handle_chat_new(self) -> None:
-        """开启新会话：先备份旧会话，再总结并整理记忆/小黑板，最后重开。"""
+        """开启新会话：备份旧会话后立即重开，旧会话的总结在后台进行。"""
         with _turn_lock:
             busy = _current_turn is not None and not _current_turn.done
         if busy:
@@ -632,7 +827,25 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
 
     def _handle_chat_stream(self, data: Dict[str, Any]) -> None:
         message = str(data.get("message") or "").strip()
-        if not message:
+        raw_attachments = data.get("attachments")
+        if raw_attachments is None:
+            raw_attachments = data.get("attachment_ids")
+        if raw_attachments is not None and not isinstance(raw_attachments, list):
+            self._send_json(
+                {"success": False, "error": "attachments 必须是列表"},
+                HTTPStatus.BAD_REQUEST,
+            )
+            return
+        friend = get_friend()
+        try:
+            attachments = friend.resolve_attachments(raw_attachments or [])
+        except ValueError as e:
+            self._send_json(
+                {"success": False, "error": str(e)},
+                HTTPStatus.BAD_REQUEST,
+            )
+            return
+        if not message and not attachments:
             self._send_json(
                 {"success": False, "error": "消息不能为空"},
                 HTTPStatus.BAD_REQUEST,
@@ -645,10 +858,13 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
-        logger.info("收到聊天请求 -> chars=%d", len(message))
+        logger.info(
+            "收到聊天请求 -> chars=%d attachments=%d",
+            len(message),
+            len(attachments),
+        )
         logger.debug("聊天请求预览：%s", preview(message, 200))
 
-        friend = get_friend()
         if friend.llm_adapter is None:
             self._send_json(
                 {
@@ -660,7 +876,21 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
-        turn = start_chat_turn(friend, message)
+        # 用户在上一条回复进行中直接发送：先停止旧回复，再开始新的一轮（插话）。
+        if _current_turn_is_active():
+            cancel_current_turn(wait_timeout=5.0)
+        if _current_turn_is_active():
+            self._send_json(
+                {
+                    "success": False,
+                    "busy": True,
+                    "error": "上一轮回复仍在停止中，请稍后再试",
+                },
+                HTTPStatus.CONFLICT,
+            )
+            return
+
+        turn = start_chat_turn(friend, message, attachments=attachments)
         if turn is None:
             self._send_json(
                 {
@@ -680,9 +910,122 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
         except Exception as e:
             traceback.print_exc()
             try:
-                self._write_sse({"type": "error", "error": f"服务器内部错误：{e}"})
+                self._write_sse({
+                    "type": "error",
+                    "error": f"服务器内部错误：{e}",
+                    "retryable": True,
+                    "user_message_id": turn.user_message_id,
+                })
             except ConnectionError:
                 pass
+
+    def _handle_chat_retry(self, data: Dict[str, Any]) -> None:
+        """LLM 没有回应时重试最后一条用户消息（不会重复写入用户消息）。"""
+        friend = get_friend()
+        if friend.llm_adapter is None:
+            self._send_json(
+                {
+                    "success": False,
+                    "error": "尚未配置 LLM 后端，请先在设置页配置",
+                    "needs_setup": True,
+                },
+                HTTPStatus.SERVICE_UNAVAILABLE,
+            )
+            return
+        if _current_turn_is_active():
+            self._send_json(
+                {"success": False, "busy": True, "error": "正在回复中，请稍候"},
+                HTTPStatus.CONFLICT,
+            )
+            return
+
+        history = friend.memory.get_visible_history(0)
+        last = history[-1] if history else None
+        if (
+            not last
+            or str(last.get("role") or "") != "user"
+            or bool(last.get("kind"))
+        ):
+            self._send_json(
+                {"success": False, "error": "没有需要重试的用户消息"},
+                HTTPStatus.BAD_REQUEST,
+            )
+            return
+        message_id = str(data.get("message_id") or "").strip()
+        last_id = str(last.get("id") or "")
+        if message_id and message_id != last_id:
+            self._send_json(
+                {"success": False, "error": "这条消息已经不需要重试"},
+                HTTPStatus.CONFLICT,
+            )
+            return
+        message = str(last.get("content") or "").strip()
+        attachments = last.get("attachments") or []
+        if not message and not attachments:
+            self._send_json(
+                {"success": False, "error": "最后一条消息没有内容"},
+                HTTPStatus.BAD_REQUEST,
+            )
+            return
+
+        logger.info(
+            "重试最后一条用户消息 -> id=%s chars=%d attachments=%d",
+            last_id,
+            len(message),
+            len(attachments),
+        )
+        turn = start_chat_turn(
+            friend,
+            message,
+            record_user=False,
+            continuation=True,
+            user_message_id=last_id,
+        )
+        if turn is None:
+            self._send_json(
+                {
+                    "success": False,
+                    "busy": True,
+                    "error": "正在回复中，请稍候",
+                },
+                HTTPStatus.CONFLICT,
+            )
+            return
+
+        self._send_sse_headers()
+        try:
+            self._stream_turn(turn)
+        except ConnectionError:
+            pass
+        except Exception as e:
+            traceback.print_exc()
+            try:
+                self._write_sse({
+                    "type": "error",
+                    "error": f"服务器内部错误：{e}",
+                    "retryable": True,
+                    "user_message_id": last_id,
+                })
+            except ConnectionError:
+                pass
+
+    def _handle_chat_stop(self) -> None:
+        """停止当前正在生成的回复。"""
+        turn = cancel_current_turn(wait_timeout=5.0)
+        if turn is None:
+            self._send_json({
+                "success": True,
+                "stopped": False,
+                "active": False,
+            })
+            return
+        self._send_json({
+            "success": True,
+            "stopped": bool(turn.cancelled),
+            "turn_id": turn.id,
+            "active": not turn.done,
+            "cancelled": bool(turn.cancelled),
+        })
 
     def _handle_chat_resume(self) -> None:
         with _turn_lock:
@@ -703,11 +1046,31 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
     def _handle_chat_status(self) -> None:
         with _turn_lock:
             turn = _current_turn
+        active = bool(turn and not turn.done)
+        retryable = False
+        last_user_message_id = None
+        if not active:
+            try:
+                history = get_friend().memory.get_visible_history(0)
+                last = history[-1] if history else None
+                if (
+                    last
+                    and str(last.get("role") or "") == "user"
+                    and not last.get("kind")
+                ):
+                    retryable = True
+                    last_user_message_id = str(last.get("id") or "") or None
+            except Exception:
+                traceback.print_exc()
         self._send_json({
             "success": True,
-            "active": bool(turn and not turn.done),
+            "active": active,
             "turn_id": turn.id if turn else None,
             "done": bool(turn and turn.done),
+            "cancelled": bool(turn and turn.cancelled),
+            "failed": bool(turn and turn.failed),
+            "retryable": retryable,
+            "last_user_message_id": last_user_message_id,
         })
 
     def _handle_events(self) -> None:
@@ -1403,6 +1766,10 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
         try:
             if path in ("/", "/index.html"):
                 self._serve_template("chat.html")
+            elif path.startswith("/api/attachments/"):
+                self._handle_attachment_get(path.rsplit("/", 1)[-1])
+            elif path.startswith("/api/uploads/"):
+                self._handle_attachment_get(path.rsplit("/", 1)[-1])
             elif path == "/settings":
                 self._serve_template("settings.html")
             elif path == "/planner":
@@ -1514,7 +1881,12 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                 pass
 
     def do_POST(self) -> None:  # noqa: N802
-        path = urlparse(self.path).path
+        parsed = urlparse(self.path)
+        path = parsed.path
+
+        if path in ("/api/attachments", "/api/attachments/upload"):
+            self._handle_attachment_upload(parsed)
+            return
 
         try:
             data = self._read_json()
@@ -1531,6 +1903,14 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/chat/stream":
             self._handle_chat_stream(data)
+            return
+
+        if path == "/api/chat/retry":
+            self._handle_chat_retry(data)
+            return
+
+        if path == "/api/chat/stop":
+            self._handle_chat_stop()
             return
 
         if path == "/api/chat":

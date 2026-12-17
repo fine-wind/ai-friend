@@ -46,6 +46,8 @@ system 只放规则；长期记忆不自动注入 messages，需要时由模型�
   "api_key": "sk-...",
   "embedding_model": "",
   "rag_enabled": false,
+  "thinking_enabled": true,
+  "thinking_level": "default",
   "updated_at": "2026-12-11T15:39:02"
 }
 ```
@@ -53,6 +55,8 @@ system 只放规则；长期记忆不自动注入 messages，需要时由模型�
 - `backend`：`ollama` / `lmstudio` / `openai`
 - `api_key` 只保存在本机文件里，接口不会返回；POSIX 下文件权限为 `600`
 - `embedding_model`、`rag_enabled` 也可以由设置页「Embedding / RAG」单独保存
+- `thinking_enabled`：是否允许模型思考，默认 `true`；为 `false` 时请求携带 `reasoning_effort: "none"` 关闭思考
+- `thinking_level`：思考等级，`default`（不指定，由模型决定）/ `low` / `high` / `xhigh`，默认 `default`
 - `config/llm.json` 已加入 `.gitignore`，不会提交
 
 ## `data/memory.md`（已停用）
@@ -108,7 +112,7 @@ system 只放规则；长期记忆不自动注入 messages，需要时由模型�
 - 询问消息会额外带 `options`（选项）和 `answered`（是否已回答）；未回答的提问刷新后仍可继续选择
 - 带思考或工具的 AI 消息会带 `steps`（展示步骤：`thinking` / `message` / `tool_call` / `tool_result`），以及 `reasoning` / `reasoning_field`（思考原文，供带 tools 的请求回传）；手工改写消息正文会清掉这些字段
 - `distill` 会把提炼结果和被提炼的原消息保存到 `data/distill/<时间>.json`（`{"提炼": ..., "原内容": [...]}`）并开启新会话，不往 `main.json` 写提炼消息；随后通过 `read_distill` 读取最近一次 / 指定时间的提炼结果或原聊天记录
-- 开启新会话时会先备份当前主线到 `data/archive/`，再总结旧会话并按需调用 `save_memory` / `write_blackboard`；总结同样保存到 `data/distill/`，最后清空 `main.json` 并换新 `session.id`；`/new` 不再是特殊命令
+- 开启新会话时会先备份当前主线到 `data/archive/`，立即清空 `main.json` 并换新 `session.id`，旧会话在后台复用主线消息前缀（收尾提示词追加在最后，沿用主线工具定义以复用缓存）总结，并按需调用 `save_memory` / `write_blackboard`；总结同样保存到 `data/distill/`；`/new` 不再是特殊命令
 - 消息可能带 `turn_id`，用于刷新页面后把“已从历史加载的消息”和“正在续接的 SSE 回复”去重
 - 分叉完成后的分支输出是 `delegate_task` 的工具结果：`hidden: true`、`role: "tool"`、`kind: "branch_result"`，附带原 `tool_call_id`、`tool_name`、`tool_arguments`（以及可选的 `tool_call_reasoning` / 字段名）。拼请求时会补出配对的 assistant `tool_calls`
 - 定时任务结果（`kind=scheduled_task`）和日历提醒（`kind=calendar_reminder`）不是工具，保存为 `role: "user"` 的后台数据；拼请求时包成 `<background_event kind="...">`，`system` 只放规则

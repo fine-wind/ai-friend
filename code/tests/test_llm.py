@@ -227,6 +227,55 @@ class LLMAdapterTestCase(unittest.TestCase):
         self.assertEqual(reasoning, "先想一下再想")
         self.assertEqual(text, "答案")
 
+    def test_openai_compatible_sends_thinking_level(self):
+        adapter = OpenAICompatibleAdapter(
+            "stub-model",
+            self.base,
+            "k",
+            thinking_enabled=True,
+            thinking_level="high",
+        )
+
+        list(adapter.stream_chat([{"role": "user", "content": "你好"}]))
+
+        self.assertEqual(StubHandler.captured["body"]["reasoning_effort"], "high")
+        info = adapter.get_model_info()
+        self.assertTrue(info["thinking_enabled"])
+        self.assertEqual(info["thinking_level"], "high")
+        self.assertEqual(info["reasoning_effort"], "high")
+
+    def test_openai_compatible_disables_thinking(self):
+        adapter = OpenAICompatibleAdapter(
+            "stub-model",
+            self.base,
+            "k",
+            thinking_enabled=False,
+            thinking_level="high",
+        )
+
+        list(adapter.stream_chat([{"role": "user", "content": "你好"}]))
+
+        self.assertEqual(StubHandler.captured["body"]["reasoning_effort"], "none")
+        self.assertEqual(adapter.get_model_info()["reasoning_effort"], "none")
+
+    def test_openai_compatible_default_thinking_omits_parameter(self):
+        adapter = OpenAICompatibleAdapter("stub-model", self.base, "k")
+
+        list(adapter.stream_chat([{"role": "user", "content": "你好"}]))
+
+        self.assertNotIn("reasoning_effort", StubHandler.captured["body"])
+
+    def test_lmstudio_and_ollama_stream_send_thinking_level(self):
+        for adapter in (
+            LMStudioAdapter(url=self.base, thinking_level="low"),
+            OllamaAdapter(url=self.base, thinking_level="low"),
+        ):
+            with self.subTest(adapter=adapter.kind):
+                list(adapter.stream_chat([{"role": "user", "content": "你好"}]))
+                self.assertEqual(
+                    StubHandler.captured["body"]["reasoning_effort"], "low"
+                )
+
     def test_openai_compatible_streaming_tool_call(self):
         adapter = OpenAICompatibleAdapter("tool-model", self.base, "k")
 
@@ -349,8 +398,13 @@ class LLMAdapterTestCase(unittest.TestCase):
             model="stub-model",
             base_url=self.base,
             api_key="k",
+            thinking_enabled=False,
+            thinking_level="xhigh",
         )
         self.assertIsInstance(adapter, OpenAICompatibleAdapter)
+        self.assertFalse(adapter.thinking_enabled)
+        self.assertEqual(adapter.thinking_level, "xhigh")
+        self.assertEqual(adapter.reasoning_effort(), "none")
 
         no_key_adapter = find_available_local_model(
             backend="openai",
