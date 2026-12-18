@@ -15,6 +15,7 @@ LLM 适配器 - 支持 Ollama、LM Studio 以及任意 OpenAI 兼容接口（Dee
     AIFRIEND_LMSTUDIO_URL=LM Studio 地址，默认 http://127.0.0.1:1234
     AIFRIEND_THINKING_ENABLED=on|off（不设置时允许思考；off 会发送 reasoning_effort=none）
     AIFRIEND_THINKING_LEVEL=default|low|high|xhigh（默认 default，不指定等级）
+    AIFRIEND_MAX_TOKENS=单次回复的输出上限（默认 8192；思考内容与正文共用这份预算）
 
 也可以把上述配置写在项目根目录的 .env 文件中，系统环境变量优先。
 """
@@ -50,6 +51,9 @@ CONTEXT_WINDOW_TTL = 30.0  # 上下文窗口缓存时间（秒）
 
 DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
 DEFAULT_LMSTUDIO_URL = "http://127.0.0.1:1234"
+# 单次回复的输出上限。思考模型的 reasoning 与正文共用这份预算，
+# 4096 会被长思考吃光、正文变成空回复，所以默认给到 8192。
+DEFAULT_MAX_TOKENS = 8192
 
 logger = get_logger("llm")
 
@@ -129,6 +133,17 @@ def _positive_int(value: Any) -> Optional[int]:
     except (TypeError, ValueError):
         return None
     return number if number > 0 else None
+
+
+def _resolve_max_tokens(value: Any = None) -> int:
+    """解析输出 token 上限：显式传入 > 环境变量 AIFRIEND_MAX_TOKENS > 默认值。"""
+    number = _positive_int(value)
+    if number:
+        return number
+    number = _positive_int(_env("AIFRIEND_MAX_TOKENS"))
+    if number:
+        return number
+    return DEFAULT_MAX_TOKENS
 
 
 def _extract_context_window(model: Dict[str, Any]) -> Optional[int]:
@@ -625,6 +640,7 @@ def _stream_openai_chat(
         payload["tool_choice"] = "auto"
 
     tool_acc: Dict[int, Dict[str, str]] = {}
+    finish_reason = ""
     started = time.monotonic()
     text_chars = 0
     reasoning_chars = 0
@@ -667,6 +683,9 @@ def _stream_openai_chat(
         if not choices:
             continue
         choice = choices[0] if isinstance(choices[0], dict) else {}
+
+        if choice.get("finish_reason"):
+            finish_reason = str(choice.get("finish_reason") or "")
 
         delta = choice.get("delta")
         if not isinstance(delta, dict):
@@ -776,11 +795,12 @@ def _stream_openai_chat(
         )
 
     logger.info(
-        "模型流式响应 <- model=%s reasoning=%d chars text=%d chars tool_calls=%d（%dms）",
+        "模型流式响应 <- model=%s reasoning=%d chars text=%d chars tool_calls=%d finish_reason=%s（%dms）",
         model,
         reasoning_chars,
         text_chars,
         len(tool_acc) + len(dsml_calls),
+        finish_reason or "-",
         elapsed_ms(started),
     )
     if reasoning_parts_all:
@@ -819,6 +839,14 @@ def _stream_openai_chat(
             preview(json.dumps(calls, ensure_ascii=False), 2000),
         )
         yield {"type": "tool_calls", "tool_calls": calls}
+
+    # 结束原因：length 表示撞到 max_tokens 上限（思考吃掉的也算在内），
+    # 上层据此判断“空回复”“半截话”“残缺工具调用”这些情况。
+    yield {
+        "type": "finish",
+        "finish_reason": finish_reason,
+        "max_tokens": max_tokens,
+    }
 
 
 def _http_embeddings(
@@ -953,14 +981,14 @@ class LLMAdapter(ABC):
     def __init__(
         self,
         model_path: str,
-        max_tokens: int = 4096,
+        max_tokens: Optional[int] = None,
         temperature: float = 0.7,
         *,
         thinking_enabled: Any = True,
         thinking_level: Any = DEFAULT_THINKING_LEVEL,
     ):
         self.model_path = model_path
-        self.max_tokens = max_tokens
+        self.max_tokens = _resolve_max_tokens(max_tokens)
         self.temperature = temperature
         self.thinking_enabled = coerce_bool(thinking_enabled, True)
         self.thinking_level = normalize_thinking_level(thinking_level)
@@ -1069,11 +1097,13 @@ class OllamaAdapter(LLMAdapter):
         model_path: str = "",
         url: Optional[str] = None,
         *,
+        max_tokens: Optional[int] = None,
         thinking_enabled: Any = True,
         thinking_level: Any = DEFAULT_THINKING_LEVEL,
     ):
         super().__init__(
             model_path or "",
+            max_tokens=max_tokens,
             thinking_enabled=thinking_enabled,
             thinking_level=thinking_level,
         )
@@ -1195,11 +1225,13 @@ class LMStudioAdapter(LLMAdapter):
         model_path: str = "",
         url: Optional[str] = None,
         *,
+        max_tokens: Optional[int] = None,
         thinking_enabled: Any = True,
         thinking_level: Any = DEFAULT_THINKING_LEVEL,
     ):
         super().__init__(
             model_path or "",
+            max_tokens=max_tokens,
             thinking_enabled=thinking_enabled,
             thinking_level=thinking_level,
         )
@@ -1319,11 +1351,13 @@ class OpenAICompatibleAdapter(LLMAdapter):
         base_url: str,
         api_key: str,
         *,
+        max_tokens: Optional[int] = None,
         thinking_enabled: Any = True,
         thinking_level: Any = DEFAULT_THINKING_LEVEL,
     ):
         super().__init__(
             model_path,
+            max_tokens=max_tokens,
             thinking_enabled=thinking_enabled,
             thinking_level=thinking_level,
         )

@@ -863,6 +863,13 @@ class AIFriend:
                     yield {"type": "delta", "text": text}
             elif event_type == "tool_calls":
                 collector["tool_calls"].extend(event.get("tool_calls") or [])
+            elif event_type == "finish":
+                collector["finish_reason"] = str(
+                    event.get("finish_reason") or ""
+                )
+                max_tokens = event.get("max_tokens")
+                if max_tokens:
+                    collector["max_tokens"] = max_tokens
 
     @staticmethod
     def _adapter_accepts_cancel(target: Any) -> bool:
@@ -1886,6 +1893,19 @@ class AIFriend:
             reasoning_fields.extend(collector.get("reasoning_fields") or [])
 
             if calls and use_tools:
+                if str(collector.get("finish_reason") or "") == "length":
+                    logger.warning(
+                        "模型输出撞到上限（max_tokens=%s），工具调用参数可能不完整",
+                        collector.get("max_tokens"),
+                    )
+                    yield {
+                        "type": "warning",
+                        "message": (
+                            "模型输出达到上限"
+                            f"（max_tokens={collector.get('max_tokens') or '?'}），"
+                            "工具调用参数可能被截断。"
+                        ),
+                    }
                 tool_calls_payload: List[Dict[str, Any]] = []
                 normalized_calls: List[Dict[str, Any]] = []
 
@@ -2155,9 +2175,28 @@ class AIFriend:
                 "".join(all_text_parts).strip()
             ).strip()
             if not final_text:
+                finish_reason = str(collector.get("finish_reason") or "")
+                max_tokens = collector.get("max_tokens")
+                if finish_reason == "length":
+                    # 思考把输出预算用完了，正文一个字都没剩下
+                    error_message = (
+                        "模型思考用完了输出预算"
+                        f"（max_tokens={max_tokens or '?'}），正文为空。"
+                        "重试一次，或调大环境变量 AIFRIEND_MAX_TOKENS。"
+                    )
+                    logger.warning(
+                        "主线模型空回复：finish_reason=length max_tokens=%s",
+                        max_tokens,
+                    )
+                else:
+                    error_message = "模型返回了空回复"
+                    logger.warning(
+                        "主线模型空回复：finish_reason=%s",
+                        finish_reason or "-",
+                    )
                 yield {
                     "type": "error",
-                    "error": "模型返回了空回复",
+                    "error": error_message,
                     "needs_setup": False,
                     "retryable": True,
                     "context_usage": self.get_context_usage(
@@ -2166,6 +2205,20 @@ class AIFriend:
                     ),
                 }
                 return
+
+            if str(collector.get("finish_reason") or "") == "length":
+                max_tokens = collector.get("max_tokens")
+                logger.warning(
+                    "主线回复被输出上限截断：max_tokens=%s text=%d chars",
+                    max_tokens,
+                    len(final_text),
+                )
+                final_text = (
+                    f"{final_text}\n\n"
+                    f"（这条回复被输出上限截断：max_tokens={max_tokens or '?'}，"
+                    "思考已占用一部分预算。让我“继续”即可接着写，"
+                    "或调大环境变量 AIFRIEND_MAX_TOKENS）"
+                )
 
             timestamp = datetime.now().isoformat()
             # 后台事件触发时保持用户原来的情绪，不用触发词覆盖

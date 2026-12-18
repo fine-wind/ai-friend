@@ -92,6 +92,47 @@ class WorkspaceTestCase(unittest.TestCase):
         with self.assertRaises(WorkspaceError):
             self.workspace.run_command("echo hello", cwd="..")
 
+    def test_read_file_paging(self):
+        text = "".join(f"line{i}\n" for i in range(1, 31))  # 30 行
+        self.workspace.write_file("p.txt", text)
+
+        page = self.workspace.read_file("p.txt", max_chars=40)
+        self.assertTrue(page["truncated"])
+        self.assertEqual(page["start_line"], 1)
+        self.assertEqual(page["total_lines"], 30)
+        self.assertTrue(page["content"].endswith("\n"))
+        self.assertIn("next_start_line", page)
+        self.assertIn("hint", page)
+
+        collected = page["content"]
+        for _ in range(60):
+            if not page["truncated"]:
+                break
+            page = self.workspace.read_file(
+                "p.txt",
+                max_chars=40,
+                start_line=page["next_start_line"],
+                start_char=page["next_start_char"],
+            )
+            collected += page["content"]
+        self.assertEqual(collected, text)
+
+        tail = self.workspace.read_file("p.txt", start_line=25)
+        self.assertFalse(tail["truncated"])
+        self.assertTrue(tail["content"].startswith("line25"))
+
+    def test_read_file_long_single_line_uses_start_char(self):
+        self.workspace.write_file("one.txt", "x" * 50)
+        head = self.workspace.read_file("one.txt", max_chars=10)
+        self.assertTrue(head["truncated"])
+        self.assertEqual(head["content"], "x" * 10)
+        self.assertEqual(head["next_start_line"], 1)
+        self.assertEqual(head["next_start_char"], 10)
+        rest = self.workspace.read_file(
+            "one.txt", max_chars=10, start_line=1, start_char=10
+        )
+        self.assertEqual(rest["content"], "x" * 10)
+
     def test_status_and_default_root_env(self):
         self.workspace.ensure()
         status = self.workspace.status()

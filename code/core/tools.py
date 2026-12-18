@@ -356,7 +356,10 @@ class ToolRegistry:
                 ),
                 _tool(
                     "read_file",
-                    "读取工作空间中的文本文件。",
+                    "读取工作空间中的文本文件。按整行返回内容；文件过长时只返回"
+                    "前一段，结果里会给出 next_start_line（以及 next_start_char）"
+                    "和 hint，照着它们再调一次本工具即可接着读，不要改用 run_command 去 cat。"
+                    "truncated=true 表示后面还有内容。",
                     {
                         "path": {
                             "type": "string",
@@ -364,7 +367,17 @@ class ToolRegistry:
                         },
                         "max_chars": {
                             "type": "integer",
-                            "description": "最多返回多少个字符，默认 20000",
+                            "description": "本次最多返回多少个字符，默认 20000，上限 100000",
+                        },
+                        "start_line": {
+                            "type": "integer",
+                            "description": "从第几行开始读（从 1 起），默认 1；"
+                            "想接着上次往下读时填上一次结果里的 next_start_line",
+                        },
+                        "start_char": {
+                            "type": "integer",
+                            "description": "起始行内再跳过多少个字符，默认 0；"
+                            "只有单行特别长（比如压缩过的 JSON）才用得上",
                         },
                     },
                     ["path"],
@@ -1255,13 +1268,15 @@ class ToolRegistry:
         return self._workspace().list_files(
             path=str(arguments.get("path") or "."),
             recursive=self._as_bool(arguments.get("recursive"), False),
-            max_results=arguments.get("max_results", 200),
+            max_results=arguments.get("max_results", 100),
         )
 
     def _read_file(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         return self._workspace().read_file(
             path=str(arguments.get("path") or ""),
             max_chars=arguments.get("max_chars", 20000),
+            start_line=arguments.get("start_line", 1),
+            start_char=arguments.get("start_char", 0),
         )
 
     def _view_image(self, arguments: Dict[str, Any]) -> Dict[str, Any]:

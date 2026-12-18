@@ -105,6 +105,10 @@ class StubHandler(BaseHTTPRequestHandler):
             ):
                 self._sse({"choices": [{"delta": {"content": piece}}]})
             self._sse({"choices": [{"delta": {}, "finish_reason": "stop"}]})
+        elif payload.get("model") == "thinking-cut-model":
+            # 思考把输出预算吃光：只有 reasoning，没有正文
+            self._sse({"choices": [{"delta": {"reasoning_content": "想了很久"}}]})
+            self._sse({"choices": [{"delta": {}, "finish_reason": "length"}]})
         elif payload.get("model") == "reasoning-model":
             self._sse({"choices": [{"delta": {"reasoning_content": "先想"}}]})
             self._sse({"choices": [{"delta": {"reasoning": "一下"}}]})
@@ -226,6 +230,31 @@ class LLMAdapterTestCase(unittest.TestCase):
 
         self.assertEqual(reasoning, "先想一下再想")
         self.assertEqual(text, "答案")
+
+    def test_stream_emits_finish_reason_when_budget_exhausted(self):
+        adapter = OpenAICompatibleAdapter("thinking-cut-model", self.base, "k")
+
+        events = list(adapter.stream_chat([{"role": "user", "content": "想一下"}]))
+        finish = [event for event in events if event["type"] == "finish"]
+
+        self.assertEqual(len(finish), 1)
+        self.assertEqual(finish[0]["finish_reason"], "length")
+        self.assertEqual(finish[0]["max_tokens"], adapter.max_tokens)
+        self.assertFalse([event for event in events if event["type"] == "text"])
+
+    def test_max_tokens_default_and_env_override(self):
+        adapter = OpenAICompatibleAdapter("stub-model", self.base, "k")
+        self.assertEqual(adapter.max_tokens, 8192)
+
+        with patch.dict(os.environ, {"AIFRIEND_MAX_TOKENS": "16384"}):
+            adapter = OpenAICompatibleAdapter("stub-model", self.base, "k")
+            self.assertEqual(adapter.max_tokens, 16384)
+
+        with patch.dict(os.environ, {"AIFRIEND_MAX_TOKENS": "16384"}):
+            adapter = OpenAICompatibleAdapter(
+                "stub-model", self.base, "k", max_tokens=4096
+            )
+            self.assertEqual(adapter.max_tokens, 4096)
 
     def test_openai_compatible_sends_thinking_level(self):
         adapter = OpenAICompatibleAdapter(

@@ -24,8 +24,9 @@ logger = get_logger("workspace")
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_WORKSPACE = "/work"
 
-MAX_LIST_RESULTS = 500
+MAX_LIST_RESULTS = 200
 MAX_READ_CHARS = 20000
+MAX_READ_LIMIT_CHARS = 100000
 MAX_WRITE_BYTES = 1024 * 1024
 MAX_OUTPUT_CHARS = 20000
 MAX_COMMAND_CHARS = 4000
@@ -108,7 +109,7 @@ class Workspace:
         self,
         path: str = ".",
         recursive: bool = False,
-        max_results: int = 200,
+        max_results: int = 100,
     ) -> Dict[str, Any]:
         target = self.resolve(path)
         if not target.exists():
@@ -155,37 +156,118 @@ class Workspace:
             "truncated": len(entries) >= limit,
         }
 
-    def read_file(self, path: str, max_chars: int = MAX_READ_CHARS) -> Dict[str, Any]:
+    def read_file(
+        self,
+        path: str,
+        max_chars: int = MAX_READ_CHARS,
+        start_line: int = 1,
+        start_char: int = 0,
+    ) -> Dict[str, Any]:
+        """读取文本文件的一段内容。
+
+        返回的是整行区间（尽量不把一行从中间切断），文件超出 ``max_chars``
+        时只返回能放下的部分，并在结果里给出 ``next_start_line`` /
+        ``next_start_char`` 与 ``hint``，模型可以据此接着往下读，而不必改用
+        ``run_command cat`` 之类绕路。
+        """
         target = self.resolve(path)
         if not target.exists():
             raise WorkspaceError(f"文件不存在：{path}")
         if target.is_dir():
             raise WorkspaceError(f"这是一个目录，不是文件：{path}")
         try:
-            raw = target.read_bytes()
+            with target.open("rb") as handle:
+                head = handle.read(4096)
         except OSError as e:
             raise WorkspaceError(f"读取文件失败：{e}") from e
-        if b"\x00" in raw[:4096]:
+        if b"\x00" in head:
             raise WorkspaceError(f"不支持二进制文件：{path}")
-        text = raw.decode("utf-8", errors="replace")
+
         try:
-            limit = max(1, min(int(max_chars), 100000))
+            limit = max(1, min(int(max_chars), MAX_READ_LIMIT_CHARS))
         except (TypeError, ValueError):
             limit = MAX_READ_CHARS
-        truncated = len(text) > limit
-        logger.debug(
-            "读取工作空间文件：%s size=%d chars=%d",
-            self.relative(target),
-            len(raw),
-            len(text),
-        )
-        return {
+        try:
+            first_line = max(1, int(start_line))
+        except (TypeError, ValueError):
+            first_line = 1
+        try:
+            skip_chars = max(0, int(start_char))
+        except (TypeError, ValueError):
+            skip_chars = 0
+
+        pieces: List[str] = []
+        used = 0
+        last_line = 0
+        next_line = first_line
+        next_char = 0
+        truncated = False
+        total_lines = 0
+        try:
+            with target.open(
+                "r", encoding="utf-8", errors="replace", newline=""
+            ) as handle:
+                for total_lines, line in enumerate(handle, start=1):
+                    if total_lines < first_line:
+                        continue
+                    if total_lines == first_line and skip_chars:
+                        line = line[skip_chars:]
+                        if not line:
+                            continue
+                    if not truncated:
+                        room = limit - used
+                        if len(line) <= room:
+                            pieces.append(line)
+                            used += len(line)
+                            last_line = total_lines
+                            continue
+                        truncated = True
+                        if pieces:
+                            # 已经拿到完整行，就从下一行起整行断，不切半行
+                            next_line, next_char = total_lines, 0
+                        elif room > 0:
+                            # 首行就超长（压缩过的 JSON 之类），按字符切
+                            pieces.append(line[:room])
+                            used += room
+                            last_line = total_lines
+                            next_line, next_char = total_lines, room
+        except OSError as e:
+            raise WorkspaceError(f"读取文件失败：{e}") from e
+
+        content = "".join(pieces)
+        try:
+            size = target.stat().st_size
+        except OSError:
+            size = 0
+
+        result: Dict[str, Any] = {
             "ok": True,
             "path": self.relative(target),
-            "content": text[:limit],
+            "content": content,
             "truncated": truncated,
-            "size": len(raw),
+            "size": size,
+            "start_line": first_line,
+            "end_line": last_line,
+            "total_lines": total_lines,
         }
+        if truncated:
+            result["next_start_line"] = next_line
+            result["next_start_char"] = next_char
+            tail = f", start_char={next_char}" if next_char else ""
+            result["hint"] = (
+                f"内容未读完（共 {total_lines} 行），可用 read_file(path="
+                f"\"{self.relative(target)}\", start_line={next_line}{tail}) 继续读取"
+            )
+        logger.debug(
+            "读取工作空间文件：%s size=%d lines=%s->%s/%s chars=%d",
+            self.relative(target),
+            size,
+            first_line,
+            last_line,
+            total_lines,
+            len(content),
+        )
+        return result
 
     def write_file(
         self,

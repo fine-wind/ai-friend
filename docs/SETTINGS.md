@@ -47,7 +47,7 @@
 | `write_blackboard`      | 写入共享小黑板（默认追加，可覆盖或清空）  |
 | `search_knowledge_base` | RAG 知识库语义检索（启用 RAG 时提供）     |
 | `list_files`            | 查看工作空间中的文件和目录                |
-| `read_file`             | 读取工作空间中的文本文件                  |
+| `read_file`             | 读取工作空间中的文本文件；按整行返回，`start_line` / `start_char` 可续读，超长时给 `next_start_line` 与 `hint` |
 | `write_file`            | 写入工作空间文件（默认不覆盖）            |
 | `edit_file`             | 替换工作空间文件中的文本                  |
 | `run_command`           | 在工作空间中执行命令                      |
