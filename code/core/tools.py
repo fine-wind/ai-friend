@@ -708,7 +708,8 @@ class ToolRegistry:
                 _tool(
                     "read_blackboard",
                     "读取小黑板上的当前内容。小黑板是用户和你的共享记事板，"
-                    "显示在planner页面上；内容不会自动进入上下文，需要时调用本工具读取。",
+                    "显示在planner页面上；内容不会自动进入上下文，需要时调用本工具读取。"
+                    ,
                 ),
                 _tool(
                     "write_blackboard",
