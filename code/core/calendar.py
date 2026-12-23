@@ -1,4 +1,7 @@
-"""日历事项。
+"""这个 agent 自己的日历（按日期存储的事项）。
+
+日历归 agent 所有，用来记录 agent 自己的信息、正在做的事和它周遭的信息，只是借用
+「日历」的概念按日期存储；也可以记录与用户相关的事项。
 
 事项按日期所在的月份分片保存在 ``data/calendar/YYYY-MM.json``：
 
@@ -26,9 +29,9 @@
 - 每个事项只有一个日期，时间是可选项；按日期和开始时间排序。
 - ``remind_minutes``：提前多少分钟推送到主线，``0`` 表示不提醒；没有时间的
   事项按当天 09:00 计算开始时间。提前量不设上限（可以提前几个月）。
-- ``type``：事项归属，``user`` 表示用户的事项，``friend`` 表示朋友（AI）
-  自己的事项，``memory`` 表示朋友日历里的记忆记录（由记忆功能直接写入）；
-  旧文件里没有该字段的事项按 ``user`` 处理。记忆事项不提醒。
+- ``type``：事项归属，``user`` 表示与用户相关的事项，``friend`` 表示 agent
+  自己的事项（沿用旧类型值），``memory`` 表示这个日历里的记忆记录（由记忆
+  功能直接写入）；旧文件里没有该字段的事项按 ``user`` 处理。记忆事项不提醒。
 - ``reminded_at``：已经推送过一次的时间；``acknowledged_at``：用户明确
   「已经看到」的时间。已确认的事项不会再提醒。
 - 写入某个事项时只重写它所在的月份文件，不再重写全部日历。
@@ -64,7 +67,7 @@ MIN_REMIND_MINUTES = 0  # 0 表示不提醒，提前量本身不设上限
 DEFAULT_EVENT_HOUR = 9  # 没有时间的事项按当天 09:00 计算
 REMIND_GRACE = timedelta(hours=1)  # 事项开始后 1 小时内补推一次
 
-EVENT_TYPE_LABELS = {"user": "用户", "friend": "朋友", "memory": "记忆"}
+EVENT_TYPE_LABELS = {"user": "用户", "friend": "Agent 自己", "memory": "记忆"}
 DEFAULT_EVENT_TYPE = "user"
 SHARD_VERSION = "3.0"
 _SHARD_FILE_RE = re.compile(r"^\d{4}-\d{2}\.json$")

@@ -662,7 +662,7 @@
                         <select id="typeFilter" class="filter-select" aria-label="按类型筛选">
                             <option value="all">全部事项</option>
                             <option value="user">用户的事项</option>
-                            <option value="friend">朋友的事项</option>
+                            <option value="friend">Agent 自己的事项</option>
                             <option value="memory">记忆</option>
                         </select>
                         <button class="btn primary" id="addEventBtn" type="button">＋ 新建事项</button>
@@ -674,7 +674,7 @@
                     <span>五</span><span>六</span><span>日</span>
                 </div>
                 <div class="calendar-grid" id="calendarGrid"></div>
-                <p class="muted calendar-hint">默认选中今天；点击日期先选中，再点一次选中的日期：当天有事项时打开列表，没有事项时直接新建。</p>
+                <p class="muted calendar-hint">这是这个 agent 自己的日历：记录它自己的信息和周遭的信息，只是以日历的概念按日期存储。默认选中今天；点击日期先选中，再点一次选中的日期：当天有事项时打开列表，没有事项时直接新建。</p>
 
                 <div class="agenda">
                     <div class="section-head">
@@ -708,7 +708,8 @@
                     </div>
                 </div>
                 <p class="muted" style="margin-bottom: 12px;">
-                    模型可以在对话中通过工具随时写入小黑板；也可以在这里直接编辑后保存。
+                    小黑板以纯文本保存；模型可以在对话中通过工具随时写入，也可以在这里直接编辑。
+                    每次保存或清空前都会自动备份旧内容。
                 </p>
                 <div class="field">
                     <label for="blackboardContent">小黑板内容</label>
@@ -757,7 +758,7 @@
                         </label>
                         <label>
                             <input type="checkbox" name="eventType" value="friend">
-                            <span id="eventTypeFriendLabel">朋友 的事</span>
+                            <span id="eventTypeFriendLabel">Agent 自己的事</span>
                         </label>
                         <label>
                             <input type="checkbox" name="eventType" value="memory">
@@ -900,7 +901,7 @@
             events: [],
             tasks: [],
             typeFilter: 'all',
-            friendName: '朋友',
+            friendName: 'Agent',
             userName: '用户',
             selectedDate: dateISO(today),
             dayListDate: '',
@@ -1072,7 +1073,7 @@
         async function loadNames() {
             try {
                 const data = await apiGet('/api/friend');
-                state.friendName = String(data.name || '').trim() || '朋友';
+                state.friendName = String(data.name || '').trim() || 'Agent';
                 state.userName = String(data.user_name || '').trim() || '用户';
             } catch (error) {
                 // 读取失败时保留默认名称
@@ -1087,7 +1088,7 @@
             const labels = {
                 all: '全部事项',
                 user: `${state.userName} 的事项`,
-                friend: `${state.friendName} 的事项`,
+                friend: `${state.friendName} 自己的事项`,
                 memory: '记忆',
             };
             const values = ['all', 'user', 'friend', 'memory'];
@@ -1113,7 +1114,7 @@
             const userChoice = document.getElementById('eventTypeUserLabel');
             const friendChoice = document.getElementById('eventTypeFriendLabel');
             if (userChoice) userChoice.textContent = `${state.userName} 的事`;
-            if (friendChoice) friendChoice.textContent = `${state.friendName} 的事`;
+            if (friendChoice) friendChoice.textContent = `${state.friendName} 自己的事`;
         }
 
         function eventTypeInputs() {
@@ -1752,7 +1753,7 @@
                 });
                 blackboardDirty = false;
                 applyBlackboard(data.blackboard || {}, true);
-                showToast('小黑板已保存');
+                showToast('小黑板已保存并备份旧内容');
             } catch (error) {
                 showToast(`保存小黑板失败：${error.message}`, 'error');
             } finally {
@@ -1766,7 +1767,7 @@
                 const data = await apiPost('/api/blackboard', { content: '' });
                 blackboardDirty = false;
                 applyBlackboard(data.blackboard || {}, true);
-                showToast('小黑板已清空');
+                showToast('小黑板已清空，旧内容已备份');
             } catch (error) {
                 showToast(`清空小黑板失败：${error.message}`, 'error');
             }

@@ -29,6 +29,7 @@ from .friend_profile import FriendProfile
 from .logging_utils import elapsed_ms, get_logger, preview
 from .memory import BACKGROUND_EVENT_KINDS, MemoryManager
 from .memory_settings import MemorySettingsStore
+from .mcp import MCPManager
 from .rag import RAGIndex
 from .scheduled_tasks import ScheduledTaskStore
 from .storage import write_text_atomic
@@ -83,7 +84,8 @@ WRAPUP_HINT = (
     "请先根据上面的本次会话写出简洁、客观的总结，保留关键事实、结论、决定、偏好、情绪和未决问题。"
     "总结会作为提炼记录保存，只返回总结正文，不要寒暄，不要标题，不要提及备份路径或新会话。\n"
     "写完总结后，如果确实有需要跨会话保留的内容，再按需调用工具：\n"
-    "   - 值得长期记住的用户事实、偏好、关系、约定等，调用 save_memory 保存；"
+    "   - 值得长期记住的用户事实、偏好、关系、约定等，调用 save_memory 保存到日历中；"
+    "记忆统一以日历事项存储，不要另存到工作空间文件。"
     "不确定是否已记录时先用 search_memory 查询，避免重复；不要保存寒暄或无关紧要的细节。\n"
     "   - 当前待办、临时计划、正在处理的事、提醒等共享信息，先调用 read_blackboard 查看，"
     "再用 write_blackboard 写入或更新；保留原有有用内容，不要无故清空或覆盖；"
@@ -104,6 +106,76 @@ WRAPUP_TOOL_NAMES = frozenset({
 
 logger = get_logger("mainline")
 AUTO_WINDOW = object()
+
+_TOOL_ERROR_HINTS = (
+    "tool",
+    "function calling",
+    "function_call",
+    "function call",
+)
+
+
+def _is_tools_unsupported_error(error: BaseException) -> bool:
+    """判断异常是否在说「后端不接受 tools 参数」。
+
+    超时、断线、限流、鉴权失败等和 tools 无关，不能当成模型不支持工具调用。
+    """
+    if isinstance(error, TimeoutError):
+        return False
+    text = str(error)
+    lowered = text.lower()
+    if not any(hint in lowered for hint in _TOOL_ERROR_HINTS):
+        return False
+    if any(hint in lowered for hint in (
+        "timed out",
+        "timeout",
+        "rate limit",
+        "too many requests",
+        "connection reset",
+        "connection refused",
+        "connection aborted",
+    )):
+        return False
+    status = re.match(r"\s*HTTP\s+(\d{3})", text)
+    if status:
+        code = int(status.group(1))
+        # 只有请求参数被拒绝的 4xx（且不是鉴权 / 超时 / 限流）才可能是不支持 tools
+        if not 400 <= code < 500 or code in (401, 403, 408, 429):
+            return False
+    return True
+
+
+def _can_retry_without_tools(
+    use_tools: bool,
+    collector: Dict[str, Any],
+    error: BaseException,
+) -> bool:
+    """未产出任何内容、且错误明确指向 tools 参数时，才允许降级为普通对话。"""
+    if not use_tools or not _is_tools_unsupported_error(error):
+        return False
+    return not (
+        collector.get("text")
+        or collector.get("tool_calls")
+        or collector.get("thinking")
+    )
+
+
+def _describe_model_failure(error: BaseException) -> str:
+    """把模型调用异常转成给用户看的错误文字；超时不要误报成“不支持工具”。"""
+    text = str(error)
+    if isinstance(error, TimeoutError) or "timed out" in text.lower():
+        try:
+            from ..models.llm_adapter import get_generate_timeout
+
+            timeout_text = f"{get_generate_timeout():g} 秒"
+        except Exception:
+            timeout_text = "设定的时间"
+        return (
+            f"模型响应超时：{timeout_text}内没有收到新内容，已保留工具调用能力。"
+            "可以重试，或调大环境变量 AIFRIEND_GENERATE_TIMEOUT（Docker 部署可写在 .env）。"
+            f"原始错误：{text}"
+        )
+    return f"模型调用失败：{text}"
 
 
 class AIFriend:
@@ -132,6 +204,7 @@ class AIFriend:
         workspace_dir: Optional[str] = None,
         distill_dir: Optional[str] = None,
         attachment_dir: Optional[str] = None,
+        mcp_path: Optional[str] = None,
     ) -> None:
         """
         初始化 AI 朋友
@@ -153,10 +226,11 @@ class AIFriend:
         :param calendar_path: 日历存储基路径（默认与 memory_path 同级的 calendar.json；
             事项按月存到同级 calendar/ 目录）
         :param tasks_path: 定时任务文件（默认与 memory_path 同级的 tasks.json）
-        :param blackboard_path: 小黑板文件（默认与 memory_path 同级的 blackboard.json）
+        :param blackboard_path: 小黑板纯文本文件（默认与 memory_path 同级的 blackboard.txt）
         :param workspace_dir: 工作空间根目录（默认 /work，可用 AIFRIEND_WORKSPACE 覆盖）
         :param distill_dir: 提炼记录目录（默认与 memory_path 同级的 distill/）
         :param attachment_dir: 聊天附件目录（默认与 memory_path 同级的 uploads/）
+        :param mcp_path: MCP 服务器配置文件（默认与朋友资料同级的 mcp.json）
         """
         self.profile = FriendProfile(profile_path)
         # memory_path 仅作为数据目录基准（默认 data/memory.md）；profile_path 默认 config/friend.json
@@ -180,6 +254,12 @@ class AIFriend:
             calendar=self.calendar,
         )
         profile_file = Path(self.profile.profile_path)
+        mcp_file = (
+            Path(mcp_path)
+            if mcp_path
+            else profile_file.with_name("mcp.json")
+        )
+        self.mcp = MCPManager(str(mcp_file))
         settings_path = (
             Path(memory_settings_path)
             if memory_settings_path
@@ -195,7 +275,7 @@ class AIFriend:
         blackboard_file = (
             Path(blackboard_path)
             if blackboard_path
-            else memory_file.with_name("blackboard.json")
+            else memory_file.with_name("blackboard.txt")
         )
         self.blackboard = BlackboardStore(
             str(blackboard_file),
@@ -239,6 +319,7 @@ class AIFriend:
         self.embedding_model = (embedding_model or "").strip()
         self.rag_enabled = bool(rag_enabled)
         self.rag = RAGIndex(knowledge_dir or None, rag_index_path or None)
+        self._tool_definitions_lock = threading.RLock()
         self.tools = ToolRegistry(
             self.memory,
             None,
@@ -249,8 +330,10 @@ class AIFriend:
             llm_provider=lambda: self.llm_adapter,
             distill_store=self.distill_store,
             attachments=self.attachments,
+            mcp=self.mcp,
         )
         self._tool_definitions: List[Dict[str, Any]] = []
+        self.mcp.set_change_callback(self._on_mcp_change)
 
         # 获取模型适配器
         self.llm_backend = llm_backend
@@ -263,6 +346,8 @@ class AIFriend:
         self.llm_adapter = None
         self._load_llm()
         self.configure_rag(self.embedding_model, self.rag_enabled)
+        # 配置了 MCP 服务器时在后台连接，连上后会自动刷新工具定义
+        self.mcp.start()
 
     # ------------------------- LLM 配置 -------------------------
     def _load_llm(self) -> None:
@@ -376,7 +461,7 @@ class AIFriend:
         self.rag_enabled = bool(rag_enabled) and bool(self.embedding_model)
         embed_fn = self._embed_texts if (self.rag_enabled and self.llm_adapter) else None
         self.rag.configure(embed_fn, self.embedding_model, self._adapter_base_url())
-        self.tools = ToolRegistry(
+        new_tools = ToolRegistry(
             self.memory,
             self.rag if self.rag_enabled else None,
             workspace=self.workspace,
@@ -386,9 +471,11 @@ class AIFriend:
             llm_provider=lambda: self.llm_adapter,
             distill_store=self.distill_store,
             attachments=self.attachments,
+            mcp=self.mcp,
         )
-        self._branch_tool_definitions = self.tools.definitions()
-        self._tool_definitions = self._mainline_tools()
+        with self._tool_definitions_lock:
+            self.tools = new_tools
+            self._refresh_tool_definitions()
         status = self.rag.status()
         logger.info(
             "RAG 配置 -> enabled=%s model=%s chunks=%d",
@@ -1011,6 +1098,23 @@ class AIFriend:
     def _mainline_tools(self) -> List[Dict[str, Any]]:
         """主线的工具：全部内置工具 + 主线专属工具（delegate_task / ask_user / distill / read_distill）。"""
         return self.tools.definitions(mainline=True)
+
+    def _refresh_tool_definitions(self) -> None:
+        """重建主线与分叉的工具定义快照（MCP 工具列表变化时也会调用）。"""
+        tools = self.tools
+        branch_definitions = tools.definitions()
+        mainline_definitions = tools.definitions(mainline=True)
+        with self._tool_definitions_lock:
+            self._branch_tool_definitions = branch_definitions
+            self._tool_definitions = mainline_definitions
+
+    def _on_mcp_change(self) -> None:
+        """MCP 服务器连接状态变化后刷新工具快照，下一轮请求即可看到新工具。"""
+        self._refresh_tool_definitions()
+
+    def close(self) -> None:
+        """关闭后台资源（MCP 子进程等）。"""
+        self.mcp.stop()
 
     def _branch_tools(self) -> List[Dict[str, Any]]:
         """支线使用内置工具，但不包含主线专属的分叉 / 提问 / 提炼工具。"""
@@ -1817,8 +1921,10 @@ class AIFriend:
                 yield from finish_cancelled(collector, True)
                 return
             except Exception as e:
-                # 有些模型不支持 tools 参数：未输出任何内容时自动降级重试
-                if use_tools and not collector["text"] and not collector["tool_calls"]:
+                # 有些模型不支持 tools 参数：未产出任何内容且错误明确指向
+                # tools 时才自动降级重试。超时、断线、限流等不能当成
+                # “不支持工具调用”，否则会误导用户并让本轮静默失去工具。
+                if _can_retry_without_tools(use_tools, collector, e):
                     logger.warning("模型不支持工具调用，降级为普通对话：%s", e)
                     yield {
                         "type": "warning",
@@ -1851,7 +1957,7 @@ class AIFriend:
                         logger.exception("模型调用失败（降级重试后）")
                         yield {
                             "type": "error",
-                            "error": f"模型调用失败：{retry_error}",
+                            "error": _describe_model_failure(retry_error),
                             "needs_setup": False,
                             "retryable": True,
                             "context_usage": self.get_context_usage(
@@ -1864,7 +1970,7 @@ class AIFriend:
                     logger.exception("主线模型调用失败")
                     yield {
                         "type": "error",
-                        "error": f"模型调用失败：{e}",
+                        "error": _describe_model_failure(e),
                         "needs_setup": False,
                         "retryable": True,
                         "context_usage": self.get_context_usage(
@@ -2365,8 +2471,8 @@ class AIFriend:
                 ):
                     pass
             except Exception as e:
-                # 模型不支持工具调用时至少完成总结，和主线一样自动降级。
-                if use_tools and not collector["text"] and not collector["tool_calls"]:
+                # 只有明确不支持 tools 时才降级为普通总结；超时等错误照常抛出。
+                if _can_retry_without_tools(use_tools, collector, e):
                     logger.warning(
                         "旧会话总结不支持工具调用，降级为普通总结：%s",
                         e,
@@ -2691,7 +2797,7 @@ class AIFriend:
         self.user_name = self.profile.user_name
         self.system_prompt = self.profile.system_prompt
         self.send_key = self.profile.send_key
-        self._tool_definitions = self._mainline_tools()
+        self._refresh_tool_definitions()
 
     def get_profile(self) -> Dict[str, str]:
         """获取朋友名称与系统提示词"""
@@ -2892,8 +2998,8 @@ class AIFriend:
             "note": (
                 "主线和分叉都不会自动把记忆块注入 messages，需要时由模型调用 "
                 "search_memory 工具检索。"
-                "长期记忆保存在朋友的日历里（类型为 memory），"
-                "只能在日历页删除。"
+                "长期记忆保存在这个 agent 自己的日历里（类型为 memory），"
+                "可用 delete_memory 工具或到日历页删除。"
             ),
         }
 

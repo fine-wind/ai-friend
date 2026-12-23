@@ -23,7 +23,7 @@ Web 交互界面 - 提供网页聊天、SSE 流式对话与设置页面
     GET  /api/rag/status       RAG 索引状态
     POST /api/chat             非流式聊天（兼容接口）
     POST /api/chat/stream      SSE 流式聊天 {"message": "..."}
-    POST /api/chat/new         点击朋友名称开启新会话：备份旧会话、总结并整理记忆/小黑板后重开
+    POST /api/chat/new         点击朋友名称开启新会话：备份旧会话、重开并自动发送查最近事项的提示
     POST /api/friend           保存朋友名称与系统提示词 {"name","system_prompt"}
     POST /api/memory/settings  保存记忆设置（小黑板内容长度）
     POST /api/context/conversation  修改 / 删除主线消息 {"updates","deletes"}
@@ -102,6 +102,8 @@ MAX_UPLOAD_BODY_BYTES = MAX_ATTACHMENT_BYTES + 64 * 1024
 MAX_MESSAGE_LENGTH = 4000
 MAX_PROMPT_LENGTH = 20000
 MAX_NAME_LENGTH = 80
+# 每次通过页面朋友名 / POST /api/chat/new 开启新会话时，自动作为普通用户消息发送。
+NEW_SESSION_AUTO_PROMPT = "查一下最近事项，看看哪些值得关注、需要准备、需要进行的事情。"
 BACKEND_DEFAULTS = {
     "ollama": DEFAULT_OLLAMA_URL,
     "lmstudio": DEFAULT_LMSTUDIO_URL,
@@ -797,7 +799,7 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
         return "\n".join(lines)
 
     def _handle_chat_new(self) -> None:
-        """开启新会话：备份旧会话后立即重开，旧会话的总结在后台进行。"""
+        """开启新会话：备份旧会话后立即重开，并自动发送查最近事项的提示。"""
         with _turn_lock:
             busy = _current_turn is not None and not _current_turn.done
         if busy:
@@ -819,10 +821,27 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                 )
                 return
 
+        # 新会话开始后主动发送一条普通用户提示，让模型立即检查最近事项；
+        # 轮次在后台执行，HTTP 响应立即返回，聊天页随后通过 /api/chat/resume 续接。
+        auto_turn = None
+        auto_error = ""
+        if friend.llm_adapter is not None:
+            try:
+                auto_turn = start_chat_turn(friend, NEW_SESSION_AUTO_PROMPT)
+            except Exception as e:
+                logger.exception("新会话自动提示启动失败")
+                auto_error = str(e)
+        auto_started = auto_turn is not None
+        if friend.llm_adapter is not None and not auto_started and not auto_error:
+            auto_error = "当前有回复正在进行，未发送自动提示"
         self._send_json({
             "success": True,
             **result,
             "message": self._new_conversation_summary(result),
+            "auto_started": auto_started,
+            "auto_prompt": NEW_SESSION_AUTO_PROMPT if auto_started else "",
+            "auto_turn_id": auto_turn.id if auto_turn else None,
+            "auto_error": auto_error,
         })
 
     def _handle_chat_stream(self, data: Dict[str, Any]) -> None:
@@ -1211,6 +1230,115 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
             "status": self._rag_status_payload(),
         })
 
+    # ------------------------- MCP 设置 -------------------------
+    def _mcp_state_payload(self) -> Dict[str, Any]:
+        return get_friend().mcp.public_state()
+
+    def _handle_mcp_save(self, data: Dict[str, Any]) -> None:
+        friend = get_friend()
+        try:
+            saved = friend.mcp.upsert_server(data)
+        except ValueError as e:
+            self._send_json(
+                {"success": False, "error": f"保存 MCP 配置失败：{e}"},
+                HTTPStatus.BAD_REQUEST,
+            )
+            return
+        except OSError as e:
+            self._send_json(
+                {"success": False, "error": f"保存 MCP 配置失败：{e}"},
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+            )
+            return
+
+        server_id = str(saved.get("id") or "")
+        server = saved
+        try:
+            server = friend.mcp.reconnect(server_id)
+        except ValueError as e:
+            self._send_json(
+                {"success": False, "error": str(e)},
+                HTTPStatus.BAD_REQUEST,
+            )
+            return
+        except Exception as e:
+            logger.exception("连接 MCP 服务器失败：%s", server_id)
+            server = friend.mcp.public_server(server_id) or server
+            if not server.get("error"):
+                server["error"] = f"连接 MCP 服务器失败：{e}"
+        state = friend.mcp.public_state()
+        server = friend.mcp.public_server(server_id) or server
+        connected = bool(server and server.get("status") == "ready")
+        self._send_json({
+            "success": True,
+            "server_id": server_id,
+            "server": server,
+            "connected": connected,
+            "servers": state.get("servers", []),
+            "summary": state.get("summary", {}),
+        })
+
+    def _handle_mcp_delete(self, data: Dict[str, Any]) -> None:
+        server_id = str(data.get("id") or "").strip()
+        if not server_id:
+            self._send_json(
+                {"success": False, "error": "缺少服务器 id"},
+                HTTPStatus.BAD_REQUEST,
+            )
+            return
+        friend = get_friend()
+        try:
+            friend.mcp.delete_server(server_id)
+        except ValueError as e:
+            self._send_json(
+                {"success": False, "error": str(e)},
+                HTTPStatus.NOT_FOUND,
+            )
+            return
+        except OSError as e:
+            self._send_json(
+                {"success": False, "error": f"删除 MCP 配置失败：{e}"},
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+            )
+            return
+        state = friend.mcp.public_state()
+        self._send_json({
+            "success": True,
+            "servers": state.get("servers", []),
+            "summary": state.get("summary", {}),
+        })
+
+    def _handle_mcp_reconnect(self, data: Dict[str, Any]) -> None:
+        server_id = str(data.get("id") or "").strip()
+        if not server_id:
+            self._send_json(
+                {"success": False, "error": "缺少服务器 id"},
+                HTTPStatus.BAD_REQUEST,
+            )
+            return
+        friend = get_friend()
+        try:
+            server = friend.mcp.reconnect(server_id)
+        except ValueError as e:
+            self._send_json(
+                {"success": False, "error": str(e)},
+                HTTPStatus.NOT_FOUND,
+            )
+            return
+        except Exception as e:
+            logger.exception("重连 MCP 服务器失败：%s", server_id)
+            server = friend.mcp.public_server(server_id)
+            if server is not None and not server.get("error"):
+                server["error"] = f"重连 MCP 服务器失败：{e}"
+        state = friend.mcp.public_state()
+        self._send_json({
+            "success": True,
+            "server": server,
+            "connected": bool(server and server.get("status") == "ready"),
+            "servers": state.get("servers", []),
+            "summary": state.get("summary", {}),
+        })
+
     # ------------------------- 上下文情况 -------------------------
     def _handle_context_detail(self, key: str) -> None:
         friend = get_friend()
@@ -1323,7 +1451,15 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                 HTTPStatus.BAD_REQUEST,
             )
             return
-        self._send_json({"success": True, "blackboard": board})
+        self._send_json({
+            "success": True,
+            "blackboard": board,
+            "backup": (
+                str(friend.blackboard.last_backup_path)
+                if friend.blackboard.last_backup_path
+                else None
+            ),
+        })
 
     def _handle_calendar_events(self, parsed: Any) -> None:
         friend = get_friend()
@@ -1460,7 +1596,7 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
         })
 
     def _handle_calendar_memory_delete(self, data: Dict[str, Any]) -> None:
-        """删除记忆：只暴露在日历接口下，其他页面和工具都不提供删除。"""
+        """日历页删除记忆；模型通过 delete_memory 工具按 ID 删除同一条日历事项。"""
         memory_id = str(data.get("id") or "").strip()
         if not memory_id:
             self._send_json(
@@ -1786,6 +1922,7 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                     "needs_setup": friend.llm_adapter is None,
                     "rag_enabled": friend.rag_enabled,
                     "rag_chunks": len(friend.rag.chunks),
+                    "mcp": friend.mcp.public_state().get("summary", {}),
                     "memory": friend.get_memory_status(fetch_window=False),
                     "workspace": friend.get_workspace_status(),
                     "model": model_info,
@@ -1803,6 +1940,11 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({
                     "success": True,
                     "status": self._rag_status_payload(),
+                })
+            elif path == "/api/mcp/config":
+                self._send_json({
+                    "success": True,
+                    **get_friend().mcp.public_state(),
                 })
             elif path == "/api/friend":
                 friend = get_friend()
@@ -2050,6 +2192,18 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
             self._handle_rag_search(data)
             return
 
+        if path == "/api/mcp/servers":
+            self._handle_mcp_save(data)
+            return
+
+        if path == "/api/mcp/servers/delete":
+            self._handle_mcp_delete(data)
+            return
+
+        if path == "/api/mcp/reconnect":
+            self._handle_mcp_reconnect(data)
+            return
+
         self._send_json(
             {"success": False, "error": f"未找到接口：{path}"},
             HTTPStatus.NOT_FOUND,
@@ -2115,6 +2269,7 @@ def run_server(
         httpd = ThreadingHTTPServer((host, port), ChatHTTPRequestHandler)
     except OSError as e:
         scheduler.stop()
+        friend.close()
         print(f"无法在 {host}:{port} 启动服务：{e}")
         print("请检查端口是否被占用，或使用 --port 指定其他端口。")
         raise SystemExit(1)
@@ -2130,6 +2285,7 @@ def run_server(
         print("\n收到停止信号，正在关闭服务...")
     finally:
         scheduler.stop()
+        friend.close()
         httpd.server_close()
         print("服务器已停止")
 

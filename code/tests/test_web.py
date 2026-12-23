@@ -128,6 +128,8 @@ class WebAPITestCase(unittest.TestCase):
         if web_interface._scheduler is not None:
             web_interface._scheduler.stop()
             web_interface._scheduler = None
+        if web_interface._friend is not None:
+            web_interface._friend.close()
         web_interface._friend = None
         web_interface._settings = None
         self._test_tmp.cleanup()
@@ -180,6 +182,7 @@ class WebAPITestCase(unittest.TestCase):
         self.assertIn("retryLastMessage", text)
         self.assertIn("context_usage", text)
         self.assertIn('id="newConversationBtn"', text)
+        self.assertIn("data.auto_turn_id", text)
         self.assertIn('点击开启新会话', text)
 
     def test_settings_page(self):
@@ -196,6 +199,8 @@ class WebAPITestCase(unittest.TestCase):
         self.assertNotIn("人格", text)
         self.assertNotIn("会话压缩阈值", text)
         self.assertIn("Embedding / RAG", text)
+        self.assertIn("MCP 工具", text)
+        self.assertIn('aria-controls="mcpBody"', text)
         self.assertIn('class="card-header"', text)
         self.assertIn('href="/planner"', text)
         # 朋友设定应位于 LLM 后端之上，且各块都可折叠
@@ -365,9 +370,49 @@ class WebAPITestCase(unittest.TestCase):
         self.assertIn("后台总结", data["message"])
         self.assertTrue(Path(data["backup"]).is_file())
         self.assertNotEqual(web_interface._friend.memory.get_session()["id"], before)
-        self.assertEqual(web_interface._friend.memory.get_recent_history(0), [])
+        self.assertTrue(data["auto_started"])
+        self.assertEqual(
+            data["auto_prompt"],
+            web_interface.NEW_SESSION_AUTO_PROMPT,
+        )
+        self.assertIn("最近事项", data["auto_prompt"])
+        self.assertIn("日历", data["auto_prompt"])
+        self.assertTrue(data["auto_turn_id"])
+
+        # 自动提示先作为普通用户消息落盘，并在后台发起一条正常轮次。
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            _, status = self._get_json("/api/chat/status")
+            if not status.get("active"):
+                break
+            time.sleep(0.05)
+        else:
+            self.fail("新会话自动提示轮次没有结束")
+
+        history = web_interface._friend.memory.get_recent_history(0)
+        self.assertEqual(
+            [entry["role"] for entry in history],
+            ["user", "ai"],
+        )
+        self.assertEqual(history[0]["content"], data["auto_prompt"])
+        self.assertEqual(history[-1]["content"], f"回复：{data['auto_prompt']}")
         self.assertTrue(web_interface._friend.wait_for_wrapups(5))
         self.assertIsNotNone(web_interface._friend.get_last_wrapup_result())
+
+    def test_new_conversation_without_llm_does_not_send_prompt(self):
+        original = web_interface._friend.llm_adapter
+        web_interface._friend.llm_adapter = None
+        try:
+            status, data = self._post("/api/chat/new", {})
+        finally:
+            web_interface._friend.llm_adapter = original
+
+        self.assertEqual(status, 200)
+        self.assertTrue(data["success"])
+        self.assertFalse(data["auto_started"])
+        self.assertFalse(data["auto_prompt"])
+        self.assertIsNone(data["auto_turn_id"])
+        self.assertEqual(web_interface._friend.memory.get_recent_history(0), [])
 
     def test_chat_rejects_empty_message(self):
         status, data = self._post("/api/chat", {"message": "   "})
@@ -668,6 +713,8 @@ class WebAPITestCase(unittest.TestCase):
         text = body.decode("utf-8")
         self.assertIn('id="blackboardTab"', text)
         self.assertIn('id="blackboardContent"', text)
+        self.assertIn("纯文本", text)
+        self.assertIn("自动备份", text)
 
         status, data = self._get_json("/api/blackboard")
         self.assertEqual(status, 200)
@@ -682,6 +729,16 @@ class WebAPITestCase(unittest.TestCase):
         self.assertTrue(data["success"])
         self.assertEqual(data["blackboard"]["content"], "用户手动写入的内容")
         self.assertEqual(data["blackboard"]["updated_by"], "user")
+        friend = web_interface._friend
+        self.assertEqual(friend.blackboard.path.suffix, ".txt")
+        self.assertEqual(
+            friend.blackboard.path.read_text(encoding="utf-8"),
+            "用户手动写入的内容",
+        )
+        first_backup = Path(data["backup"])
+        self.assertTrue(first_backup.is_file())
+        self.assertEqual(first_backup.suffix, ".txt")
+        self.assertEqual(first_backup.read_text(encoding="utf-8"), "")
 
         status, data = self._get_json("/api/blackboard")
         self.assertEqual(
@@ -692,6 +749,12 @@ class WebAPITestCase(unittest.TestCase):
         status, data = self._post("/api/blackboard", {"content": ""})
         self.assertEqual(status, 200)
         self.assertEqual(data["blackboard"]["content"], "")
+        second_backup = Path(data["backup"])
+        self.assertNotEqual(second_backup, first_backup)
+        self.assertEqual(
+            second_backup.read_text(encoding="utf-8"),
+            "用户手动写入的内容",
+        )
 
         status, data = self._post("/api/blackboard", {"content": 123})
         self.assertEqual(status, 400)
@@ -807,6 +870,8 @@ class WebAPITestCase(unittest.TestCase):
         self.assertEqual(content_type, "text/html")
         text = body.decode("utf-8")
         self.assertIn("日历", text)
+        self.assertIn("这个 agent 自己的日历", text)
+        self.assertIn("Agent 自己的事项", text)
         self.assertIn("定时任务", text)
         self.assertIn('id="calendarGrid"', text)
         self.assertIn("默认选中今天", text)
@@ -1288,6 +1353,133 @@ class WebAPITestCase(unittest.TestCase):
                 e.close()
         else:
             self.fail("未知接口应返回 404")
+
+    def test_mcp_config_initial_and_settings_page(self):
+        status, data = self._get_json("/api/mcp/config")
+        self.assertEqual(status, 200)
+        self.assertTrue(data["success"])
+        self.assertEqual(data["servers"], [])
+        self.assertEqual(
+            data["summary"],
+            {"total": 0, "enabled": 0, "ready": 0, "errors": 0, "tool_count": 0},
+        )
+
+    def test_mcp_server_save_reconnect_toggle_and_delete(self):
+        fixture = ROOT / "code" / "tests" / "fixtures" / "fake_mcp_server.py"
+        payload = {
+            "name": "Fake Server",
+            "transport": "stdio",
+            "command": sys.executable,
+            "args": ["-u", str(fixture)],
+            "env": {"FAKE_MCP_SECRET": "top-secret"},
+            "timeout": 10,
+        }
+        status, data = self._post("/api/mcp/servers", payload)
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data["success"])
+        self.assertEqual(data["server_id"], "fake_server")
+        self.assertTrue(data["connected"])
+        server = data["server"]
+        self.assertEqual(server["status"], "ready", server.get("error"))
+        self.assertEqual(server["tool_count"], 5)
+        self.assertEqual(server["env_keys"], ["FAKE_MCP_SECRET"])
+        self.assertNotIn("top-secret", json.dumps(data, ensure_ascii=False))
+        self.assertEqual(data["summary"]["ready"], 1)
+        self.assertEqual(data["summary"]["tool_count"], 5)
+
+        # 工具已经进入主线/分叉快照，可直接通过工具注册表调用
+        names = [
+            tool["function"]["name"]
+            for tool in web_interface._friend._tool_definitions
+        ]
+        self.assertIn("mcp__fake_server__echo", names)
+        result = json.loads(
+            web_interface._friend.tools.execute(
+                "mcp__fake_server__echo", {"text": "from web"}
+            )
+        )
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["content"], "from web")
+
+        # 只改名字：原环境变量和连接能力保留
+        status, data = self._post(
+            "/api/mcp/servers", {"id": "fake_server", "name": "改名后"}
+        )
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data["connected"])
+        self.assertEqual(data["server"]["name"], "改名后")
+        self.assertEqual(data["server"]["env_keys"], ["FAKE_MCP_SECRET"])
+        self.assertEqual(data["server"]["tool_count"], 5)
+
+        status, data = self._post("/api/mcp/reconnect", {"id": "fake_server"})
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data["connected"])
+        self.assertEqual(data["server"]["status"], "ready")
+
+        # 停用会关闭连接并移除工具
+        status, data = self._post(
+            "/api/mcp/servers", {"id": "fake_server", "enabled": False}
+        )
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["server"]["status"], "disabled")
+        self.assertFalse(data["connected"])
+        names = [
+            tool["function"]["name"]
+            for tool in web_interface._friend._tool_definitions
+        ]
+        self.assertNotIn("mcp__fake_server__echo", names)
+
+        # 配置校验失败返回 400，且不会覆盖已有配置
+        status, data = self._post(
+            "/api/mcp/servers",
+            {"name": "Bad", "transport": "http", "url": "not-a-url"},
+        )
+        self.assertEqual(status, 400)
+        self.assertFalse(data["success"])
+        self.assertIn("http", data["error"])
+
+        status, data = self._post("/api/mcp/reconnect", {"id": "not-exist"})
+        self.assertEqual(status, 404)
+        self.assertFalse(data["success"])
+
+        status, data = self._post(
+            "/api/mcp/servers/delete", {"id": "fake_server"}
+        )
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data["success"])
+        self.assertEqual(data["servers"], [])
+        self.assertEqual(data["summary"]["total"], 0)
+        names = [
+            tool["function"]["name"]
+            for tool in web_interface._friend._tool_definitions
+        ]
+        self.assertNotIn("mcp__fake_server__echo", names)
+
+        status, data = self._post(
+            "/api/mcp/servers/delete", {"id": "fake_server"}
+        )
+        self.assertEqual(status, 404)
+        self.assertFalse(data["success"])
+
+    def test_mcp_save_disabled_server_does_not_connect(self):
+        status, data = self._post(
+            "/api/mcp/servers",
+            {
+                "name": "Off Server",
+                "transport": "stdio",
+                "command": "no-such-command-ai-friend-test",
+                "enabled": False,
+            },
+        )
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data["success"])
+        self.assertFalse(data["connected"])
+        self.assertEqual(data["server"]["status"], "disabled")
+        self.assertEqual(data["server"]["tool_count"], 0)
+        saved = json.loads(
+            (Path(self._test_tmp.name) / "mcp.json").read_text(encoding="utf-8")
+        )
+        self.assertFalse(saved["servers"][0]["enabled"])
 
 
 if __name__ == "__main__":

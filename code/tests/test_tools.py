@@ -75,11 +75,11 @@ class ToolRegistryTestCase(unittest.TestCase):
         memory_group = groups["memory"]
         self.assertEqual(
             [tool["function"]["name"] for tool in memory_group.definitions],
-            ["search_memory", "save_memory"],
+            ["search_memory", "save_memory", "delete_memory"],
         )
 
     def test_blackboard_tools(self):
-        board = BlackboardStore(str(Path(self._tmp.name) / "blackboard.json"))
+        board = BlackboardStore(str(Path(self._tmp.name) / "blackboard.txt"))
         registry = ToolRegistry(self.memory, blackboard=board)
         names = [
             tool["function"]["name"]
@@ -453,13 +453,49 @@ class ToolRegistryTestCase(unittest.TestCase):
             "delete_calendar_event",
         ):
             self.assertIn(name, names)
+        calendar_defs = {
+            tool["function"]["name"]: tool["function"]
+            for tool in registry.definitions()
+        }
+        add_desc = calendar_defs["add_calendar_event"]["description"]
+        self.assertIn("这个 agent 自己的日历", add_desc)
+        self.assertIn("周遭的信息", add_desc)
+        self.assertIn("agent 自己的事项", add_desc)
+        self.assertIn("title（标题）必填", add_desc)
+        self.assertIn("notes（备注）", add_desc)
+        add_props = calendar_defs["add_calendar_event"]["parameters"]["properties"]
+        self.assertIn("标题", add_props["title"]["description"])
+        self.assertIn("备注", add_props["notes"]["description"])
+        self.assertIn(
+            "notes",
+            calendar_defs["update_calendar_event"]["description"],
+        )
+        self.assertIn(
+            "这个 agent 自己日历里",
+            calendar_defs["list_calendar_events"]["description"],
+        )
+        self.assertIn(
+            "这个 agent 自己日历里",
+            calendar_defs["update_calendar_event"]["description"],
+        )
+        self.assertIn(
+            "delete_memory",
+            calendar_defs["delete_calendar_event"]["description"],
+        )
 
         added = json.loads(registry.execute(
             "add_calendar_event",
-            {"title": "和家人吃饭", "date": "2026-12-20", "time": "19:00"},
+            {
+                "title": "和家人吃饭",
+                "date": "2026-12-20",
+                "time": "19:00",
+                "notes": "带礼物",
+            },
         ))
         self.assertTrue(added["ok"])
         self.assertEqual(added["event"]["type"], "user")
+        self.assertEqual(added["event"]["title"], "和家人吃饭")
+        self.assertEqual(added["event"]["notes"], "带礼物")
         event_id = added["event"]["id"]
 
         listed = json.loads(registry.execute(
@@ -564,6 +600,55 @@ class ToolRegistryTestCase(unittest.TestCase):
             any(item.get("date") == "2026-12-15" for item in result["results"])
         )
         self.assertFalse(result["results"][0]["truncated"])
+
+    def test_delete_memory_tool_uses_calendar_storage(self):
+        definitions = {
+            tool["function"]["name"]: tool["function"]
+            for tool in self.registry.definitions()
+        }
+        self.assertIn("delete_memory", definitions)
+        self.assertIn("日历", definitions["delete_memory"]["description"])
+        self.assertIn("agent 自己的日历", definitions["delete_memory"]["description"])
+        self.assertIn("周遭的信息", definitions["delete_memory"]["description"])
+        self.assertIn("save_memory", definitions["delete_memory"]["description"])
+        self.assertIn("id", definitions["delete_memory"]["parameters"]["required"])
+
+        saved = self._execute(
+            "save_memory",
+            {"content": "要删除的记忆：用户不吃香菜", "date": "2026-12-15"},
+        )
+        self.assertTrue(saved["ok"])
+        records = self.memory.get_memory_records()
+        self.assertEqual(len(records), 1)
+        memory_id = records[0]["id"]
+
+        deleted = self._execute("delete_memory", {"id": memory_id})
+        self.assertTrue(deleted["ok"])
+        self.assertEqual(deleted["id"], memory_id)
+        self.assertEqual(deleted["memory"]["content"], "要删除的记忆：用户不吃香菜")
+        self.assertEqual(self.memory.get_memory_records(), [])
+        self.assertIn("日历", deleted["note"])
+
+        missing = self._execute("delete_memory", {"id": memory_id})
+        self.assertFalse(missing["ok"])
+        self.assertIn("找不到记忆", missing["error"])
+        empty = self._execute("delete_memory", {})
+        self.assertFalse(empty["ok"])
+        self.assertIn("id", empty["error"])
+
+        # 普通日历删除工具仍不能删除记忆事项；删除记忆统一走 delete_memory。
+        self.memory.add_memory("保留下来的记忆", date="2026-12-16")
+        kept = self.memory.get_memory_records()[0]
+        calendar_registry = ToolRegistry(
+            self.memory,
+            calendar=self.memory.calendar,
+        )
+        blocked = json.loads(
+            calendar_registry.execute("delete_calendar_event", {"id": kept["id"]})
+        )
+        self.assertFalse(blocked["ok"])
+        self.assertIn("delete_memory", blocked["error"])
+        self.assertEqual(len(self.memory.get_memory_records()), 1)
 
     def test_search_memory_finds_chat_history(self):
         self.memory.append_chat("我昨天去了动物园", "听起来不错")

@@ -10,3 +10,5 @@ venv/
 # data/
 .test-tmp/
 .openidea/
+# 浏览器数据
+/chromium/data/

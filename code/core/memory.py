@@ -1,6 +1,6 @@
 """记忆管理模块
 
-- **长期记忆**：直接记录在朋友的日历（``data/calendar/YYYY-MM.json``）里，事项类型为
+- **长期记忆**：直接记录在这个 agent 自己的日历（``data/calendar/YYYY-MM.json``）里，事项类型为
   ``memory``，按日期保存；不再读写 ``data/memory.md``。
 - **主线聊天记录**：逐条消息保存在 `data/main.json`
 
@@ -68,7 +68,7 @@ def _strip_leaked_message_id(text: Any) -> str:
 #
 # 长期记忆是「只追加」的：归一化后完全相同的内容跳过，相似但不同的内容都保留。
 # 相似度只用来在 consolidate_memories() 里报告重复，不再删除或取代旧条目；
-# 删除记忆只能在日历页进行。
+# 用户可在日历页删除；模型通过 delete_memory 工具按 ID 删除。
 _MEMORY_NOISE_RE = re.compile(
     r"[\s\u3000,，。.、;；:：!！?？~～\-—–_()（）\[\]【】「」『』\"'“”‘’]+"
 )
@@ -520,7 +520,7 @@ def _parse_markdown(text: str) -> Optional[Dict[str, Any]]:
 
 
 class MemoryManager:
-    """管理长期记忆（直接读写朋友日历）与主线聊天记录（JSON）"""
+    """管理长期记忆（直接读写这个 agent 自己的日历）与主线聊天记录（JSON）"""
 
     def __init__(
         self,
@@ -636,7 +636,7 @@ class MemoryManager:
         )
 
     def delete_memory(self, memory_id: str) -> Dict[str, Any]:
-        """删除日历里的一条记忆。仅供日历页删除记忆时调用，其他地方不得调用。"""
+        """按 ID 删除日历里的一条记忆（供日历页和 delete_memory 工具调用）。"""
         target = str(memory_id or "").strip()
         if not target:
             raise ValueError("缺少记忆 ID")
@@ -1010,8 +1010,8 @@ class MemoryManager:
     ) -> List[str]:
         """批量添加长期记忆，跳过空内容和完全重复的内容。
 
-        记忆按日期记录（默认今天）；这里只追加，不删除已有记忆。删除只能
-        在日历页进行。
+        记忆按日期记录（默认今天）；这里只追加，不删除已有记忆。删除由
+        日历页或 delete_memory 工具按 ID 进行。
         """
         base_date = _coerce_memory_date(date) if str(date or "").strip() else ""
         with self._lock:
@@ -1032,8 +1032,8 @@ class MemoryManager:
     def consolidate_memories(self) -> Dict[str, Any]:
         """只检查重复的记忆条目，不删除任何内容。
 
-        记忆只能在日历页删除，因此这里不再自动合并或删掉旧条目；发现相似
-        条目时只把它们列出来，方便用户到日历里处理。
+        这里不再自动合并或删掉条目；发现相似条目时只把它们列出来，方便
+        用户到日历页或让模型通过 delete_memory 处理。
         """
         with self._lock:
             records = self.get_memory_records()
@@ -1072,7 +1072,7 @@ class MemoryManager:
                 "duplicate_groups": len(groups),
                 "groups": groups,
                 "changed": False,
-                "note": "记忆只能在日历页删除，这里只检查重复，不会自动删除或合并",
+                "note": "这里只检查重复，不会自动删除或合并；可在日历页或通过 delete_memory 删除",
             }
 
     def get_context_window(self, max_messages: int = 50) -> str:
@@ -1092,7 +1092,7 @@ class MemoryManager:
         return self.memory_data.get("user_preferences", {}).get(key, default)
 
     def add_memory(self, memory: str, date: Optional[str] = None) -> str:
-        """在朋友日历里添加一条记忆；完全重复的内容跳过，不删除旧条目。
+        """在这个 agent 自己的日历里添加一条记忆；完全重复的内容跳过，不删除旧条目。
 
         返回 'saved'（新保存）或 'duplicate'（已存在，跳过）。
         """
@@ -1169,7 +1169,7 @@ class MemoryManager:
             ):
                 return {
                     "ok": False,
-                    "error": "新内容已经存在于另一条记忆，未做修改（删除只能到日历页进行）",
+                    "error": "新内容已经存在于另一条记忆，未做修改（可到日历页或用 delete_memory 删除旧条目）",
                 }
             title, notes = _memory_event_parts(text)
             self.calendar.update_event(
@@ -1290,7 +1290,7 @@ if __name__ == "__main__":
     report = consolidate_memory_file(target)
     print(
         f"长期记忆：{report['before']} 条，发现 "
-        f"{report.get('duplicate_groups', 0)} 组相似条目（未删除；请在日历页处理）"
+        f"{report.get('duplicate_groups', 0)} 组相似条目（未删除；可在日历页或由模型删除）"
     )
     for group in report.get("groups", []):
         print("- 相似条目：")

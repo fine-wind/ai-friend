@@ -42,7 +42,7 @@ messages = [
 }
 ```
 
-- 点击聊天页左上角的朋友名称会开启新会话：先把主线聊天记录备份到 `data/archive/`，立即清空本次会话并换一个新的 `session.id`；旧会话在后台总结，沿用主线已有的「系统提示词 + 本次会话」消息前缀和同一套工具定义，只把收尾提示词追加为最后一条 user 消息以复用前缀缓存。后台模型先写总结，再按需调用 `save_memory` / `write_blackboard`（收尾阶段其他工具调用会被拒绝），总结保存到 `data/distill/`；多个后台总结按顺序执行，避免互相覆盖小黑板。备份失败时不会清空旧会话。
+- 点击聊天页左上角的朋友名称会开启新会话：先把主线聊天记录备份到 `data/archive/`，立即清空本次会话并换一个新的 `session.id`；旧会话在后台总结，沿用主线已有的「系统提示词 + 本次会话」消息前缀和同一套工具定义，只把收尾提示词追加为最后一条 user 消息以复用前缀缓存。后台模型先写总结，再按需调用 `save_memory` / `write_blackboard`（收尾阶段其他工具调用会被拒绝），总结保存到 `data/distill/`；多个后台总结按顺序执行，避免互相覆盖小黑板。备份失败时不会清空旧会话。新会话建立后，服务端立刻把查最近事项的自动提示作为普通用户消息写入并启动回复（`POST /api/chat/new` 返回 `auto_prompt` / `auto_turn_id`，聊天页自动续接；没有可用 LLM 时不发送）；`distill` 的内部新会话不触发这条提示。
 - 聊天输入框里的 `/new` 不再有特殊含义，会作为普通消息交给模型。
 - 当前会话会在调用 `distill` 或开启新会话时被提炼/总结：提炼结果与原消息存入 `data/distill/`，然后换新会话。
 
@@ -123,18 +123,20 @@ messages = [
 
 ## 记忆
 
-- **记忆 = 记录下来的事项**：长期记忆直接保存在朋友的日历 `data/calendar/` 里，事项类型为 `memory`，按记录日期保存；`save_memory` / `search_memory` 直接读写日历，不再读写 `data/memory.md`。`save_memory` 默认记在今天，也可传 `date` 指定日期。标题放内容预览，超长内容放备注；记忆事项不提醒。`search_memory` 会把查询按空格/逗号等拆成多个关键词并要求全部命中；单条内容超过 1000 字时截断并标记 `truncated=true`，结果被 `limit` 截掉时标记 `has_more=true`。
-- **记忆只在日历中删除**：写入只追加，重复内容跳过但不会自动取代或删除旧条目；聊天页的记忆详情只读，记忆详情里的工具和其他页面都没有删除入口；日历工具也不能修改或删除记忆事项。日历页点击记忆事项可查看并删除（`/api/calendar/events/delete`，另保留 `/api/calendar/memories/delete` 作为删除记忆的别名）。
+- **记忆 = 记录下来的事项**：长期记忆直接保存在这个 agent 自己的日历 `data/calendar/` 里，事项类型为 `memory`，按记录日期保存；`save_memory` / `search_memory` 直接读写日历，不再读写 `data/memory.md`。`save_memory` 默认记在今天，也可传 `date` 指定日期。标题放内容预览，超长内容放备注；记忆事项不提醒。`search_memory` 会把查询按空格/逗号等拆成多个关键词并要求全部命中；单条内容超过 1000 字时截断并标记 `truncated=true`，结果被 `limit` 截掉时标记 `has_more=true`。
+- **记忆用这个 agent 自己的日历存储和删除**：写入只追加，重复内容跳过但不会自动取代或删除旧条目。工具 `delete_memory` 按记忆 ID 从这个 agent 自己的日历里删除 `type=memory` 的事项；它的描述提示模型：这个日历归 agent 所有，用来记录它自己的信息和周遭的信息，记忆统一用日历存储，保存用 `save_memory`，删除前先用 `search_memory` 确认 ID。普通日历工具仍不能修改或删除记忆事项。用户也可以在日历页点击记忆事项删除（`/api/calendar/events/delete`，另保留 `/api/calendar/memories/delete` 作为删除记忆的别名）。
 - 主线和分叉都不会自动把记忆块注入模型请求，模型需要时调用 `search_memory` 工具检索。
 - 记忆块预览直接显示全部记忆记录，不再按百分比截断。
 
 ## 小黑板
 
-- 用户和模型共享的临时记事板，保存在 `data/blackboard.json`（`content` / `updated_at` / `updated_by`）。
+- 用户和模型共享的临时记事板，正文保存在纯文本 `data/blackboard.txt`（只有黑板原文，不包 JSON）；最后更新时间和写入者用普通 `key=value` 文本保存在 `data/blackboard.meta.txt`。
+- 每次编辑（覆盖、追加、清空，无论来自页面还是模型工具）前，旧内容先备份到 `data/blackboard-backups/blackboard-<时间>.txt` 纯文本文件；备份失败则本次编辑不执行。
 - 模型通过 `read_blackboard` / `write_blackboard` 工具读写：默认追加，`mode=replace` 覆盖，`mode=clear` 清空。主线和分叉都可以使用这两个工具。
 - 内容最大长度在设置页「记忆」里配置（`config/memory.json` 的 `blackboard_max_chars`，默认 4000 字，范围 100-20000）；模型写入、页面编辑和追加都受此限制，上限不能小于当前已有内容长度。
 - 小黑板内容不会自动注入上下文，模型需要时调用 `read_blackboard` 读取。
 - planner 页面有「小黑板」标签页，可以查看、编辑、保存、清空；页面在未编辑时每 5 秒自动刷新，并显示最后更新时间与写入者（模型/用户）。接口为 `GET /api/blackboard` / `POST /api/blackboard`。
+- 首次升级时如果只有旧版 `data/blackboard.json`，会自动把其中的 `content` 导入 txt，旧文件改名为 `data/blackboard.json.migrated` 保留。
 
 ## 工作空间
 
@@ -147,6 +149,20 @@ messages = [
 - 所有路径参数都相对于工作空间根目录；路径解析后会检查是否越界
 - `write_file` 默认不覆盖已有文件，需要覆盖时显式传 `overwrite=true`
 
+## MCP 扩展工具
+
+AI 朋友可以作为 MCP 客户端连接外部服务器，把对方的 tools 合并进自己的工具注册表：
+
+- 配置保存在 `config/mcp.json`（格式见 [配置与记忆](FRIEND-CONFIG.md#configmcpjson)），由设置页「MCP 工具」卡片维护；`code/core/mcp.py` 用标准库实现 MCP 握手与 JSON-RPC 2.0，不引入第三方依赖。
+- 支持两种传输：`stdio`（启动本地子进程，stdin/stdout 换行分隔 JSON-RPC，stderr 收集为错误详情）和 Streamable HTTP（POST JSON-RPC，响应可以是 `application/json` 或 `text/event-stream` 的 SSE，带 `Mcp-Session-Id` / `MCP-Protocol-Version` 请求头，断开时尽力 DELETE 会话）。
+- 服务器连接在后台进行，不阻塞 Web 服务启动；状态为 `idle` → `connecting` → `ready` / `error`。`MCPManager` 通过 change callback 通知 `AIFriend._refresh_tool_definitions()` 重建主线和分叉的工具快照，因此下一轮模型请求就能看到新工具或不再看到已断开的工具。
+- `ToolRegistry.groups()` 的动态 `mcp` 分组把 `MCPManager.tool_bindings()` 转成普通 OpenAI 函数定义和 handler。暴露名 `mcp__<服务器 id>__<清理后的工具名>` 最多 64 个字符、只含 `[A-Za-z0-9_-]`；多个工具或服务器重名时追加短哈希后缀保证唯一。参数 JSON Schema 原样透传（只补缺失的 `type: object` / `properties`），描述加 `[MCP:服务器名]` 前缀。
+- 主线和分叉都能使用 MCP 工具；定时任务执行也有分叉工具列表，因此同样可用。`delegate_task`、`ask_user` 等主线专属限制不影响 MCP 工具。
+- 调用 `tools/call` 的结果统一转成内置工具的 JSON 形态：文本块拼成 `content`，图片 / 音频 / 二进制资源用占位说明避免把 base64 塞进上下文，`structuredContent` 在 30000 字内附到 `structured_content`；`isError=true` 映射为 `{"ok": false, "error": ...}`，但不改变服务器连接状态。
+- 传输失败（进程退出、请求超时、HTTP 错误、SSE 提前结束等）会把服务器置为 `error`，工具从下一轮快照中移除，并保留错误文本供设置页展示；使用「重连」重新走 `initialize` → `notifications/initialized` → `tools/list`。工具自身返回的 JSON-RPC 错误只影响本次调用结果。
+- 生命周期：`AIFriend` 初始化完成后调用 `mcp.start()` 后台连接已启用的服务器，`AIFriend.close()`（Web 服务退出时调用）关闭客户端并结束子进程；有界进程退出用进程树终止，Windows 使用 `taskkill /T /F` 或 `terminate`。设置页保存后立即重连，不需要重启。
+- 限制：只接入 MCP tools；resources、prompts、sampling 等能力未接入；不支持旧版 HTTP+SSE 传输；不订阅 `tools/list_changed` 通知，工具列表变化后通过「重连」刷新。stdio 命令在服务进程所在环境执行（Docker 内需自行保证运行时存在），属于受信任配置，设置页不应直接暴露公网。
+
 ## 停止、插话与重试
 
 模型回复还没结束时，聊天页的发送与插话分成两步：
@@ -157,6 +173,7 @@ messages = [
 - 发送按钮在输入框为空时变为停止键；输入框有内容时变为发送键（发送后进入待发送）；旁边也会显示独立的停止键，随时可以停止推理（`POST /api/chat/stop`）
 - 停止时已经生成的部分回复和思考会保存到历史，并标记为 `interrupted`；页面显示「已停止生成」
 - 模型没有回应（报错、空回复或连接中断）时，错误提示旁提供「重试」按钮；重试不会重复写入用户消息（`POST /api/chat/retry`）
+- 只有错误明确说明后端不接受 `tools` 参数、且本轮还没产出任何内容（思考 / 正文 / 工具调用）时，才会降级为不带工具的普通对话；超时、断线、限流、鉴权失败等仍按模型错误提示并可重试。生成回复的等待超时默认 300 秒，可用 `AIFRIEND_GENERATE_TIMEOUT` 调整
 - 后端收到新的聊天请求时，如果上一轮仍在进行，会先取消旧轮次再开始新轮次
 
 ## 多模态附件
@@ -183,10 +200,12 @@ messages = [
 
 ### 日历
 
-- 事项按日期所在月份拆分保存在 `data/calendar/YYYY-MM.json`，字段：标题、类型（`type`：`user` 用户事项 / `friend` 朋友事项 / `memory` 记忆事项，或其他自定义分类文本）、日期（`YYYY-MM-DD`）、可选时间（`HH:MM`）、备注、`remind_minutes`、`reminded_at`、`acknowledged_at`；旧数据没有 `type` 时按 `user` 处理，记忆事项不提醒
+- 这是这个 agent 自己的日历，不是朋友专属的日程表：日历归 agent 所有，用来记录 agent 自己的信息、正在做的事和它周遭的信息，只是借用「日历」的概念按日期存储；也可以记录与用户相关的事项
+- 事项按日期所在月份拆分保存在 `data/calendar/YYYY-MM.json`，字段：标题、类型（`type`：`user` 与用户相关的事项 / `friend` agent 自己的事项（沿用旧类型值）/ `memory` 记忆事项，或其他自定义分类文本）、日期（`YYYY-MM-DD`）、可选时间（`HH:MM`）、备注、`remind_minutes`、`reminded_at`、`acknowledged_at`；旧数据没有 `type` 时按 `user` 处理，记忆事项不提醒
 - 写入某个事项时只重写它所在月份的分片；单个自然月最多 `2000` 条，取消跨月的全局上限；旧版 `data/calendar.json` 首次启动自动迁移并重命名为 `data/calendar.json.migrated`
-- 日历页按月展示，默认选中今天；点击日期先选中该日，再点一次选中的日期：当天有事项时先弹出当天事项列表（标题右侧显示条数和「添加事项」按钮），没有事项时直接新建；点事项编辑，支持修改和删除；表单可选事项类型（用户 / 朋友 / 记忆），也可以在「其他分类」输入框里填写自定义分类，填写后会取代上面的选择；日历与本月列表用颜色和标签区分用户 / 朋友 / 记忆 / 自定义分类，右上角过滤和标签显示朋友名称与用户名称（来自 `config/friend.json` 的 `name` / `user_name`），并可按类型筛选（自定义分类会自动加入筛选选项）；记忆事项和普通事项一样显示在日历与本月列表里，点击后可在日历中删除
+- 日历页按月展示并说明这是 agent 自己的日历，默认选中今天；点击日期先选中该日，再点一次选中的日期：当天有事项时先弹出当天事项列表（标题右侧显示条数和「添加事项」按钮），没有事项时直接新建；点事项编辑，支持修改和删除；表单可选事项类型（用户 / Agent 自己 / 记忆），也可以在「其他分类」输入框里填写自定义分类，填写后会取代上面的选择；日历与本月列表用颜色和标签区分用户 / Agent 自己 / 记忆 / 自定义分类，右上角过滤和标签显示 agent 名称与用户名称（来自 `config/friend.json` 的 `name` / `user_name`），并可按类型筛选（自定义分类会自动加入筛选选项）；记忆事项和普通事项一样显示在日历与本月列表里，点击后可在日历中删除
 - 分叉和定时任务可以用工具操作日历：`add_calendar_event`、`list_calendar_events`、`update_calendar_event`、`delete_calendar_event`
+- 工具保存事项时会明确提示：`title` 是必填的事项标题，`notes` 是可选备注，可写详细背景、经过、地点、准备事项等补充信息
 - 关联接口：`GET /api/calendar/events`（`events` 含记忆事项，另返回当月的 `memories` 视图）、`POST /api/calendar/events`、`POST /api/calendar/events/update`、`POST /api/calendar/events/delete`、`POST /api/calendar/memories/delete`（删除记忆的别名）、`POST /api/calendar/reminder/ack`
 
 ### 定时任务
@@ -209,7 +228,7 @@ messages = [
 - **轮数上限**：主线工具调用不设固定轮数，模型不再调用工具时结束；单个支线最多 6 轮 LLM 调用（`MAX_BRANCH_ROUNDS`），避免后台任务无限运行。
 - **串行对话**：服务用一把全局锁串行处理对话请求，定时任务执行也使用同一把锁；后台分叉本身不占锁，只有写回主线结果时才排队。
 - **自动轮次**：后台事件触发的轮次会等当前轮次结束后再开始，最多等 5 分钟；等待期间新消息优先。
-- **原子写入**：`friend.json`、`memory.json`、`llm.json`、`main.json`、`calendar/YYYY-MM.json`、`tasks.json`、提炼记录、工作空间文件、分叉记录都先写 `.tmp` 再替换；`memory.md` 已停用。
+- **原子写入**：`friend.json`、`memory.json`、`llm.json`、`main.json`、`calendar/YYYY-MM.json`、`tasks.json`、提炼记录、小黑板 txt / 元信息 / 备份、工作空间文件、分叉记录都先写 `.tmp` 再替换；`memory.md` 已停用。
 - **日志**：默认 `INFO`，记录模型请求前后、工具调用前后、支线、提炼、后台推送等关键节点；`AIFRIEND_LOG_LEVEL=DEBUG` 可查看请求体摘要，长文本会截断，不打印 API Key。
 
 ## 已知限制
@@ -217,7 +236,7 @@ messages = [
 - 分叉没有独立的超时/取消按钮；服务重启时进行中的分叉会丢结果。
 - 分叉只回传最终文本，工具调用明细、证据和中间产物不会进入主线。
 - 设置页没有鉴权，默认只监听 `127.0.0.1`；支线拥有除 `delegate_task` / `ask_user` / `distill` / `read_distill` 外的全部工具，知识库或外部内容里的提示注入可能诱导 `save_memory` 等操作。
-- 支线可以调用 `save_memory` 往共享的朋友日历里追加记忆，所以「不污染主线历史」只对 `main.json` 成立；记忆事项不能通过日历工具删除。
+- 支线可以调用 `save_memory` 往这个 agent 自己的日历里追加记忆，也可以调用 `delete_memory` 删除记忆，所以「不污染主线历史」只对 `main.json` 成立；普通日历工具仍不能修改或删除记忆事项。
 - `ask_user` 只在主线可用；支线里需要用户回答时，只能把问题写进结果，由主线转达。
 - `distill` 的 `instruction` 由调用方生成，参数不合法或选区为空时不保存记录也不开新会话；它只能提炼当前会话顶层的前缀消息。新会话不会自动带回提炼结果，需要主线按流程调用 `read_distill` 读取。
 - 进行中的轮次和 SSE 事件只保存在内存里，服务重启后会丢失，无法续接。

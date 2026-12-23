@@ -6,9 +6,6 @@ services:
       context: .
       dockerfile: code/Dockerfile
     image: ai-friend:latest
-
-    # 一个容器只跑一个朋友：FRIEND_NAME 同时决定容器名和 compose 项目名
-    container_name: ai-friend-${FRIEND_NAME:-default}
     restart: unless-stopped
     labels:
       ai-friend.name: "${FRIEND_NAME:-default}"
@@ -28,6 +25,8 @@ services:
     # friends/alice/config、friends/alice/data（首次启动自动创建）
     volumes:
       - ./code:/app/code
+      - ./docs:/app/docs
+      - ./docker-compose.yml:/app/docker-compose.yml
       - "./${FRIEND_DIR:-.}/config:/app/config"
       - "./${FRIEND_DIR:-.}/data:/app/data"
       - "./${FRIEND_DIR:-.}/work:/work"
@@ -41,3 +40,21 @@ services:
     # 让容器内可以用 host.docker.internal 访问宿主机的本地 LLM 服务
     extra_hosts:
       - "host.docker.internal:host-gateway"
+
+  chromium:
+    image: ghcr.io/m1k1o/neko/chromium:latest
+    restart: unless-stopped
+    shm_size: "4gb"
+    ports:
+      - "8080:8080"
+      - "52000-52010:52000-52010/udp"
+      - "9222:9222"
+    volumes:
+      - "./chromium/policies.json:/etc/chromium/policies/managed/policies.json"
+      - "./chromium/chromium.conf:/etc/neko/supervisord/chromium.conf:ro" # 关键：挂载自定义配置
+      - "./chromium/data/:/home/neko/.config/chromium/"
+    environment:
+      NEKO_DESKTOP_SCREEN: "1920x1080@30"
+      NEKO_MEMBER_MULTIUSER_USER_PASSWORD: "neko"
+      NEKO_MEMBER_MULTIUSER_ADMIN_PASSWORD: "admin"
+      NEKO_WEBRTC_EPR: "52000-52010"

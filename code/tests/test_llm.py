@@ -256,6 +256,30 @@ class LLMAdapterTestCase(unittest.TestCase):
             )
             self.assertEqual(adapter.max_tokens, 4096)
 
+    def test_generate_timeout_default_and_env_override(self):
+        from code.models import llm_adapter as llm
+
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("AIFRIEND_GENERATE_TIMEOUT", None)
+            self.assertEqual(llm.get_generate_timeout(), llm.GENERATE_TIMEOUT)
+            self.assertEqual(llm.GENERATE_TIMEOUT, 300.0)
+        with patch.dict(os.environ, {"AIFRIEND_GENERATE_TIMEOUT": "600"}):
+            self.assertEqual(llm.get_generate_timeout(), 600.0)
+        with patch.dict(os.environ, {"AIFRIEND_GENERATE_TIMEOUT": "oops"}):
+            self.assertEqual(llm.get_generate_timeout(), llm.GENERATE_TIMEOUT)
+        with patch.dict(os.environ, {"AIFRIEND_GENERATE_TIMEOUT": "-5"}):
+            self.assertEqual(llm.get_generate_timeout(), llm.GENERATE_TIMEOUT)
+
+    def test_stream_chat_uses_generate_timeout_env(self):
+        adapter = OpenAICompatibleAdapter("stub-model", self.base, "k")
+        with patch.dict(os.environ, {"AIFRIEND_GENERATE_TIMEOUT": "600"}):
+            with patch(
+                "code.models.llm_adapter._iter_sse_data",
+                return_value=iter(()),
+            ) as iterator:
+                list(adapter.stream_chat([{"role": "user", "content": "你好"}]))
+        self.assertEqual(iterator.call_args.args[3], 600.0)
+
     def test_openai_compatible_sends_thinking_level(self):
         adapter = OpenAICompatibleAdapter(
             "stub-model",

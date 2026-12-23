@@ -1,6 +1,6 @@
 # 配置与记忆
 
-配置、本次会话、提炼记录和记忆都用 JSON。
+配置、本次会话、提炼记录和记忆用 JSON；小黑板正文、备份和相关元信息用纯文本。
 
 发给模型的消息列表按「系统提示词 + 本次会话」拼：
 system 只放规则；长期记忆不自动注入 messages，需要时由模型调用
@@ -59,9 +59,47 @@ system 只放规则；长期记忆不自动注入 messages，需要时由模型�
 - `thinking_level`：思考等级，`default`（不指定，由模型决定）/ `low` / `high` / `xhigh`，默认 `default`
 - `config/llm.json` 已加入 `.gitignore`，不会提交
 
+## `config/mcp.json`
+
+外部 MCP 服务器配置，默认由设置页「MCP 工具」维护；文件不存在表示没有配置 MCP 服务器。新增后形如：
+
+```json
+{
+  "servers": [
+    {
+      "id": "filesystem",
+      "name": "文件系统",
+      "enabled": true,
+      "transport": "stdio",
+      "timeout": 60,
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "D:/workspace"],
+      "cwd": "",
+      "env": {}
+    },
+    {
+      "id": "remote_tools",
+      "name": "远程工具",
+      "enabled": true,
+      "transport": "http",
+      "timeout": 60,
+      "url": "http://127.0.0.1:3001/mcp",
+      "headers": {"Authorization": "Bearer <token>"}
+    }
+  ]
+}
+```
+
+- `servers`：服务器数组；每项的 `id` 只能包含字母、数字、`_`、`-`，最长 40，不填时按 `name` 自动生成（同名依次加 `_2`、`_3`…）。设置页接口不返回 `env` / `headers` 的值，只返回键名。
+- `name`：显示名称，最长 80 个字符；`enabled`：是否启用（默认 `true`）；`timeout`：请求超时秒数，1-600，默认 60。
+- `transport: "stdio"`：必填 `command`；`args` 是字符串数组（也可写成每行一个的字符串），`cwd` 为可选工作目录（相对路径以项目根目录为基准），`env` 是附加到当前进程环境的环境变量对象。
+- `transport: "http"`：必填 `url`（`http://` 或 `https://` 的 Streamable HTTP 端点）；`headers` 是可选请求头对象。旧版 `transport: "sse"` 不支持。
+- 也兼容直接粘贴 Claude Desktop 风格的映射：`{"mcpServers": {"名字": {"command": "...", "args": [...]}}}`。设置页保存后会写成上面的 `servers` 数组格式。
+- 写入时用原子 JSON；文件含环境变量 / 请求头等敏感信息，POSIX 下尝试设置权限 600，不要提交到公开仓库。
+
 ## `data/memory.md`（已停用）
 
-长期记忆不再读写 `data/memory.md`，而是直接作为朋友日历里的记忆事项保存在
+长期记忆不再读写 `data/memory.md`，而是直接作为这个 agent 自己的日历里的记忆事项保存在
 `data/calendar/` 的按月文件里。旧 `memory.md` 不会被读取、写入或自动迁移；需要保留的旧内容
 请手动整理到日历，或确认不需要后删除。
 
@@ -70,7 +108,7 @@ system 只放规则；长期记忆不自动注入 messages，需要时由模型�
 - `date` 是**记录日期**，`title` 放内容预览（最多 200 字），超长时 `notes` 放完整内容
 - `remind_minutes` 固定为 `0`，不会触发提醒
 - `save_memory` 默认记在今天，也可传 `date`（`YYYY-MM-DD`）指定记录日期；只追加，完全重复的内容跳过
-- **记忆只能在日历页删除**；聊天页和其他页面只读查看
+- 记忆统一用日历存储：模型保存新记忆调用 `save_memory`；删除用 `delete_memory`（先用 `search_memory` 确认 ID），用户仍可在日历页直接删除。聊天页和其他页面只读查看
 
 ## `work/`（工作空间）
 
@@ -112,7 +150,7 @@ system 只放规则；长期记忆不自动注入 messages，需要时由模型�
 - 询问消息会额外带 `options`（选项）和 `answered`（是否已回答）；未回答的提问刷新后仍可继续选择
 - 带思考或工具的 AI 消息会带 `steps`（展示步骤：`thinking` / `message` / `tool_call` / `tool_result`），以及 `reasoning` / `reasoning_field`（思考原文，供带 tools 的请求回传）；手工改写消息正文会清掉这些字段
 - `distill` 会把提炼结果和被提炼的原消息保存到 `data/distill/<时间>.json`（`{"提炼": ..., "原内容": [...]}`）并开启新会话，不往 `main.json` 写提炼消息；随后通过 `read_distill` 读取最近一次 / 指定时间的提炼结果或原聊天记录
-- 开启新会话时会先备份当前主线到 `data/archive/`，立即清空 `main.json` 并换新 `session.id`，旧会话在后台复用主线消息前缀（收尾提示词追加在最后，沿用主线工具定义以复用缓存）总结，并按需调用 `save_memory` / `write_blackboard`；总结同样保存到 `data/distill/`；`/new` 不再是特殊命令
+- 开启新会话时会先备份当前主线到 `data/archive/`，立即清空 `main.json` 并换新 `session.id`，旧会话在后台复用主线消息前缀（收尾提示词追加在最后，沿用主线工具定义以复用缓存）总结，并按需调用 `save_memory` / `write_blackboard`；总结同样保存到 `data/distill/`。新会话开始后会自动发送查最近事项的提示并开始回复；没有可用 LLM 时不发送。`/new` 不再是特殊命令
 - 消息可能带 `turn_id`，用于刷新页面后把“已从历史加载的消息”和“正在续接的 SSE 回复”去重
 - 分叉完成后的分支输出是 `delegate_task` 的工具结果：`hidden: true`、`role: "tool"`、`kind: "branch_result"`，附带原 `tool_call_id`、`tool_name`、`tool_arguments`（以及可选的 `tool_call_reasoning` / 字段名）。拼请求时会补出配对的 assistant `tool_calls`
 - 定时任务结果（`kind=scheduled_task`）和日历提醒（`kind=calendar_reminder`）不是工具，保存为 `role: "user"` 的后台数据；拼请求时包成 `<background_event kind="...">`，`system` 只放规则
@@ -149,8 +187,9 @@ system 只放规则；长期记忆不自动注入 messages，需要时由模型�
 }
 ```
 
+- 这是这个 agent 自己的日历：日历归 agent 所有，用来记录 agent 自己的信息、正在做的事和它周遭的信息，只是以「日历 / 日期事项」的概念存储；也可以记录与用户相关的事项，不只是用户的日程表
 - `remind_minutes`：提前多少分钟推送到主线；`0` 表示不提醒，默认 `15`，提前量不设上限
-- `type`：事项类型，`user` 表示用户的事项，`friend` 表示朋友（AI）自己的事项，`memory` 表示记忆事项（由记忆功能写入，不提醒）；其他非空文本会作为自定义分类保存（最多 40 个字符，例如 `工作`）；没有该字段的旧事项按 `user` 处理
+- `type`：事项类型，`user` 表示与用户相关的事项，`friend` 表示 agent 自己的事项（沿用旧类型值），`memory` 表示记忆事项（由记忆功能写入，不提醒）；其他非空文本会作为自定义分类保存（最多 40 个字符，例如 `工作`）；没有该字段的旧事项按 `user` 处理
 - 没有填 `time` 的事项按当天 `09:00` 计算开始时间
 - `reminded_at`：已经推送的时间；`acknowledged_at`：用户点「我看到了」的时间，之后不再提醒
 - 修改日期或时间会清空这两个状态，重新计时
@@ -163,18 +202,16 @@ system 只放规则；长期记忆不自动注入 messages，需要时由模型�
 每次分叉会写一个独立的 Markdown 文件：`data/branches/<时间>.md`，记录任务和最终结果。
 同一秒内重复会追加序号。它只用于回看，不会进入模型上下文。
 
-## `data/blackboard.json`（小黑板）
+## `data/blackboard.txt`（小黑板，纯文本）
 
-```json
-{
-  "content": "待办：周五前确认行程",
-  "updated_at": "2026-12-16T16:30:00",
-  "updated_by": "model"
-}
+```text
+待办：周五前确认行程
 ```
 
-- `content`：小黑板当前内容，最多 `blackboard_max_chars` 字（默认 4000，可在设置页修改）；模型通过 `read_blackboard` / `write_blackboard` 工具读写，用户可在 planner 页面的「小黑板」标签页编辑
-- `updated_by`：最后写入者，`model` 或 `user`
+- 正文文件只有黑板原文，最多 `blackboard_max_chars` 字（默认 4000，可在设置页修改）；模型通过 `read_blackboard` / `write_blackboard` 工具读写，用户可在 planner 页面的「小黑板」标签页编辑
+- 最后更新时间与写入者保存在同目录的 `data/blackboard.meta.txt`，也是纯文本，每行一个 `键=值`（`updated_at=...`、`updated_by=model|user`）
+- 每次编辑（覆盖、追加、清空）前，会把旧正文备份到 `data/blackboard-backups/blackboard-<时间>.txt`；备份是纯文本，失败时不会写入新内容
+- 旧版 `data/blackboard.json` 首次读取时会自动把 `content` 导入 `data/blackboard.txt`，旧 JSON 改名为 `data/blackboard.json.migrated` 保留；之后不再读写 JSON
 - 小黑板内容不会自动注入模型上下文
 
 ## 旧文件

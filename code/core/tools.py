@@ -4,7 +4,7 @@
 所有工具按类型分组，每个分组由一个方法返回 ``ToolGroup``（工具定义 + 处理函数）：
 
     - 时间工具（time）        get_current_time / wait
-    - 记忆工具（memory）      search_memory / save_memory
+    - 记忆工具（memory）      search_memory / save_memory / delete_memory
     - 小黑板（blackboard）     read_blackboard / write_blackboard
     - 知识库工具（knowledge） search_knowledge_base
     - 工作空间（workspace）   list_files / read_file / write_file / edit_file / run_command
@@ -12,6 +12,7 @@
     - 定时任务（tasks）       add / list / update / delete_scheduled_task
     - 对话工具（conversation）distill（提炼）/ read_distill（读取提炼内容）仅主线可用
     - 主线控制（mainline）    delegate_task / ask_user（仅主线可用）
+    - MCP 扩展（mcp）         外部 MCP 服务器提供的工具（动态注册）
 
 这些工具供 LLM 通过 function calling 调用。主线可以使用全部工具；分叉可以使用除
 主线专属工具（delegate_task / ask_user / distill / read_distill）之外的全部工具。
@@ -131,6 +132,7 @@ class ToolRegistry:
         llm_provider: Optional[Callable[[], Optional[Any]]] = None,
         distill_store: Optional[Any] = None,
         attachments: Optional[Any] = None,
+        mcp: Optional[Any] = None,
     ) -> None:
         self.memory = memory
         self.rag = rag
@@ -141,6 +143,8 @@ class ToolRegistry:
         # 返回当前 LLM 适配器的回调，供需要调用模型的工具使用。
         self.llm_provider = llm_provider
         self.attachments = attachments
+        # MCPManager：提供外部 MCP 服务器动态注册的工具
+        self.mcp = mcp
         if distill_store is not None:
             self.distill_store = distill_store
         else:
@@ -172,6 +176,7 @@ class ToolRegistry:
             self._scheduled_task_tools(),
             self._conversation_tools(),
             self._mainline_control_tools(),
+            self._mcp_tools(),
         ]
 
     def definitions(self, mainline: bool = False) -> List[Dict[str, Any]]:
@@ -263,7 +268,8 @@ class ToolRegistry:
             definitions=[
                 _tool(
                     "search_memory",
-                    "搜索保存在朋友日历里的记忆事项和过去的对话记录。当需要回忆用户偏好、过去聊过的内容时使用。"
+                    "搜索保存在日历里的记忆事项和过去的对话记录。当需要回忆用户偏好、过去聊过的内容时使用。"
+                    "记忆统一以 type=memory 的日历事项存储；返回结果里的 id 可用于 delete_memory。"
                     "多个关键词用空格或逗号分隔，结果必须包含全部关键词（不区分大小写）；"
                     "content 过长被截断时 truncated=true，还有更多匹配未返回时 has_more=true。",
                     {
@@ -281,10 +287,11 @@ class ToolRegistry:
                 _tool(
                     "save_memory",
                     "保存一条关于用户的重要事实或偏好，供以后对话使用。"
-                    "记忆按日期记录在日历里，默认记在今天的日期；如果这条记忆对应其他日期，可以传 date（YYYY-MM-DD）。"
+                    "记忆统一使用日历存储（type=memory 的日历事项），不要写到工作空间文件或其他地方。"
+                    "默认记在今天的日期；如果这条记忆对应其他日期，可以传 date（YYYY-MM-DD）。"
                     "当你认为需要记录某事或用户明确让你记住某事时使用。"
                     "保存只追加，不会删除已有记忆；同一内容重复保存会跳过。"
-                    "删除记忆只能在日历页由用户操作，不要尝试删除旧记忆。",
+                    "要删除记错或过期的记忆，先查找确认 ID，再调用 delete_memory。",
                     {
                         "content": {
                             "type": "string",
@@ -297,10 +304,26 @@ class ToolRegistry:
                     },
                     ["content"],
                 ),
+                _tool(
+                    "delete_memory",
+                    "删除一条已保存的记忆。记忆统一以 type=memory 的日历事项存储在日历里；"
+                    "日历用来记录它自己的信息和周遭的信息。"
+                    "需要记住新内容时请用 save_memory 存入日历，不要存到别处。"
+                    "删除前先用 search_memory 或 list_calendar_events(type=memory) 确认要删除的记忆 ID；"
+                    "本工具会从日历中永久删除该条记忆，无法撤销，不要批量猜测删除。",
+                    {
+                        "id": {
+                            "type": "string",
+                            "description": "要删除的记忆 ID（可从 search_memory 返回的 id 获取）",
+                        },
+                    },
+                    ["id"],
+                ),
             ],
             handlers={
                 "search_memory": self._search_memory,
                 "save_memory": self._save_memory,
+                "delete_memory": self._delete_memory,
             },
         )
 
@@ -477,18 +500,22 @@ class ToolRegistry:
             definitions=[
                 _tool(
                     "add_calendar_event",
-                    "在日历里记录一个日期事项，例如约会、生日、截止日期。"
+                    "在日历里记录一个日期事项。"
+                    "日历用来记录信息、正在做的事和它周遭的信息，只是以日历的概念按日期存储；"
+                    "也可以记录与用户相关的重要日期，例如约会、生日、截止日期等。"
+                    "保存时 title（标题）必填，用简短明确的话写事项名称（最多 50 字）；"
+                    "notes（备注）可选，用来记录详细背景、经过、地点、准备事项等补充信息（最多 4000 字）。"
                     "remind_minutes 控制提前多少分钟推送到主线，0 表示不提醒。"
-                    "type 区分事项类型：user 是用户的事项（默认），friend 是朋友自己的事项，"
+                    "type 区分事项类型：user 是与用户相关的事项（默认），friend 是 agent 自己的事项，"
                     "也可以传其他自定义分类（例如 工作、学习）；memory 仅供记忆功能使用。",
                     {
                         "title": {
                             "type": "string",
-                            "description": "事项标题",
+                            "description": "事项标题（必填，最多 50 字，简短明确）",
                         },
                         "type": {
                             "type": "string",
-                            "description": "可选，事项类型：user 是用户的事项，friend 是朋友自己的事项，也可以传自定义分类；默认 user",
+                            "description": "可选，事项类型：user 是与用户相关的事项，friend 是 agent 自己的事项，也可以传自定义分类；默认 user",
                         },
                         "date": {
                             "type": "string",
@@ -500,7 +527,7 @@ class ToolRegistry:
                         },
                         "notes": {
                             "type": "string",
-                            "description": "可选备注",
+                            "description": "可选备注（最多 4000 字）：详细背景、经过、地点、准备事项等补充信息",
                         },
                         "remind_minutes": {
                             "type": "integer",
@@ -511,7 +538,7 @@ class ToolRegistry:
                 ),
                 _tool(
                     "list_calendar_events",
-                    "查看日历事项，可按日期范围或关键词筛选。",
+                    "查看日历里的事项，可按日期范围或关键词筛选。",
                     {
                         "start": {
                             "type": "string",
@@ -527,7 +554,7 @@ class ToolRegistry:
                         },
                         "type": {
                             "type": "string",
-                            "description": "可选，只看某一分类的事项：user 是用户的，friend 是朋友自己的，也可以传自定义分类",
+                            "description": "可选，只看某一分类的事项：user 是与用户相关的，friend 是 agent 自己的，也可以传自定义分类",
                         },
                         "limit": {
                             "type": "integer",
@@ -537,16 +564,17 @@ class ToolRegistry:
                 ),
                 _tool(
                     "update_calendar_event",
-                    "修改日历里已有的事项；只传需要修改的字段。",
+                    "修改日历里已有的事项；只传需要修改的字段。"
+                    "title 是事项标题，notes 是备注（可记录详细背景、经过、地点、准备事项等）。",
                     {
                         "id": {
                             "type": "string",
                             "description": "事项 ID",
                         },
-                        "title": {"type": "string", "description": "新标题"},
+                        "title": {"type": "string", "description": "新标题（最多 50 字）"},
                         "type": {
                             "type": "string",
-                            "description": "新的事项类型：user 是用户的，friend 是朋友自己的，也可以传自定义分类",
+                            "description": "新的事项类型：user 是与用户相关的，friend 是 agent 自己的，也可以传自定义分类",
                         },
                         "date": {
                             "type": "string",
@@ -556,7 +584,10 @@ class ToolRegistry:
                             "type": "string",
                             "description": "新时间 HH:MM；传空字符串表示改为全天",
                         },
-                        "notes": {"type": "string", "description": "新备注"},
+                        "notes": {
+                            "type": "string",
+                            "description": "新备注（最多 4000 字，可记录背景、经过、地点、准备事项等；传空字符串可清空）",
+                        },
                         "remind_minutes": {
                             "type": "integer",
                             "description": "新提醒提前量（分钟），0 表示不提醒",
@@ -566,7 +597,7 @@ class ToolRegistry:
                 ),
                 _tool(
                     "delete_calendar_event",
-                    "删除日历里的一个事项。",
+                    "删除日历里的一个非记忆事项；删除记忆请用 delete_memory。",
                     {
                         "id": {
                             "type": "string",
@@ -849,6 +880,30 @@ class ToolRegistry:
             mainline_only=True,
         )
 
+    # ------------------------- 分组：MCP 扩展 -------------------------
+    def _mcp_tools(self) -> ToolGroup:
+        """外部 MCP 服务器提供的工具；主线和分叉都可以调用。"""
+        definitions: List[Dict[str, Any]] = []
+        handlers: Dict[str, Callable[[Dict[str, Any]], Dict[str, Any]]] = {}
+        if self.mcp is not None:
+            bindings = self.mcp.tool_bindings()
+            for exposed_name, binding in bindings.items():
+                definition = binding.get("definition")
+                if isinstance(definition, dict):
+                    definitions.append(definition)
+                handlers[exposed_name] = self._mcp_handler(exposed_name)
+        return ToolGroup(name="mcp", definitions=definitions, handlers=handlers)
+
+    def _mcp_handler(
+        self, exposed_name: str
+    ) -> Callable[[Dict[str, Any]], Dict[str, Any]]:
+        def handler(arguments: Dict[str, Any]) -> Dict[str, Any]:
+            if self.mcp is None:
+                return {"ok": False, "error": "MCP 未启用"}
+            return self.mcp.call_tool(exposed_name, arguments)
+
+        return handler
+
     # ------------------------- 工具实现：时间 / 记忆 -------------------------
     def _read_blackboard(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         if self.blackboard is None:
@@ -1002,6 +1057,18 @@ class ToolRegistry:
         }
         if status == "duplicate":
             result["note"] = "这条记忆已经存在（内容相同），没有重复写入"
+        return result
+
+    def _delete_memory(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        memory_id = str(
+            arguments.get("id")
+            or arguments.get("memory_id")
+            or ""
+        ).strip()
+        if not memory_id:
+            raise ValueError("id 不能为空")
+        result = self.memory.delete_memory(memory_id)
+        result["note"] = "已从日历中永久删除这条记忆。"
         return result
 
     # ------------------------- 工具实现：知识库 -------------------------
@@ -1164,7 +1231,7 @@ class ToolRegistry:
             raise ValueError("id 不能为空")
         existing = self.calendar.get_event(event_id)
         if existing is not None and existing.get("type") == "memory":
-            raise ValueError("记忆保存在日历里，只能由用户在日历页修改或删除")
+            raise ValueError("记忆保存在日历里，请用 save_memory 或 delete_memory 工具维护")
         fields = {
             key: arguments[key]
             for key in ("title", "date", "time", "notes", "remind_minutes")
@@ -1185,7 +1252,7 @@ class ToolRegistry:
             raise ValueError("id 不能为空")
         existing = self.calendar.get_event(event_id)
         if existing is not None and existing.get("type") == "memory":
-            raise ValueError("记忆只能在日历页由用户删除")
+            raise ValueError("删除记忆请使用 delete_memory 工具（按记忆 ID 删除）")
         return self.calendar.delete_event(event_id)
 
     # ------------------------- 工具实现：定时任务 -------------------------

@@ -16,6 +16,7 @@ LLM 适配器 - 支持 Ollama、LM Studio 以及任意 OpenAI 兼容接口（Dee
     AIFRIEND_THINKING_ENABLED=on|off（不设置时允许思考；off 会发送 reasoning_effort=none）
     AIFRIEND_THINKING_LEVEL=default|low|high|xhigh（默认 default，不指定等级）
     AIFRIEND_MAX_TOKENS=单次回复的输出上限（默认 8192；思考内容与正文共用这份预算）
+    AIFRIEND_GENERATE_TIMEOUT=生成回复的等待超时秒数（默认 300；流式请求中两次收到数据的最大间隔）
 
 也可以把上述配置写在项目根目录的 .env 文件中，系统环境变量优先。
 """
@@ -44,7 +45,7 @@ from ..core.llm_settings import (
 from ..core.logging_utils import elapsed_ms, get_logger, preview
 
 CONNECT_TIMEOUT = 2.0      # 探测本地服务超时（秒）
-GENERATE_TIMEOUT = 120.0   # 生成回复超时（秒）
+GENERATE_TIMEOUT = 300.0   # 生成回复的默认等待超时（秒），可用 AIFRIEND_GENERATE_TIMEOUT 覆盖
 LIST_TIMEOUT = 10.0        # 设置页获取模型列表超时（秒）
 EMBED_TIMEOUT = 60.0       # Embedding 请求超时（秒）
 CONTEXT_WINDOW_TTL = 30.0  # 上下文窗口缓存时间（秒）
@@ -144,6 +145,22 @@ def _resolve_max_tokens(value: Any = None) -> int:
     if number:
         return number
     return DEFAULT_MAX_TOKENS
+
+
+def _positive_float(value: Any) -> Optional[float]:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number != number or number <= 0 or number == float("inf"):
+        return None
+    return number
+
+
+def get_generate_timeout() -> float:
+    """生成回复的等待超时（秒）：环境变量 AIFRIEND_GENERATE_TIMEOUT 优先。"""
+    number = _positive_float(_env("AIFRIEND_GENERATE_TIMEOUT"))
+    return number if number is not None else GENERATE_TIMEOUT
 
 
 def _extract_context_window(model: Dict[str, Any]) -> Optional[int]:
@@ -659,7 +676,7 @@ def _stream_openai_chat(
         _endpoint(base_url, "/v1/chat/completions"),
         payload,
         _auth_headers(api_key),
-        GENERATE_TIMEOUT,
+        get_generate_timeout(),
         cancel_event=cancel_event,
     ):
         if cancel_event is not None and cancel_event.is_set():
@@ -1185,7 +1202,7 @@ class OllamaAdapter(LLMAdapter):
             f"{self.url}/api/chat",
             method="POST",
             payload=payload,
-            timeout=GENERATE_TIMEOUT,
+            timeout=get_generate_timeout(),
         )
         content = data.get("message", {}).get("content", "") if isinstance(data, dict) else ""
         if not content:
@@ -1307,7 +1324,7 @@ class LMStudioAdapter(LLMAdapter):
                     else {}
                 ),
             },
-            timeout=GENERATE_TIMEOUT,
+            timeout=get_generate_timeout(),
         )
         try:
             return data["choices"][0]["message"]["content"]
@@ -1410,7 +1427,7 @@ class OpenAICompatibleAdapter(LLMAdapter):
                 ),
             },
             headers=self._headers(),
-            timeout=GENERATE_TIMEOUT,
+            timeout=get_generate_timeout(),
         )
         try:
             return data["choices"][0]["message"]["content"]

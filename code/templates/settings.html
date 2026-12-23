@@ -248,7 +248,7 @@
             margin-bottom: 7px;
         }
 
-        input[type="text"], input[type="url"], input[type="password"], select, textarea {
+        input[type="text"], input[type="url"], input[type="password"], input[type="number"], select, textarea {
             width: 100%;
             border: 1px solid #d6dbe8;
             border-radius: 10px;
@@ -342,6 +342,70 @@
         .status.success { background: #f0fff4; color: #276749; border: 1px solid #c6f6d5; }
         .status.error { background: #fff5f5; color: #9b2c2c; border: 1px solid #fed7d7; }
         .status.info { background: #ebf8ff; color: #2a69ac; border: 1px solid #bee3f8; }
+
+        .compact-textarea { min-height: 86px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 0.86rem; }
+
+        .mcp-list { display: flex; flex-direction: column; gap: 10px; }
+
+        .mcp-empty {
+            padding: 14px;
+            border: 1px dashed #d6dbe8;
+            border-radius: 12px;
+            color: #718096;
+            font-size: 0.86rem;
+            text-align: center;
+        }
+
+        .mcp-server {
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 10px 14px;
+            padding: 12px 14px;
+            border: 1px solid #e6e9f2;
+            border-radius: 12px;
+            background: #f8f9fd;
+        }
+
+        .mcp-server-main { flex: 1 1 300px; min-width: 0; }
+
+        .mcp-server-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-weight: 600; font-size: 0.93rem; }
+
+        .mcp-state {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            padding: 2px 8px;
+            border-radius: 999px;
+            background: #edf0f6;
+            color: #718096;
+            font-size: 0.72rem;
+            font-weight: 500;
+            line-height: 1.5;
+        }
+
+        .mcp-state::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: 0.75; }
+        .mcp-state.ready { background: #e6f7ed; color: #2f855a; }
+        .mcp-state.error { background: #fff0f0; color: #c53030; }
+        .mcp-state.connecting { background: #fff7e6; color: #b7791f; }
+
+        .mcp-server-meta { margin-top: 5px; color: #718096; font-size: 0.79rem; line-height: 1.55; word-break: break-word; }
+        .mcp-server-meta.error { color: #c53030; white-space: pre-wrap; }
+
+        .mcp-server-actions { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; }
+        .mcp-server-actions .btn { padding: 7px 11px; font-size: 0.8rem; border-radius: 8px; }
+
+        .mcp-form {
+            margin-top: 18px;
+            padding: 16px;
+            border: 1px dashed #cbd5e0;
+            border-radius: 14px;
+            background: #fbfcff;
+        }
+
+        .mcp-form h3 { font-size: 0.96rem; margin-bottom: 14px; color: #2d3748; }
+        .mcp-hidden { display: none !important; }
 
         @media (max-width: 760px) {
             .card-grid.has-expanded .card-header { padding: 14px; gap: 10px 8px; }
@@ -603,6 +667,112 @@
                 <p class="hint">知识文件保存在 <code>data/knowledge/</code>，索引保存在 <code>data/rag_index.json</code>。</p>
             </div>
         </div>
+
+        <div class="card collapsed">
+            <button class="card-header" type="button" aria-expanded="false" aria-controls="mcpBody">
+                <span class="card-icon" aria-hidden="true">🔌</span>
+                <span class="card-heading">
+                    <span class="card-title">MCP 工具</span>
+                    <span class="card-desc">连接外部 MCP 服务器扩展能力</span>
+                </span>
+                <span class="card-meta">
+                    <span class="card-summary muted" id="mcpCardSummary">未配置</span>
+                    <span class="chevron" aria-hidden="true">▾</span>
+                </span>
+            </button>
+            <div class="card-body" id="mcpBody">
+                <p class="hint" style="margin-bottom: 14px;">
+                    通过 <code>Model Context Protocol</code> 连接外部工具服务器（stdio 本地进程或 Streamable HTTP）。
+                    服务器提供的工具会以 <code>mcp__服务器__工具</code> 的名字注册给模型，主线和分叉都可以调用。
+                    保存后立即生效，无需重启服务。
+                </p>
+
+                <div id="mcpServerList" class="mcp-list"></div>
+
+                <div class="actions" style="margin-top: 14px;">
+                    <button class="btn secondary" id="mcpAddBtn" type="button">＋ 添加 MCP 服务器</button>
+                    <button class="btn secondary" id="mcpRefreshBtn" type="button">刷新状态</button>
+                </div>
+
+                <div class="status" id="mcpStatus" hidden></div>
+
+                <div class="mcp-form mcp-hidden" id="mcpForm">
+                    <h3 id="mcpFormTitle">添加 MCP 服务器</h3>
+                    <div class="field">
+                        <label for="mcpName">名称</label>
+                        <input id="mcpName" type="text" maxlength="80" placeholder="例如 文件系统、浏览器、GitHub" autocomplete="off">
+                    </div>
+
+                    <div class="field">
+                        <label for="mcpTransport">连接方式</label>
+                        <select id="mcpTransport">
+                            <option value="stdio">本地命令行（stdio，启动子进程）</option>
+                            <option value="http">远程服务（Streamable HTTP）</option>
+                        </select>
+                    </div>
+
+                    <label class="checkbox" style="margin-bottom: 18px;">
+                        <input type="checkbox" id="mcpEnabled" checked>
+                        启用这个服务器
+                    </label>
+
+                    <div id="mcpStdioFields">
+                        <div class="field">
+                            <label for="mcpCommand">启动命令</label>
+                            <input id="mcpCommand" type="text" placeholder="例如 npx、uvx、python 或可执行文件完整路径" autocomplete="off" spellcheck="false">
+                            <p class="hint">命令会在 AI 朋友所在环境中执行；Docker 部署时必须在容器内可用。路径含空格时直接填写完整路径即可。</p>
+                        </div>
+                        <div class="field">
+                            <label for="mcpArgs">命令参数（每行一个）</label>
+                            <textarea id="mcpArgs" class="compact-textarea" rows="4" placeholder="-y&#10;@modelcontextprotocol/server-filesystem&#10;D:\workspace" spellcheck="false"></textarea>
+                            <p class="hint">每行作为一个独立参数，包含空格的参数会完整传给命令。</p>
+                        </div>
+                        <div class="field">
+                            <label for="mcpCwd">工作目录（可选）</label>
+                            <input id="mcpCwd" type="text" placeholder="相对项目根目录，或留空" autocomplete="off" spellcheck="false">
+                        </div>
+                        <div class="field">
+                            <label for="mcpEnv">环境变量（每行 KEY=VALUE，可选）</label>
+                            <textarea id="mcpEnv" class="compact-textarea" rows="3" placeholder="API_KEY=..." spellcheck="false"></textarea>
+                            <label class="checkbox mcp-hidden" id="mcpClearEnvWrap">
+                                <input type="checkbox" id="mcpClearEnv">
+                                清除已保存的环境变量
+                            </label>
+                            <p class="hint" id="mcpEnvHint"></p>
+                        </div>
+                    </div>
+
+                    <div id="mcpHttpFields" class="mcp-hidden">
+                        <div class="field">
+                            <label for="mcpUrl">服务器地址</label>
+                            <input id="mcpUrl" type="url" placeholder="http://127.0.0.1:3001/mcp" autocomplete="off" spellcheck="false">
+                            <p class="hint">Streamable HTTP 端点完整地址；Docker 里的 127.0.0.1 指容器自身，访问宿主机可用 host.docker.internal。</p>
+                        </div>
+                        <div class="field">
+                            <label for="mcpHeaders">请求头（每行 Name: value，可选）</label>
+                            <textarea id="mcpHeaders" class="compact-textarea" rows="3" placeholder="Authorization: Bearer ..." spellcheck="false"></textarea>
+                            <label class="checkbox mcp-hidden" id="mcpClearHeadersWrap">
+                                <input type="checkbox" id="mcpClearHeaders">
+                                清除已保存的请求头
+                            </label>
+                            <p class="hint" id="mcpHeadersHint"></p>
+                        </div>
+                    </div>
+
+                    <div class="field">
+                        <label for="mcpTimeout">请求超时（秒）</label>
+                        <input id="mcpTimeout" type="number" min="1" max="600" step="1" value="60">
+                        <p class="hint">连接、获取工具列表和调用工具的等待时间，范围 1-600，默认 60 秒。</p>
+                    </div>
+
+                    <div class="actions" style="margin-top: 4px;">
+                        <button class="btn primary" id="mcpSaveBtn" type="button">保存并连接</button>
+                        <button class="btn secondary" id="mcpCancelBtn" type="button">取消</button>
+                    </div>
+                    <p class="hint">带密钥的环境变量和请求头只保存在本机 <code>config/mcp.json</code>，不会由接口返回；已保存的值留空即保持不变。</p>
+                </div>
+            </div>
+        </div>
         </div>
     </div>
 
@@ -646,6 +816,33 @@
         const memoryCardSummary = document.getElementById('memoryCardSummary');
         const llmCardSummary = document.getElementById('llmCardSummary');
         const ragCardSummary = document.getElementById('ragCardSummary');
+        const mcpCardSummary = document.getElementById('mcpCardSummary');
+        const mcpServerList = document.getElementById('mcpServerList');
+        const mcpAddBtn = document.getElementById('mcpAddBtn');
+        const mcpRefreshBtn = document.getElementById('mcpRefreshBtn');
+        const mcpStatusBox = document.getElementById('mcpStatus');
+        const mcpForm = document.getElementById('mcpForm');
+        const mcpFormTitle = document.getElementById('mcpFormTitle');
+        const mcpNameInput = document.getElementById('mcpName');
+        const mcpTransportSelect = document.getElementById('mcpTransport');
+        const mcpEnabledCheckbox = document.getElementById('mcpEnabled');
+        const mcpStdioFields = document.getElementById('mcpStdioFields');
+        const mcpHttpFields = document.getElementById('mcpHttpFields');
+        const mcpCommandInput = document.getElementById('mcpCommand');
+        const mcpArgsInput = document.getElementById('mcpArgs');
+        const mcpCwdInput = document.getElementById('mcpCwd');
+        const mcpEnvInput = document.getElementById('mcpEnv');
+        const mcpEnvHint = document.getElementById('mcpEnvHint');
+        const mcpClearEnvWrap = document.getElementById('mcpClearEnvWrap');
+        const mcpClearEnv = document.getElementById('mcpClearEnv');
+        const mcpUrlInput = document.getElementById('mcpUrl');
+        const mcpHeadersInput = document.getElementById('mcpHeaders');
+        const mcpHeadersHint = document.getElementById('mcpHeadersHint');
+        const mcpClearHeadersWrap = document.getElementById('mcpClearHeadersWrap');
+        const mcpClearHeaders = document.getElementById('mcpClearHeaders');
+        const mcpTimeoutInput = document.getElementById('mcpTimeout');
+        const mcpSaveBtn = document.getElementById('mcpSaveBtn');
+        const mcpCancelBtn = document.getElementById('mcpCancelBtn');
 
         const BACKENDS = {
             ollama: {
@@ -1279,6 +1476,438 @@
             }
         }
 
+        // ------------------------- MCP 工具 -------------------------
+        let mcpServers = [];
+        let mcpEditingId = '';
+        let mcpBusy = false;
+        let mcpRefreshTimer = null;
+        let mcpFormHasSavedEnv = false;
+        let mcpFormHasSavedHeaders = false;
+
+        function setMcpStatus(message, type = 'info') {
+            mcpStatusBox.hidden = false;
+            mcpStatusBox.className = `status ${type}`;
+            mcpStatusBox.textContent = message;
+        }
+
+        function clearMcpStatus() {
+            mcpStatusBox.hidden = true;
+            mcpStatusBox.textContent = '';
+        }
+
+        function setMcpBusy(busy) {
+            mcpBusy = busy;
+            mcpAddBtn.disabled = busy;
+            mcpRefreshBtn.disabled = busy;
+            mcpSaveBtn.disabled = busy;
+        }
+
+        function mcpStateLabel(status) {
+            const labels = {
+                disabled: '已停用',
+                idle: '等待连接',
+                connecting: '连接中…',
+                ready: '已连接',
+                error: '连接失败'
+            };
+            return labels[status] || status || '未知';
+        }
+
+        function makeMcpActionButton(label, className, handler) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = `btn ${className}`;
+            button.textContent = label;
+            button.addEventListener('click', handler);
+            return button;
+        }
+
+        function renderMcpState(data = {}) {
+            mcpServers = Array.isArray(data.servers) ? data.servers : [];
+            mcpServerList.innerHTML = '';
+
+            if (mcpServers.length === 0) {
+                const empty = document.createElement('div');
+                empty.className = 'mcp-empty';
+                empty.textContent = '还没有 MCP 服务器，点击下方「添加 MCP 服务器」开始配置。';
+                mcpServerList.appendChild(empty);
+            }
+
+            mcpServers.forEach(server => {
+                const item = document.createElement('div');
+                item.className = 'mcp-server';
+
+                const main = document.createElement('div');
+                main.className = 'mcp-server-main';
+                const title = document.createElement('div');
+                title.className = 'mcp-server-title';
+                const name = document.createElement('span');
+                name.textContent = server.name || server.id;
+                const state = document.createElement('span');
+                state.className = `mcp-state ${server.status || ''}`;
+                state.textContent = mcpStateLabel(server.status);
+                title.appendChild(name);
+                title.appendChild(state);
+                main.appendChild(title);
+
+                const meta = document.createElement('div');
+                meta.className = 'mcp-server-meta';
+                const parts = [];
+                if (server.transport === 'http') {
+                    parts.push(`HTTP · ${server.url || ''}`);
+                } else {
+                    const commandLine = [server.command || '']
+                        .concat(Array.isArray(server.args) ? server.args : [])
+                        .join(' ');
+                    parts.push(`stdio · ${commandLine}`);
+                }
+                parts.push(`超时 ${server.timeout ?? 60} 秒`);
+                if (server.status === 'ready') {
+                    const toolNames = (server.tools || [])
+                        .map(tool => tool.name)
+                        .filter(Boolean);
+                    parts.push(`${server.tool_count ?? toolNames.length} 个工具`);
+                    if (toolNames.length) {
+                        const shown = toolNames.slice(0, 10).join('、');
+                        parts.push(`工具：${shown}${toolNames.length > 10 ? ` 等 ${toolNames.length} 个` : ''}`);
+                    }
+                }
+                meta.textContent = parts.join(' · ');
+                main.appendChild(meta);
+
+                if (server.error) {
+                    const error = document.createElement('div');
+                    error.className = 'mcp-server-meta error';
+                    error.textContent = `错误：${server.error}`;
+                    main.appendChild(error);
+                }
+
+                const actions = document.createElement('div');
+                actions.className = 'mcp-server-actions';
+                actions.appendChild(makeMcpActionButton('编辑', 'secondary', () => {
+                    if (mcpBusy) return;
+                    clearMcpStatus();
+                    openMcpForm(server);
+                }));
+                actions.appendChild(makeMcpActionButton(
+                    server.enabled ? '停用' : '启用',
+                    'secondary',
+                    () => toggleMcpServer(server.id)
+                ));
+                if (server.enabled) {
+                    actions.appendChild(makeMcpActionButton(
+                        '重连',
+                        'secondary',
+                        () => reconnectMcpServer(server.id)
+                    ));
+                }
+                actions.appendChild(makeMcpActionButton(
+                    '删除',
+                    'danger',
+                    () => deleteMcpServer(server.id)
+                ));
+
+                item.appendChild(main);
+                item.appendChild(actions);
+                mcpServerList.appendChild(item);
+            });
+
+            const summary = data.summary || {};
+            const total = summary.total ?? mcpServers.length;
+            if (!total) {
+                setCardSummary(mcpCardSummary, '未配置', true);
+            } else {
+                const enabled = summary.enabled
+                    ?? mcpServers.filter(item => item.enabled).length;
+                const ready = summary.ready
+                    ?? mcpServers.filter(item => item.status === 'ready').length;
+                const errors = summary.errors
+                    ?? mcpServers.filter(item => item.status === 'error').length;
+                const toolCount = summary.tool_count
+                    ?? mcpServers.reduce((acc, item) => acc + Number(item.tool_count || 0), 0);
+                let text = `${ready}/${enabled} 已连接 · ${toolCount} 个工具`;
+                if (errors > 0) text += ` · ${errors} 个异常`;
+                setCardSummary(mcpCardSummary, text, enabled === 0);
+            }
+        }
+
+        function setMcpTransportFields() {
+            const isHttp = mcpTransportSelect.value === 'http';
+            mcpStdioFields.classList.toggle('mcp-hidden', isHttp);
+            mcpHttpFields.classList.toggle('mcp-hidden', !isHttp);
+        }
+
+        function resetMcpForm() {
+            mcpEditingId = '';
+            mcpForm.classList.add('mcp-hidden');
+            mcpFormHasSavedEnv = false;
+            mcpFormHasSavedHeaders = false;
+            mcpClearEnv.checked = false;
+            mcpClearHeaders.checked = false;
+            mcpEnvInput.value = '';
+            mcpHeadersInput.value = '';
+            mcpClearEnvWrap.classList.add('mcp-hidden');
+            mcpClearHeadersWrap.classList.add('mcp-hidden');
+        }
+
+        function openMcpForm(server = null) {
+            mcpEditingId = server ? String(server.id || '') : '';
+            mcpFormTitle.textContent = server
+                ? `编辑 MCP 服务器：${server.name || server.id}`
+                : '添加 MCP 服务器';
+            mcpNameInput.value = server ? (server.name || '') : '';
+            mcpTransportSelect.value = server ? (server.transport || 'stdio') : 'stdio';
+            mcpEnabledCheckbox.checked = server ? Boolean(server.enabled) : true;
+            mcpTimeoutInput.value = server ? (server.timeout ?? 60) : 60;
+            const isStdio = !server || server.transport !== 'http';
+            const isHttp = Boolean(server && server.transport === 'http');
+            mcpCommandInput.value = isStdio && server ? (server.command || '') : '';
+            mcpArgsInput.value = isStdio && server ? (server.args || []).join('\n') : '';
+            mcpCwdInput.value = isStdio && server ? (server.cwd || '') : '';
+            mcpUrlInput.value = isHttp ? (server.url || '') : '';
+            mcpEnvInput.value = '';
+            mcpHeadersInput.value = '';
+            mcpClearEnv.checked = false;
+            mcpClearHeaders.checked = false;
+
+            mcpFormHasSavedEnv = Boolean(server && server.has_env);
+            mcpFormHasSavedHeaders = Boolean(server && server.has_headers);
+            mcpClearEnvWrap.classList.toggle('mcp-hidden', !mcpFormHasSavedEnv);
+            mcpClearHeadersWrap.classList.toggle('mcp-hidden', !mcpFormHasSavedHeaders);
+            if (mcpFormHasSavedEnv) {
+                mcpEnvHint.textContent = `已保存的环境变量：${(server.env_keys || []).join('、')}。留空保持不变；填写会整体替换。`;
+                mcpEnvInput.placeholder = '已保存，留空保持不变；填写则整体替换';
+            } else {
+                mcpEnvHint.textContent = '';
+                mcpEnvInput.placeholder = 'API_KEY=...';
+            }
+            if (mcpFormHasSavedHeaders) {
+                mcpHeadersHint.textContent = `已保存的请求头：${(server.headers_keys || []).join('、')}。留空保持不变；填写会整体替换。`;
+                mcpHeadersInput.placeholder = '已保存，留空保持不变；填写则整体替换';
+            } else {
+                mcpHeadersHint.textContent = '';
+                mcpHeadersInput.placeholder = 'Authorization: Bearer ...';
+            }
+
+            setMcpTransportFields();
+            mcpForm.classList.remove('mcp-hidden');
+            mcpForm.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            mcpNameInput.focus({ preventScroll: true });
+        }
+
+        function parseMcpLines(text, separator, label) {
+            const result = {};
+            for (const rawLine of text.split(/\r?\n/)) {
+                const line = rawLine.trim();
+                if (!line || line.startsWith('#')) continue;
+                const index = line.indexOf(separator);
+                if (index <= 0) {
+                    const example = separator === '=' ? 'KEY=VALUE' : 'Name: value';
+                    throw new Error(`${label}格式不正确（应为 ${example}）：${line}`);
+                }
+                const key = line.slice(0, index).trim();
+                if (!key) throw new Error(`${label}的名称不能为空：${line}`);
+                result[key] = line.slice(index + 1).trim();
+            }
+            return result;
+        }
+
+        function parseMcpArgs(text) {
+            return text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+        }
+
+        async function loadMcpState(showNote = false) {
+            if (mcpRefreshTimer !== null) {
+                window.clearTimeout(mcpRefreshTimer);
+                mcpRefreshTimer = null;
+            }
+            try {
+                const data = await requestJson('/api/mcp/config');
+                if (!data.success) throw new Error(data.error || '读取失败');
+                renderMcpState(data);
+                if (showNote) {
+                    setMcpStatus('MCP 状态已刷新。', 'success');
+                }
+                if (mcpServers.some(item => item.status === 'connecting')) {
+                    mcpRefreshTimer = window.setTimeout(() => {
+                        mcpRefreshTimer = null;
+                        loadMcpState(false);
+                    }, 1500);
+                }
+            } catch (error) {
+                setCardSummary(mcpCardSummary, '读取失败', true);
+                setMcpStatus(`读取 MCP 配置失败：${error.message}`, 'error');
+            }
+        }
+
+        async function saveMcpServer() {
+            if (mcpBusy) return;
+            clearMcpStatus();
+            const name = mcpNameInput.value.trim();
+            const transport = mcpTransportSelect.value;
+            const enabled = mcpEnabledCheckbox.checked;
+            const timeout = Number.parseInt(mcpTimeoutInput.value, 10);
+            if (!name) {
+                setMcpStatus('请填写服务器名称。', 'error');
+                mcpNameInput.focus();
+                return;
+            }
+            if (!Number.isInteger(timeout) || timeout < 1 || timeout > 600) {
+                setMcpStatus('请求超时必须是 1-600 之间的整数秒。', 'error');
+                mcpTimeoutInput.focus();
+                return;
+            }
+
+            const payload = { name, transport, enabled, timeout };
+            if (mcpEditingId) payload.id = mcpEditingId;
+            try {
+                if (transport === 'http') {
+                    const url = mcpUrlInput.value.trim();
+                    if (!/^https?:\/\//i.test(url)) {
+                        throw new Error('服务器地址必须以 http:// 或 https:// 开头。');
+                    }
+                    payload.url = url;
+                    const headersText = mcpHeadersInput.value.trim();
+                    if (headersText) {
+                        payload.headers = parseMcpLines(mcpHeadersInput.value, ':', '请求头');
+                    } else if (mcpClearHeaders.checked) {
+                        payload.clear_headers = true;
+                    }
+                } else {
+                    const command = mcpCommandInput.value.trim();
+                    if (!command) throw new Error('请填写启动命令。');
+                    payload.command = command;
+                    payload.args = parseMcpArgs(mcpArgsInput.value);
+                    payload.cwd = mcpCwdInput.value.trim();
+                    const envText = mcpEnvInput.value.trim();
+                    if (envText) {
+                        payload.env = parseMcpLines(mcpEnvInput.value, '=', '环境变量');
+                    } else if (mcpClearEnv.checked) {
+                        payload.clear_env = true;
+                    }
+                }
+            } catch (error) {
+                setMcpStatus(error.message, 'error');
+                return;
+            }
+
+            setMcpBusy(true);
+            setMcpStatus(enabled ? '正在保存并连接，请稍候…' : '正在保存…', 'info');
+            try {
+                const data = await requestJson('/api/mcp/servers', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+                if (!data.success) throw new Error(data.error || '保存失败');
+                mcpEditingId = data.server_id || mcpEditingId;
+                renderMcpState(data);
+                const server = data.server
+                    || (data.servers || []).find(item => item.id === mcpEditingId);
+                if (server && server.status === 'ready') {
+                    setMcpStatus(`已连接「${server.name}」，发现 ${server.tool_count ?? 0} 个工具。`, 'success');
+                    resetMcpForm();
+                } else if (server && server.status === 'disabled') {
+                    setMcpStatus(`「${server.name}」已保存并停用，启用后才会连接。`, 'success');
+                    resetMcpForm();
+                } else {
+                    const reason = (server && server.error) || data.error || '未知错误';
+                    setMcpStatus(`配置已保存，但连接失败：${reason}\n请检查地址、命令或超时时间后重试。`, 'error');
+                }
+            } catch (error) {
+                setMcpStatus(`保存失败：${error.message}`, 'error');
+            } finally {
+                setMcpBusy(false);
+            }
+        }
+
+        async function toggleMcpServer(serverId) {
+            if (mcpBusy) return;
+            const server = mcpServers.find(item => item.id === serverId);
+            if (!server) return;
+            const enabled = !server.enabled;
+            setMcpBusy(true);
+            clearMcpStatus();
+            setMcpStatus(
+                enabled ? `正在启用「${server.name}」并连接…` : `正在停用「${server.name}」…`,
+                'info'
+            );
+            try {
+                const data = await requestJson('/api/mcp/servers', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ id: serverId, enabled })
+                });
+                if (!data.success) throw new Error(data.error || '操作失败');
+                renderMcpState(data);
+                const updated = data.server || {};
+                if (!enabled) {
+                    setMcpStatus(`已停用「${server.name}」。`, 'success');
+                } else if (updated.status === 'ready') {
+                    setMcpStatus(`已启用并连接「${server.name}」，${updated.tool_count ?? 0} 个工具可用。`, 'success');
+                } else {
+                    setMcpStatus(`已启用「${server.name}」，但连接失败：${updated.error || '未知错误'}`, 'error');
+                }
+            } catch (error) {
+                setMcpStatus(`操作失败：${error.message}`, 'error');
+            } finally {
+                setMcpBusy(false);
+            }
+        }
+
+        async function reconnectMcpServer(serverId) {
+            if (mcpBusy) return;
+            const server = mcpServers.find(item => item.id === serverId);
+            const name = server ? server.name : serverId;
+            setMcpBusy(true);
+            clearMcpStatus();
+            setMcpStatus(`正在重连「${name}」…`, 'info');
+            try {
+                const data = await requestJson('/api/mcp/reconnect', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ id: serverId })
+                });
+                if (!data.success) throw new Error(data.error || '重连失败');
+                renderMcpState(data);
+                const updated = data.server || {};
+                if (updated.status === 'ready') {
+                    setMcpStatus(`「${name}」重连成功，${updated.tool_count ?? 0} 个工具可用。`, 'success');
+                } else {
+                    setMcpStatus(`重连失败：${updated.error || '未知错误'}`, 'error');
+                }
+            } catch (error) {
+                setMcpStatus(`重连失败：${error.message}`, 'error');
+            } finally {
+                setMcpBusy(false);
+            }
+        }
+
+        async function deleteMcpServer(serverId) {
+            if (mcpBusy) return;
+            const server = mcpServers.find(item => item.id === serverId);
+            if (!server) return;
+            if (!window.confirm(`确定删除 MCP 服务器「${server.name || server.id}」吗？`)) return;
+            setMcpBusy(true);
+            clearMcpStatus();
+            setMcpStatus(`正在删除「${server.name || server.id}」…`, 'info');
+            try {
+                const data = await requestJson('/api/mcp/servers/delete', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ id: serverId })
+                });
+                if (!data.success) throw new Error(data.error || '删除失败');
+                renderMcpState(data);
+                if (mcpEditingId === serverId) resetMcpForm();
+                setMcpStatus(`已删除「${server.name || server.id}」。`, 'success');
+            } catch (error) {
+                setMcpStatus(`删除失败：${error.message}`, 'error');
+            } finally {
+                setMcpBusy(false);
+            }
+        }
+
         backendSelect.addEventListener('change', () => {
             updateBackendUi();
             modelList.innerHTML = '';
@@ -1297,11 +1926,25 @@
         rebuildRagBtn.addEventListener('click', rebuildRag);
         addKnowledgeBtn.addEventListener('click', addKnowledge);
 
+        mcpTransportSelect.addEventListener('change', setMcpTransportFields);
+        mcpAddBtn.addEventListener('click', () => {
+            if (mcpBusy) return;
+            clearMcpStatus();
+            openMcpForm(null);
+        });
+        mcpRefreshBtn.addEventListener('click', () => loadMcpState(true));
+        mcpSaveBtn.addEventListener('click', saveMcpServer);
+        mcpCancelBtn.addEventListener('click', () => {
+            clearMcpStatus();
+            resetMcpForm();
+        });
+
         setupCollapsibleCards();
         loadConfig();
         loadFriend();
         loadMemorySettings();
         loadRagStatus();
+        loadMcpState();
     </script>
 </body>
 </html>

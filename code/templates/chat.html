@@ -1631,7 +1631,7 @@
 <body>
     <div class="header">
         <h1 class="friend-title" id="newConversationBtn" role="button" tabindex="0"
-            title="点击开启新会话（会先备份并总结旧会话）">🤖 <span id="friendName">AI 朋友</span></h1>
+            title="点击开启新会话（会先备份并总结旧会话，随后自动查最近事项）">🤖 <span id="friendName">AI 朋友</span></h1>
         <div class="header-actions">
             <a class="settings-link" href="/planner">📅 日程</a>
             <a class="settings-link" href="/settings">⚙ 设置</a>
@@ -2684,7 +2684,7 @@
             contextModalBody.innerHTML = `
                 <div class="context-field-hint">
                     ${escapeHtml(detail.note || '')}
-                    长期记忆直接保存在朋友日历里（记忆事项），只能在日历页删除；
+                    长期记忆直接保存在这个 agent 自己的日历里（记忆事项），可用记忆工具或到日历页删除；
                     <a href="/planner#calendar">前往日历</a>。
                 </div>
                 <div class="context-section-head">
@@ -4760,6 +4760,7 @@
             isAiTyping = true;
             updateComposerState();
             showTyping();
+            let autoTurnId = null;
             try {
                 const response = await fetch('/api/chat/new', {
                     method: 'POST',
@@ -4771,11 +4772,14 @@
                     throw new Error(data.error || `HTTP ${response.status}`);
                 }
                 chatContainer.innerHTML = '';
-                await loadHistory();
+                // 后端已在新会话里写入自动提示并启动轮次；先显示用户提示，再续接回复。
+                autoTurnId = data.auto_turn_id || null;
+                await loadHistory(autoTurnId);
                 loadContextUsage();
                 renderMessage('system', data.message || '新对话已开始。');
             } catch (error) {
                 renderMessage('system', `开启新会话失败：${error.message}`);
+                autoTurnId = null;
             } finally {
                 hideTyping();
                 isAiTyping = false;
@@ -4785,6 +4789,9 @@
                 newConversationBtn.title = previousTitle;
                 updateComposerState();
                 messageInput.focus();
+            }
+            if (autoTurnId) {
+                await attachToTurn();
             }
         }
 

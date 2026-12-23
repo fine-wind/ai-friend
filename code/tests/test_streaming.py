@@ -12,7 +12,12 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from code.core.ai_friend import AIFriend, BRANCH_HINT
+from code.core.ai_friend import (
+    AIFriend,
+    BRANCH_HINT,
+    _can_retry_without_tools,
+    _is_tools_unsupported_error,
+)
 from code.core.rag import RAGIndex
 from code.core.tools import ToolRegistry
 from code.models.llm_adapter import LLMAdapter
@@ -98,6 +103,26 @@ class RecordingAdapter(LLMAdapter):
     def stream_chat(self, messages, tools=None):
         self.messages = messages
         yield {"type": "text", "text": "好的"}
+
+
+class TimeoutAdapter(LLMAdapter):
+    """请求等待超时：模型本身支持工具，不能误报成“不支持工具调用”。"""
+
+    def __init__(self):
+        super().__init__("fake")
+        self.calls = 0
+        self.tool_args = []
+
+    def can_use(self):
+        return True
+
+    def generate(self, prompt, history=None):
+        return ""
+
+    def stream_chat(self, messages, tools=None):
+        self.calls += 1
+        self.tool_args.append(tools)
+        raise TimeoutError("timed out")
 
 
 class CapturingAdapter(LLMAdapter):
@@ -515,6 +540,56 @@ class StreamAndBranchTestCase(unittest.TestCase):
         done = next(event for event in events if event["type"] == "done")
         self.assertEqual(done["response"], "普通回复")
         self.assertEqual(adapter.calls, 2)
+
+    def test_timeout_is_not_reported_as_tools_unsupported(self):
+        adapter = TimeoutAdapter()
+        self.friend.llm_adapter = adapter
+
+        events = list(self.friend.stream_message("你好"))
+        types = [event["type"] for event in events]
+
+        self.assertNotIn("warning", types)
+        self.assertEqual(adapter.calls, 1)
+        self.assertTrue(adapter.tool_args[0])
+        error = next(event for event in events if event["type"] == "error")
+        self.assertIn("超时", error["error"])
+        self.assertNotIn("不支持工具调用", error["error"])
+        self.assertTrue(error["retryable"])
+        self.assertFalse(any(
+            "模型不支持工具调用" in json.dumps(event, ensure_ascii=False)
+            for event in events
+        ))
+
+    def test_only_real_tools_rejection_falls_back(self):
+        empty = {"text": [], "tool_calls": [], "thinking": []}
+        self.assertTrue(_is_tools_unsupported_error(
+            RuntimeError("tools unsupported")
+        ))
+        self.assertTrue(_is_tools_unsupported_error(
+            RuntimeError("HTTP 400：model does not support tools")
+        ))
+        self.assertFalse(_is_tools_unsupported_error(TimeoutError("timed out")))
+        self.assertFalse(_is_tools_unsupported_error(
+            RuntimeError("HTTP 500：tool backend crashed")
+        ))
+        self.assertFalse(_is_tools_unsupported_error(
+            RuntimeError("HTTP 401：invalid api key for tools")
+        ))
+        self.assertFalse(_is_tools_unsupported_error(
+            RuntimeError("HTTP 400：request timed out while loading tools")
+        ))
+        self.assertFalse(_is_tools_unsupported_error(
+            RuntimeError("connection reset")
+        ))
+        self.assertTrue(_can_retry_without_tools(
+            True, empty, RuntimeError("HTTP 400：model does not support tools")
+        ))
+        self.assertFalse(_can_retry_without_tools(
+            True, {"thinking": ["先想"]}, RuntimeError("tools unsupported")
+        ))
+        self.assertFalse(_can_retry_without_tools(
+            False, empty, RuntimeError("tools unsupported")
+        ))
 
     def test_user_message_is_stored_before_reply(self):
         self.friend.llm_adapter = RecordingAdapter()
