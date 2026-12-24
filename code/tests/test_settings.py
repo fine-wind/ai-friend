@@ -11,6 +11,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from code.core.llm_settings import LLMSettingsStore
+from code.core.system_settings import SystemSettingsStore
 
 
 class LLMSettingsStoreTestCase(unittest.TestCase):
@@ -151,6 +152,70 @@ class LLMSettingsStoreTestCase(unittest.TestCase):
         self.assertFalse(self.path.exists())
         self.assertTrue(legacy_md.exists())
         self.assertTrue(legacy_json.exists())
+
+
+class SystemSettingsStoreTestCase(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self._tmp.name) / "system.json"
+        self.profile_path = Path(self._tmp.name) / "friend.json"
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_defaults(self):
+        store = SystemSettingsStore(str(self.path))
+        self.assertEqual(store.public()["send_key"], "ctrl+enter")
+        self.assertTrue(store.public()["dynamic_session_title"])
+        self.assertFalse(self.path.exists())
+
+    def test_legacy_friend_send_key_is_used_until_saved(self):
+        self.profile_path.write_text(
+            json.dumps({"name": "小虾", "send_key": "enter"}),
+            encoding="utf-8",
+        )
+        store = SystemSettingsStore(
+            str(self.path),
+            legacy_profile_path=str(self.profile_path),
+        )
+        self.assertEqual(store.public()["send_key"], "enter")
+
+        store.save(dynamic_session_title=False)
+        saved = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(saved["send_key"], "enter")
+        self.assertFalse(saved["dynamic_session_title"])
+        self.assertTrue(saved["updated_at"])
+
+    def test_save_and_reload(self):
+        store = SystemSettingsStore(str(self.path))
+        store.save(send_key="enter", dynamic_session_title=False)
+
+        reloaded = SystemSettingsStore(str(self.path))
+        self.assertEqual(reloaded.public()["send_key"], "enter")
+        self.assertFalse(reloaded.public()["dynamic_session_title"])
+        data = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(data["send_key"], "enter")
+        self.assertFalse(data["dynamic_session_title"])
+
+    def test_partial_save_keeps_other_field(self):
+        store = SystemSettingsStore(str(self.path))
+        store.save(send_key="enter", dynamic_session_title=False)
+        store.save(dynamic_session_title=True)
+        self.assertEqual(store.public()["send_key"], "enter")
+        self.assertTrue(store.public()["dynamic_session_title"])
+
+    def test_invalid_values_are_rejected(self):
+        store = SystemSettingsStore(str(self.path))
+        with self.assertRaises(ValueError):
+            store.save(send_key="bogus")
+        with self.assertRaises(ValueError):
+            store.save(dynamic_session_title="maybe")
+
+    def test_invalid_file_falls_back_to_defaults(self):
+        self.path.write_text("not a config", encoding="utf-8")
+        store = SystemSettingsStore(str(self.path))
+        self.assertEqual(store.public()["send_key"], "ctrl+enter")
+        self.assertTrue(store.public()["dynamic_session_title"])
 
 
 if __name__ == "__main__":

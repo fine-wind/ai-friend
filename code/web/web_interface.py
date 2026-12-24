@@ -8,6 +8,10 @@ Web 交互界面 - 提供网页聊天、SSE 流式对话与设置页面
     GET  /planner              日历、定时任务与小黑板页面
     GET  /api/health           健康检查
     GET  /api/history          对话历史（?limit=50；?include_hidden=1 时包含后台事件）
+    GET  /api/history/sessions 历史会话列表（读取 data/archive/ 的归档文件）
+    GET  /api/history/sessions/<id> 某个历史会话的完整消息（只读）
+    POST /api/history/sessions/delete 删除一个历史会话（只删除归档文件）
+    POST /api/history/sessions/continue 把历史会话切换为当前会话并继续对话
     GET  /api/chat/status      当前是否有回复在进行
     GET  /api/chat/resume      续接正在进行的 SSE 回复（刷新页面后使用）
     GET  /api/events           全局事件推送（分叉完成、日历提醒、自动轮次）
@@ -23,7 +27,7 @@ Web 交互界面 - 提供网页聊天、SSE 流式对话与设置页面
     GET  /api/rag/status       RAG 索引状态
     POST /api/chat             非流式聊天（兼容接口）
     POST /api/chat/stream      SSE 流式聊天 {"message": "..."}
-    POST /api/chat/new         点击朋友名称开启新会话：备份旧会话、重开并自动发送查最近事项的提示
+    POST /api/chat/new         点击朋友名称开启新会话：备份旧会话并重开，等待操作者发送消息
     POST /api/friend           保存朋友名称与系统提示词 {"name","system_prompt"}
     POST /api/memory/settings  保存记忆设置（小黑板内容长度）
     POST /api/context/conversation  修改 / 删除主线消息 {"updates","deletes"}
@@ -62,7 +66,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, Optional
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
@@ -102,8 +106,6 @@ MAX_UPLOAD_BODY_BYTES = MAX_ATTACHMENT_BYTES + 64 * 1024
 MAX_MESSAGE_LENGTH = 4000
 MAX_PROMPT_LENGTH = 20000
 MAX_NAME_LENGTH = 80
-# 每次通过页面朋友名 / POST /api/chat/new 开启新会话时，自动作为普通用户消息发送。
-NEW_SESSION_AUTO_PROMPT = "查一下最近事项，看看哪些值得关注、需要准备、需要进行的事情。"
 BACKEND_DEFAULTS = {
     "ollama": DEFAULT_OLLAMA_URL,
     "lmstudio": DEFAULT_LMSTUDIO_URL,
@@ -779,27 +781,120 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
         lines: list[str] = []
         if result.get("backup"):
             lines.append(
-                f"🔄 已备份旧对话（{result.get('archived_messages', 0)} 条消息）"
-                f"到 {result['backup']}。"
+                f"🔄 已备份旧对话（{result.get('archived_messages', 0)} 条消息），"
+                "可在左侧「历史会话」中查看。"
             )
         else:
             lines.append("🔄 没有过往对话需要备份。")
-        if result.get("summary_pending"):
-            lines.append("🧠 旧会话正在后台总结，完成后会按需记录记忆或写入小黑板。")
-        elif result.get("summary_time"):
-            lines.append("🧠 旧会话已总结并保存。")
-        saved_memories = result.get("saved_memories") or []
-        if saved_memories:
-            lines.append(f"📝 已记录 {len(saved_memories)} 条记忆。")
-        if result.get("blackboard_updated"):
-            lines.append("📌 已更新小黑板。")
-        if result.get("summary_error"):
-            lines.append(f"⚠️ {result['summary_error']}")
         lines.append("新对话已开始。")
         return "\n".join(lines)
 
+    def _handle_history_sessions_list(self, parsed) -> None:
+        """读取归档文件，返回历史会话摘要列表（从新到旧）。"""
+        query = parse_qs(parsed.query)
+        try:
+            limit = int(query.get("limit", ["200"])[0])
+        except (TypeError, ValueError):
+            limit = 200
+        limit = max(1, min(limit, 500))
+        sessions = get_friend().archive_store.list_sessions()
+        self._send_json({
+            "success": True,
+            "sessions": sessions[:limit],
+            "total": len(sessions),
+        })
+
+    def _handle_history_session_detail(self, raw_id: str, parsed) -> None:
+        """读取单个归档会话；仅供聊天页只读查看。"""
+        query = parse_qs(parsed.query)
+        include_hidden = str(
+            query.get("include_hidden", [""])[0]
+        ).strip().lower() in ("1", "true", "yes", "on")
+        try:
+            session = get_friend().archive_store.read(
+                unquote(raw_id),
+                include_hidden=include_hidden,
+            )
+        except ValueError as e:
+            self._send_json(
+                {"success": False, "error": str(e)},
+                HTTPStatus.NOT_FOUND,
+            )
+            return
+        self._send_json({"success": True, "session": session})
+
+    def _handle_history_session_delete(self, data: Dict[str, Any]) -> None:
+        """删除单个归档会话；不会删除当前会话或提炼记录。"""
+        session_id = str(
+            data.get("id") or data.get("session_id") or ""
+        ).strip()
+        if not session_id:
+            self._send_json(
+                {"success": False, "error": "缺少要删除的历史会话 id"},
+                HTTPStatus.BAD_REQUEST,
+            )
+            return
+        friend = get_friend()
+        try:
+            deleted = friend.archive_store.delete_session(session_id)
+        except ValueError as e:
+            self._send_json(
+                {"success": False, "error": str(e)},
+                HTTPStatus.NOT_FOUND,
+            )
+            return
+        except OSError as e:
+            self._send_json(
+                {"success": False, "error": f"删除历史会话失败：{e}"},
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+            )
+            return
+        self._send_json({
+            "success": True,
+            "deleted": deleted,
+            "total": len(friend.archive_store.list_sessions()),
+        })
+
+    def _handle_history_session_continue(self, data: Dict[str, Any]) -> None:
+        """把归档历史会话载入当前会话，之后走正常的聊天接口继续对话。"""
+        session_id = str(
+            data.get("id") or data.get("session_id") or ""
+        ).strip()
+        if not session_id:
+            self._send_json(
+                {"success": False, "error": "缺少要继续的历史会话 id"},
+                HTTPStatus.BAD_REQUEST,
+            )
+            return
+        with _turn_lock:
+            busy = _current_turn is not None and not _current_turn.done
+        if busy:
+            self._send_json(
+                {"success": False, "busy": True, "error": "正在回复中，请稍候"},
+                HTTPStatus.CONFLICT,
+            )
+            return
+        friend = get_friend()
+        with _chat_lock:
+            try:
+                result = friend.continue_history_session(session_id)
+            except ValueError as e:
+                self._send_json(
+                    {"success": False, "error": str(e)},
+                    HTTPStatus.NOT_FOUND,
+                )
+                return
+            except Exception as e:
+                traceback.print_exc()
+                self._send_json(
+                    {"success": False, "error": f"继续历史会话失败：{e}"},
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                )
+                return
+        self._send_json(result)
+
     def _handle_chat_new(self) -> None:
-        """开启新会话：备份旧会话后立即重开，并自动发送查最近事项的提示。"""
+        """开启新会话：备份旧会话后立即重开，不主动发送消息或启动回复。"""
         with _turn_lock:
             busy = _current_turn is not None and not _current_turn.done
         if busy:
@@ -821,27 +916,10 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                 )
                 return
 
-        # 新会话开始后主动发送一条普通用户提示，让模型立即检查最近事项；
-        # 轮次在后台执行，HTTP 响应立即返回，聊天页随后通过 /api/chat/resume 续接。
-        auto_turn = None
-        auto_error = ""
-        if friend.llm_adapter is not None:
-            try:
-                auto_turn = start_chat_turn(friend, NEW_SESSION_AUTO_PROMPT)
-            except Exception as e:
-                logger.exception("新会话自动提示启动失败")
-                auto_error = str(e)
-        auto_started = auto_turn is not None
-        if friend.llm_adapter is not None and not auto_started and not auto_error:
-            auto_error = "当前有回复正在进行，未发送自动提示"
         self._send_json({
             "success": True,
             **result,
             "message": self._new_conversation_summary(result),
-            "auto_started": auto_started,
-            "auto_prompt": NEW_SESSION_AUTO_PROMPT if auto_started else "",
-            "auto_turn_id": auto_turn.id if auto_turn else None,
-            "auto_error": auto_error,
         })
 
     def _handle_chat_stream(self, data: Dict[str, Any]) -> None:
@@ -1859,6 +1937,39 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
 
         self._send_json({"success": True, **friend.get_profile()})
 
+    # ------------------------- 系统设定 -------------------------
+    def _handle_system_settings(self, data: Dict[str, Any]) -> None:
+        kwargs: Dict[str, Any] = {}
+        for key in ("send_key", "dynamic_session_title"):
+            if key in data:
+                kwargs[key] = data.get(key)
+        if not kwargs:
+            self._send_json(
+                {"success": False, "error": "没有需要保存的设置"},
+                HTTPStatus.BAD_REQUEST,
+            )
+            return
+
+        friend = get_friend()
+        logger.info("保存系统设定 -> %s", kwargs)
+        with _chat_lock:
+            try:
+                settings = friend.update_system_settings(**kwargs)
+            except (OSError, ValueError) as e:
+                logger.warning("保存系统设定失败：%s", e)
+                self._send_json(
+                    {"success": False, "error": f"保存系统设定失败：{e}"},
+                    HTTPStatus.BAD_REQUEST,
+                )
+                return
+
+        logger.info(
+            "系统设定已保存 -> send_key=%s dynamic_session_title=%s",
+            settings.get("send_key"),
+            settings.get("dynamic_session_title"),
+        )
+        self._send_json({"success": True, **settings})
+
     # ------------------------- 记忆设置 -------------------------
     def _handle_memory_settings(self, data: Dict[str, Any]) -> None:
         kwargs: Dict[str, Any] = {}
@@ -1949,6 +2060,12 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
             elif path == "/api/friend":
                 friend = get_friend()
                 self._send_json({"success": True, **friend.get_profile()})
+            elif path == "/api/system/settings":
+                friend = get_friend()
+                self._send_json({
+                    "success": True,
+                    **friend.get_system_settings(),
+                })
             elif path == "/api/memory/settings":
                 friend = get_friend()
                 self._send_json({"success": True, **friend.get_memory_settings()})
@@ -1977,6 +2094,13 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                 self._handle_chat_resume()
             elif path == "/api/events":
                 self._handle_events()
+            elif path == "/api/history/sessions":
+                self._handle_history_sessions_list(parsed)
+            elif path.startswith("/api/history/sessions/"):
+                self._handle_history_session_detail(
+                    path[len("/api/history/sessions/"):],
+                    parsed,
+                )
             elif path == "/api/history":
                 query = parse_qs(parsed.query)
                 try:
@@ -2004,7 +2128,7 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({
                     "success": True,
                     "history": history,
-                    "session": friend.memory.get_session(),
+                    "session": friend.get_current_session(),
                 })
             else:
                 self._send_json(
@@ -2041,6 +2165,14 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/chat/new":
             self._handle_chat_new()
+            return
+
+        if path == "/api/history/sessions/delete":
+            self._handle_history_session_delete(data)
+            return
+
+        if path == "/api/history/sessions/continue":
+            self._handle_history_session_continue(data)
             return
 
         if path == "/api/chat/stream":
@@ -2114,6 +2246,10 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/friend":
             self._handle_friend_save(data)
+            return
+
+        if path == "/api/system/settings":
+            self._handle_system_settings(data)
             return
 
         if path == "/api/memory/settings":

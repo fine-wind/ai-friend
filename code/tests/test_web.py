@@ -182,8 +182,20 @@ class WebAPITestCase(unittest.TestCase):
         self.assertIn("retryLastMessage", text)
         self.assertIn("context_usage", text)
         self.assertIn('id="newConversationBtn"', text)
-        self.assertIn("data.auto_turn_id", text)
+        self.assertNotIn("data.auto_turn_id", text)
+        self.assertNotIn("autoTurnId", text)
         self.assertIn('点击开启新会话', text)
+        self.assertIn('id="historySidebar"', text)
+        self.assertIn('class="app-body"', text)
+        self.assertIn('id="sidebarToggle"', text)
+        self.assertIn('id="historyList"', text)
+        self.assertIn('id="currentSessionBtn"', text)
+        self.assertIn('id="historyBanner"', text)
+        self.assertIn('id="backToCurrentBtn"', text)
+        self.assertIn('history-delete-btn', text)
+        self.assertIn('sidebar-collapsed', text)
+        self.assertIn('/api/history/sessions/delete', text)
+        self.assertNotIn("wrapup_done", text)
 
     def test_settings_page(self):
         status, content_type, body = self._get("/settings")
@@ -192,7 +204,12 @@ class WebAPITestCase(unittest.TestCase):
         text = body.decode("utf-8")
         self.assertIn("LLM 后端", text)
         self.assertIn("朋友设定", text)
+        self.assertIn("系统设定", text)
         self.assertIn("发送消息快捷键", text)
+        self.assertIn("是否动态更新会话标题", text)
+        self.assertIn('id="dynamicSessionTitle"', text)
+        self.assertIn('id="saveSystemBtn"', text)
+        self.assertIn('aria-controls="systemBody"', text)
         self.assertIn("小黑板内容长度", text)
         self.assertIn("小黑板内容最大长度", text)
         self.assertNotIn("记忆块预览占上下文窗口的百分比", text)
@@ -208,6 +225,17 @@ class WebAPITestCase(unittest.TestCase):
             text.index('aria-controls="friendBody"'),
             text.index('aria-controls="llmBody"'),
         )
+        # 发送快捷键已经从「朋友设定」移到「系统设定」卡片里
+        self.assertLess(
+            text.index('aria-controls="systemBody"'),
+            text.index('id="sendKey"'),
+        )
+        self.assertLess(
+            text.index('id="sendKey"'),
+            text.index('aria-controls="memoryBody"'),
+        )
+        friend_body = text[text.index('id="friendBody"'):text.index('aria-controls="systemBody"')]
+        self.assertNotIn('id="sendKey"', friend_body)
 
     def test_health(self):
         status, data = self._get_json("/api/health")
@@ -357,7 +385,7 @@ class WebAPITestCase(unittest.TestCase):
         self.assertIn("旧消息", contents)
         self.assertIn("/new", contents)
 
-    def test_new_conversation_endpoint_backs_up_and_returns_immediately(self):
+    def test_new_conversation_endpoint_backs_up_and_waits_for_operator(self):
         web_interface._friend.memory.append_message("user", "旧消息")
         before = web_interface._friend.memory.get_session()["id"]
 
@@ -365,41 +393,61 @@ class WebAPITestCase(unittest.TestCase):
 
         self.assertEqual(status, 200)
         self.assertTrue(data["success"])
-        self.assertTrue(data["summary_pending"])
+        self.assertNotIn("summary_pending", data)
+        self.assertNotIn("summary_error", data)
         self.assertIn("已备份旧对话", data["message"])
-        self.assertIn("后台总结", data["message"])
+        self.assertNotIn("后台总结", data["message"])
         self.assertTrue(Path(data["backup"]).is_file())
         self.assertNotEqual(web_interface._friend.memory.get_session()["id"], before)
-        self.assertTrue(data["auto_started"])
-        self.assertEqual(
-            data["auto_prompt"],
-            web_interface.NEW_SESSION_AUTO_PROMPT,
-        )
-        self.assertIn("最近事项", data["auto_prompt"])
-        self.assertIn("日历", data["auto_prompt"])
-        self.assertTrue(data["auto_turn_id"])
+        for key in ("auto_started", "auto_prompt", "auto_turn_id", "auto_error"):
+            self.assertNotIn(key, data)
 
-        # 自动提示先作为普通用户消息落盘，并在后台发起一条正常轮次。
-        deadline = time.time() + 5
-        while time.time() < deadline:
-            _, status = self._get_json("/api/chat/status")
-            if not status.get("active"):
-                break
-            time.sleep(0.05)
-        else:
-            self.fail("新会话自动提示轮次没有结束")
-
+        # 即使配置了 LLM，新会话也不会自动写入消息或启动回复。
+        time.sleep(0.1)
         history = web_interface._friend.memory.get_recent_history(0)
-        self.assertEqual(
-            [entry["role"] for entry in history],
-            ["user", "ai"],
-        )
-        self.assertEqual(history[0]["content"], data["auto_prompt"])
-        self.assertEqual(history[-1]["content"], f"回复：{data['auto_prompt']}")
-        self.assertTrue(web_interface._friend.wait_for_wrapups(5))
-        self.assertIsNotNone(web_interface._friend.get_last_wrapup_result())
+        self.assertEqual(history, [])
+        with web_interface._turn_lock:
+            self.assertIsNone(web_interface._current_turn)
+        status, chat_status = self._get_json("/api/chat/status")
+        self.assertEqual(status, 200)
+        self.assertFalse(chat_status["active"])
 
-    def test_new_conversation_without_llm_does_not_send_prompt(self):
+        # 操作者自己发送消息后，才按正常聊天流程落盘并回复。
+        manual_prompt = "查一下最近事项，看看哪些值得关注、需要准备、需要进行的事情。"
+        status, reply = self._post("/api/chat", {"message": manual_prompt})
+        self.assertEqual(status, 200)
+        self.assertTrue(reply["success"])
+        history = web_interface._friend.memory.get_recent_history(0)
+        self.assertEqual([entry["role"] for entry in history], ["user", "ai"])
+        self.assertEqual(history[0]["content"], manual_prompt)
+        self.assertEqual(history[-1]["content"], f"回复：{manual_prompt}")
+        self.assertTrue(web_interface._friend.wait_for_branches(5))
+        # 不再自动总结：没有 distill 记录生成。
+        distill_dir = Path(self._test_tmp.name) / "distill"
+        self.assertEqual(
+            list(distill_dir.glob("*.json")) if distill_dir.exists() else [],
+            [],
+        )
+
+        # 旧对话已经归档，左侧列表可以从归档文件直接读取它。
+        status, listing = self._get_json("/api/history/sessions")
+        self.assertEqual(status, 200)
+        self.assertTrue(listing["success"])
+        self.assertEqual(listing["total"], 1)
+        archived = listing["sessions"][0]
+        self.assertEqual(archived["title"], "旧消息")
+        self.assertEqual(archived["message_count"], 1)
+        status, detail = self._get_json(
+            f"/api/history/sessions/{archived['id']}?include_hidden=1"
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(detail["success"])
+        self.assertEqual(
+            [item["content"] for item in detail["session"]["messages"]],
+            ["旧消息"],
+        )
+
+    def test_new_conversation_without_llm_still_starts_empty(self):
         original = web_interface._friend.llm_adapter
         web_interface._friend.llm_adapter = None
         try:
@@ -409,13 +457,140 @@ class WebAPITestCase(unittest.TestCase):
 
         self.assertEqual(status, 200)
         self.assertTrue(data["success"])
-        self.assertFalse(data["auto_started"])
-        self.assertFalse(data["auto_prompt"])
-        self.assertIsNone(data["auto_turn_id"])
+        for key in ("auto_started", "auto_prompt", "auto_turn_id", "auto_error"):
+            self.assertNotIn(key, data)
         self.assertEqual(web_interface._friend.memory.get_recent_history(0), [])
+
+    def test_history_sessions_api_reads_archive_files(self):
+        friend = web_interface._friend
+        friend.memory.append_message("user", "第一段历史")
+        friend.memory.append_message("ai", "第一段回答")
+        first = friend.new_conversation()
+        time.sleep(0.01)
+        friend.memory.append_message("user", "第二段历史")
+        friend.memory.append_message("ai", "第二段回答")
+        second = friend.new_conversation()
+        self.assertTrue(first["backup"] and Path(first["backup"]).is_file())
+        self.assertTrue(second["backup"] and Path(second["backup"]).is_file())
+
+        status, listing = self._get_json("/api/history/sessions")
+        self.assertEqual(status, 200)
+        self.assertTrue(listing["success"])
+        self.assertEqual(listing["total"], 2)
+        self.assertEqual(
+            [item["title"] for item in listing["sessions"]],
+            ["第二段历史", "第一段历史"],
+        )
+        self.assertEqual(listing["sessions"][0]["message_count"], 2)
+
+        first_id = listing["sessions"][1]["id"]
+        status, detail = self._get_json(f"/api/history/sessions/{first_id}")
+        self.assertEqual(status, 200)
+        self.assertTrue(detail["success"])
+        self.assertEqual(detail["session"]["title"], "第一段历史")
+        self.assertEqual(
+            [item["content"] for item in detail["session"]["messages"]],
+            ["第一段历史", "第一段回答"],
+        )
+        # 当前会话不受读取归档的影响。
+        self.assertEqual(friend.memory.get_recent_history(0), [])
+
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._get("/api/history/sessions/main-not-exist")
+        self.assertEqual(ctx.exception.code, 404)
+        ctx.exception.close()
+
+    def test_history_session_delete_api_removes_only_archive_file(self):
+        friend = web_interface._friend
+        friend.memory.append_message("user", "要删除的历史")
+        friend.memory.append_message("ai", "要删除的回答")
+        created = friend.new_conversation()
+        archive_path = Path(created["backup"])
+        self.assertTrue(archive_path.is_file())
+        friend.memory.append_message("user", "当前会话继续保留")
+
+        status, listing = self._get_json("/api/history/sessions")
+        session_id = listing["sessions"][0]["id"]
+        status, data = self._post(
+            "/api/history/sessions/delete",
+            {"id": session_id},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(data["success"])
+        self.assertEqual(data["deleted"]["id"], session_id)
+        self.assertEqual(data["total"], 0)
+        self.assertFalse(archive_path.exists())
+
+        status, listing = self._get_json("/api/history/sessions")
+        self.assertEqual(listing["total"], 0)
+        self.assertEqual(listing["sessions"], [])
+        # 只删除归档，当前会话不受影响。
+        self.assertEqual(
+            [item["content"] for item in friend.memory.get_recent_history(0)],
+            ["当前会话继续保留"],
+        )
+
+        status, data = self._post(
+            "/api/history/sessions/delete",
+            {"id": session_id},
+        )
+        self.assertEqual(status, 404)
+        self.assertFalse(data["success"])
+        status, data = self._post("/api/history/sessions/delete", {})
+        self.assertEqual(status, 400)
+        self.assertFalse(data["success"])
 
     def test_chat_rejects_empty_message(self):
         status, data = self._post("/api/chat", {"message": "   "})
+        self.assertEqual(status, 400)
+        self.assertFalse(data["success"])
+
+    def test_history_session_continue_api_restores_and_chats_on(self):
+        friend = web_interface._friend
+        friend.memory.append_message("user", "旧话题")
+        friend.memory.append_message("ai", "旧回答")
+        old = friend.new_conversation()
+        friend.memory.append_message("user", "当前话题")
+        status, listing = self._get_json("/api/history/sessions")
+        session_id = listing["sessions"][0]["id"]
+
+        status, data = self._post(
+            "/api/history/sessions/continue",
+            {"id": session_id},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(data["success"])
+        self.assertEqual(data["restored_messages"], 2)
+        self.assertEqual(data["archived_messages"], 1)
+        self.assertEqual(data["source_id"], session_id)
+        self.assertFalse(Path(old["backup"]).exists())
+
+        status, history = self._get_json("/api/history?limit=50")
+        self.assertEqual(
+            [item["content"] for item in history["history"]],
+            ["旧话题", "旧回答"],
+        )
+        status, listing = self._get_json("/api/history/sessions")
+        self.assertEqual(listing["total"], 1)
+        self.assertEqual(listing["sessions"][0]["title"], "当前话题")
+
+        # 恢复后的历史会话就是当前主线，可以正常发送并沿用旧上下文。
+        status, answer = self._post("/api/chat", {"message": "继续聊"})
+        self.assertEqual(status, 200)
+        self.assertTrue(answer["success"])
+        status, history = self._get_json("/api/history?limit=50")
+        self.assertEqual(
+            [item["content"] for item in history["history"]],
+            ["旧话题", "旧回答", "继续聊", "回复：继续聊"],
+        )
+
+        status, data = self._post(
+            "/api/history/sessions/continue",
+            {"id": "main-not-exist"},
+        )
+        self.assertEqual(status, 404)
+        self.assertFalse(data["success"])
+        status, data = self._post("/api/history/sessions/continue", {})
         self.assertEqual(status, 400)
         self.assertFalse(data["success"])
 
@@ -689,6 +864,84 @@ class WebAPITestCase(unittest.TestCase):
         )
         self.assertEqual(status, 400)
         self.assertFalse(data["success"])
+
+    def test_system_settings_get_and_save(self):
+        status, data = self._get_json("/api/system/settings")
+        self.assertEqual(status, 200)
+        self.assertTrue(data["success"])
+        self.assertEqual(data["send_key"], "ctrl+enter")
+        self.assertTrue(data["dynamic_session_title"])
+
+        status, data = self._post(
+            "/api/system/settings",
+            {"send_key": "enter", "dynamic_session_title": False},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(data["success"])
+        self.assertEqual(data["send_key"], "enter")
+        self.assertFalse(data["dynamic_session_title"])
+        self.assertEqual(web_interface._friend.send_key, "enter")
+        self.assertFalse(web_interface._friend.dynamic_session_title)
+        # 兼容旧朋友资料接口
+        self.assertEqual(web_interface._friend.get_profile()["send_key"], "enter")
+
+        saved_path = web_interface._friend.system_settings.config_path
+        saved = json.loads(saved_path.read_text(encoding="utf-8"))
+        self.assertEqual(saved["send_key"], "enter")
+        self.assertFalse(saved["dynamic_session_title"])
+
+        status, data = self._get_json("/api/system/settings")
+        self.assertEqual(data["send_key"], "enter")
+        self.assertFalse(data["dynamic_session_title"])
+
+        # 只改一个字段时另一个字段保持不变
+        status, data = self._post(
+            "/api/system/settings",
+            {"dynamic_session_title": True},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(data["send_key"], "enter")
+        self.assertTrue(data["dynamic_session_title"])
+
+    def test_system_settings_validate_fields(self):
+        status, data = self._post(
+            "/api/system/settings", {"send_key": "bogus"}
+        )
+        self.assertEqual(status, 400)
+        self.assertFalse(data["success"])
+        status, data = self._post(
+            "/api/system/settings", {"dynamic_session_title": "maybe"}
+        )
+        self.assertEqual(status, 400)
+        self.assertFalse(data["success"])
+        status, data = self._post("/api/system/settings", {})
+        self.assertEqual(status, 400)
+        self.assertFalse(data["success"])
+
+    def test_dynamic_session_title_switch_controls_session_payload(self):
+        friend = web_interface._friend
+        friend.memory.append_message("user", "关于动态标题的测试")
+        friend.memory.append_message("ai", "好的")
+
+        status, data = self._get_json("/api/history")
+        self.assertEqual(status, 200)
+        self.assertEqual(data["session"]["title"], "关于动态标题的测试")
+
+        status, data = self._post(
+            "/api/system/settings", {"dynamic_session_title": False}
+        )
+        self.assertEqual(status, 200)
+        self.assertFalse(data["dynamic_session_title"])
+        status, data = self._get_json("/api/history")
+        self.assertEqual(status, 200)
+        self.assertNotIn("title", data["session"])
+
+        status, _ = self._post(
+            "/api/system/settings", {"dynamic_session_title": True}
+        )
+        self.assertEqual(status, 200)
+        status, data = self._get_json("/api/history")
+        self.assertEqual(data["session"]["title"], "关于动态标题的测试")
 
     def test_context_usage(self):
         status, data = self._get_json("/api/context/usage")

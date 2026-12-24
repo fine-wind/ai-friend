@@ -29,8 +29,8 @@ services:
       - ./docker-compose.yml:/app/docker-compose.yml
       - "./${FRIEND_DIR:-.}/config:/app/config"
       - "./${FRIEND_DIR:-.}/data:/app/data"
-      - "./${FRIEND_DIR:-.}/work:/work"
-#      - "D:\workspaces:/work"
+#      - "./${FRIEND_DIR:-.}/work:/work"
+      - "D:/workspaces:/work"
 
     # .env 可选，仅在没有已保存配置时生效；不存在时自动忽略
     env_file:
@@ -44,7 +44,7 @@ services:
   chromium:
     image: ghcr.io/m1k1o/neko/chromium:latest
     restart: unless-stopped
-    shm_size: "4gb"
+    shm_size: "1gb"
     ports:
       - "8080:8080"
       - "52000-52010:52000-52010/udp"

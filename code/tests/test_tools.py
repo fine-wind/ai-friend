@@ -458,7 +458,7 @@ class ToolRegistryTestCase(unittest.TestCase):
             for tool in registry.definitions()
         }
         add_desc = calendar_defs["add_calendar_event"]["description"]
-        self.assertIn("这个 agent 自己的日历", add_desc)
+        self.assertIn("在日历里记录一个日期事项", add_desc)
         self.assertIn("周遭的信息", add_desc)
         self.assertIn("agent 自己的事项", add_desc)
         self.assertIn("title（标题）必填", add_desc)
@@ -471,11 +471,11 @@ class ToolRegistryTestCase(unittest.TestCase):
             calendar_defs["update_calendar_event"]["description"],
         )
         self.assertIn(
-            "这个 agent 自己日历里",
+            "查看日历里的事项",
             calendar_defs["list_calendar_events"]["description"],
         )
         self.assertIn(
-            "这个 agent 自己日历里",
+            "修改日历里已有的事项",
             calendar_defs["update_calendar_event"]["description"],
         )
         self.assertIn(
@@ -608,7 +608,7 @@ class ToolRegistryTestCase(unittest.TestCase):
         }
         self.assertIn("delete_memory", definitions)
         self.assertIn("日历", definitions["delete_memory"]["description"])
-        self.assertIn("agent 自己的日历", definitions["delete_memory"]["description"])
+        self.assertIn("type=memory 的日历事项", definitions["delete_memory"]["description"])
         self.assertIn("周遭的信息", definitions["delete_memory"]["description"])
         self.assertIn("save_memory", definitions["delete_memory"]["description"])
         self.assertIn("id", definitions["delete_memory"]["parameters"]["required"])

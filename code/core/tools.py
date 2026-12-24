@@ -10,6 +10,7 @@
     - 工作空间（workspace）   list_files / read_file / write_file / edit_file / run_command
     - 日历工具（calendar）    add / list / update / delete_calendar_event
     - 定时任务（tasks）       add / list / update / delete_scheduled_task
+    - 历史会话（history）     list_history_sessions / read_history_session（只读归档）
     - 对话工具（conversation）distill（提炼）/ read_distill（读取提炼内容）仅主线可用
     - 主线控制（mainline）    delegate_task / ask_user（仅主线可用）
     - MCP 扩展（mcp）         外部 MCP 服务器提供的工具（动态注册）
@@ -27,6 +28,11 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .distill_store import DistillStore
+from .archive_store import (
+    TRANSCRIPT_DEFAULT_LIMIT,
+    TRANSCRIPT_MAX_LIMIT,
+    ArchiveStore,
+)
 from .attachments import (
     MAX_ATTACHMENT_BYTES,
     attachment_kind,
@@ -131,6 +137,7 @@ class ToolRegistry:
         blackboard: Optional[Any] = None,
         llm_provider: Optional[Callable[[], Optional[Any]]] = None,
         distill_store: Optional[Any] = None,
+        archive_store: Optional[Any] = None,
         attachments: Optional[Any] = None,
         mcp: Optional[Any] = None,
     ) -> None:
@@ -157,6 +164,18 @@ class ToolRegistry:
             self.distill_store = DistillStore(
                 str(directory) if directory is not None else None
             )
+        if archive_store is not None:
+            self.archive_store = archive_store
+        else:
+            main_path = getattr(memory, "main_path", None)
+            directory = (
+                Path(main_path).resolve().parent / "archive"
+                if main_path is not None
+                else None
+            )
+            self.archive_store = ArchiveStore(
+                str(directory) if directory is not None else None
+            )
 
     def set_llm_provider(
         self, llm_provider: Optional[Callable[[], Optional[Any]]]
@@ -174,6 +193,7 @@ class ToolRegistry:
             self._workspace_tools(),
             self._calendar_tools(),
             self._scheduled_task_tools(),
+            self._history_tools(),
             self._conversation_tools(),
             self._mainline_control_tools(),
             self._mcp_tools(),
@@ -558,7 +578,7 @@ class ToolRegistry:
                         },
                         "limit": {
                             "type": "integer",
-                            "description": "最多返回多少条，默认 50",
+                            "description": "最多返回多少条，默认 20",
                         },
                     },
                 ),
@@ -764,6 +784,55 @@ class ToolRegistry:
             handlers={
                 "read_blackboard": self._read_blackboard,
                 "write_blackboard": self._write_blackboard,
+            },
+        )
+
+    # ------------------------- 分组：历史会话（只读归档） -------------------------
+    def _history_tools(self) -> ToolGroup:
+        return ToolGroup(
+            name="history",
+            definitions=[
+                _tool(
+                    "list_history_sessions",
+                    "列出已经归档的历史会话，按归档时间从新到旧排列；"
+                    "每条包含 id、标题、归档时间和消息数，不包含当前进行中的会话。"
+                    "需要查看某次历史会话的内容时，把对应的 id 传给 read_history_session。",
+                    {
+                        "limit": {
+                            "type": "integer",
+                            "description": "最多返回多少条，默认 20，最多 100",
+                        },
+                    },
+                ),
+                _tool(
+                    "read_history_session",
+                    "读取一次已归档的历史会话内容（只读）。先用 list_history_sessions 获取 id；"
+                    "返回按时间顺序的对话记录（role / content / timestamp，不含思考与工具过程），"
+                    "可用 limit 和 offset 分页读取后续消息。"
+                    "如果要找的是之前的提炼总结而不是完整对话，请用 read_distill。",
+                    {
+                        "id": {
+                            "type": "string",
+                            "description": "历史会话 id（list_history_sessions 返回的 id，如 main-20261223-152644）",
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "description": (
+                                f"本次返回多少条消息，默认 {TRANSCRIPT_DEFAULT_LIMIT}，"
+                                f"最多 {TRANSCRIPT_MAX_LIMIT}"
+                            ),
+                        },
+                        "offset": {
+                            "type": "integer",
+                            "description": "跳过最前面多少条消息，默认 0；用于分页",
+                        },
+                    },
+                    ["id"],
+                ),
+            ],
+            handlers={
+                "list_history_sessions": self._list_history_sessions,
+                "read_history_session": self._read_history_session,
             },
         )
 
@@ -1086,6 +1155,77 @@ class ToolRegistry:
 
         results = self.rag.search(query, top_k=top_k)
         return {"ok": True, "query": query, "results": results}
+
+    # ------------------------- 工具实现：历史会话 -------------------------
+    @staticmethod
+    def _int_argument(
+        arguments: Dict[str, Any],
+        name: str,
+        default: int,
+        minimum: int = 0,
+    ) -> int:
+        raw = arguments.get(name, default)
+        if raw is None or raw == "":
+            return default
+        try:
+            value = int(raw)
+        except (TypeError, ValueError) as e:
+            raise ValueError(f"{name} 必须是整数") from e
+        if value < minimum:
+            raise ValueError(f"{name} 不能小于 {minimum}")
+        return value
+
+    def _list_history_sessions(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        limit = max(
+            1,
+            min(self._int_argument(arguments, "limit", 20, minimum=1), 100),
+        )
+        sessions = self.archive_store.list_sessions()
+        selected = sessions[:limit]
+        result: Dict[str, Any] = {
+            "ok": True,
+            "total": len(sessions),
+            "returned": len(selected),
+            "sessions": selected,
+        }
+        if selected:
+            result["note"] = (
+                "以上是已归档的历史会话摘要。需要阅读某次会话原文时，"
+                "把它的 id 传给 read_history_session。"
+            )
+        else:
+            result["note"] = "还没有历史会话记录；开启新会话后，旧会话会自动归档到这里。"
+        return result
+
+    def _read_history_session(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        session_id = ""
+        for key in ("id", "session", "session_id", "name"):
+            value = arguments.get(key)
+            if value not in (None, ""):
+                session_id = str(value).strip()
+                break
+        if not session_id:
+            raise ValueError(
+                "id 不能为空；请先调用 list_history_sessions 查看可用的历史会话 id"
+            )
+        offset = self._int_argument(arguments, "offset", 0, minimum=0)
+        limit = max(
+            1,
+            min(
+                self._int_argument(
+                    arguments,
+                    "limit",
+                    TRANSCRIPT_DEFAULT_LIMIT,
+                    minimum=1,
+                ),
+                TRANSCRIPT_MAX_LIMIT,
+            ),
+        )
+        return self.archive_store.read_transcript(
+            session_id,
+            offset=offset,
+            limit=limit,
+        )
 
     # ------------------------- 工具实现：对话提炼 -------------------------
     def _distill(self, arguments: Dict[str, Any]) -> Dict[str, Any]:

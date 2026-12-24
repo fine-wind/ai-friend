@@ -42,9 +42,18 @@ messages = [
 }
 ```
 
-- 点击聊天页左上角的朋友名称会开启新会话：先把主线聊天记录备份到 `data/archive/`，立即清空本次会话并换一个新的 `session.id`；旧会话在后台总结，沿用主线已有的「系统提示词 + 本次会话」消息前缀和同一套工具定义，只把收尾提示词追加为最后一条 user 消息以复用前缀缓存。后台模型先写总结，再按需调用 `save_memory` / `write_blackboard`（收尾阶段其他工具调用会被拒绝），总结保存到 `data/distill/`；多个后台总结按顺序执行，避免互相覆盖小黑板。备份失败时不会清空旧会话。新会话建立后，服务端立刻把查最近事项的自动提示作为普通用户消息写入并启动回复（`POST /api/chat/new` 返回 `auto_prompt` / `auto_turn_id`，聊天页自动续接；没有可用 LLM 时不发送）；`distill` 的内部新会话不触发这条提示。
+- 点击聊天页名称右侧的 ＋ 按钮会开启新会话（点击朋友名称本身不触发）：先把主线聊天记录归档到 `data/archive/`，立即清空本次会话并换一个新的 `session.id`。**开启新会话不再自动调用模型总结**，也不会自动写入记忆或小黑板；`save_memory` / `write_blackboard` 只由模型在正常对话或主动调用 `distill` 时执行。备份失败时不会清空旧会话。新会话建立后不会主动写入消息或启动模型回复，聊天页保持空白，第一条消息由操作者自己发送；`distill` 的内部新会话同样不主动发消息。
 - 聊天输入框里的 `/new` 不再有特殊含义，会作为普通消息交给模型。
-- 当前会话会在调用 `distill` 或开启新会话时被提炼/总结：提炼结果与原消息存入 `data/distill/`，然后换新会话。
+- 当前会话只会在模型主动调用 `distill` 时被提炼：提炼结果与原消息存入 `data/distill/`，然后换新会话；点击 ＋ 开启新会话只做归档。
+- 系统设定 `config/system.json` 的 `dynamic_session_title`（设置页「系统设定」的内部开关，默认开启）控制当前会话标题：开启时 `GET /api/history`、聊天流 `done` 事件等返回的 `session` 会附带根据第一条真实用户消息生成的 `title`，聊天页左侧当前会话和浏览器标签标题随之更新；关闭时 `session` 不带 `title`，聊天页显示「当前会话」。会话标题不写入模型上下文，也不影响历史归档按内容生成的标题。
+
+### 历史会话（归档，可继续对话）
+
+- 开启新会话时，旧会话的完整消息写入 `data/archive/main-<YYYYMMDD-HHMMSS>.json`（含 `archived_at` 与 `messages`；同一秒重复归档自动追加 `-1`、`-2`）。自动流程不会改写已有归档；聊天页手动删除或继续会话时会移除对应归档文件；`data/distill/` 的提炼记录与归档是两套独立的数据。
+- 聊天页左侧（**页面头部下方**）列出归档文件（`GET /api/history/sessions`），每条显示由第一条真实用户消息生成的标题、归档时间和消息数。点击一条历史会话会调用 `POST /api/history/sessions/continue`：先把当前会话归档（有消息时），再把选中的归档完整消息载入 `main.json` 并移出归档列表，聊天页随后把它作为「当前会话」正常显示与输入，可以直接继续对话。`GET /api/history/sessions/<id>` 仍提供只读详情接口。朋友名称右侧的收起按钮可切换会话列表（桌面端用 localStorage 记住状态），旁边的 ＋ 按钮开启新会话；窄屏（≤900px）下侧栏收进 ☰ 抽屉。
+- 每条历史会话右侧有删除按钮，确认后调用 `POST /api/history/sessions/delete`，只删除对应的 `data/archive/` 归档文件；当前会话和 `data/distill/` 的提炼记录不受影响。
+- 模型工具（主线和分叉都可用）：`list_history_sessions` 按归档时间从新到旧列出摘要；`read_history_session` 按 `id` 读取简洁转录（`role` / `content` / `timestamp`，不含思考与工具过程），支持 `limit`（默认 30，最多 100）与 `offset` 分页。`read_distill` 仍只读取 `data/distill/` 的提炼记录，不负责完整归档会话。
+- 左侧列表底部的「日程」「设置」入口固定显示，不随列表滚动。
 
 ### 对话提炼（distill）
 
@@ -97,7 +106,7 @@ messages = [
 
 - **只有一条主线**：用户消息在请求开始时立即写入 `data/main.json`，AI 回复在完成后写入；回复在后台线程执行，页面刷新/断开不会中止，可用 `/api/chat/status` + `/api/chat/resume` 续接。
 - **主线可以直接使用全部工具**：查时间、检索记忆 / 知识库、读写工作空间文件、执行命令、日历和定时任务等都不必再经过分叉；只有需要异步执行、长时间运行或把完整任务交给分支时才调用 `delegate_task`。
-- **只有主线能触发支线**：主线调用 `delegate_task`，把完整任务描述交给分叉。支线的工具列表里没有 `delegate_task`、`ask_user`、`distill`、`read_distill`；误调用会收到只能在主线使用的错误。
+- **只有主线能触发支线**：主线调用 `delegate_task`，把完整任务描述交给分叉。支线的工具列表里没有 `delegate_task`、`ask_user`、`distill`、`read_distill`（只读的历史会话工具 `list_history_sessions` / `read_history_session` 主线和分叉都可用）；误调用会收到只能在主线使用的错误。
 - **分叉是异步的**：`delegate_task` 立刻返回 `{"ok": true, "accepted": true, "task_id": ...}`，主线先告诉用户「已经在处理了」，**不等待**分支结果，也不该为同一件事重复调用。
 - **结果回调**：分支在后台线程执行完后，输出作为 `delegate_task` 的工具结果写回主线（隐藏的 `role=tool` 消息，带 `tool_call_id`、`tool_arguments` 等）；随后直接续接一轮主线，模型基于这个 tool 结果用自己的语气回复用户，不追加固定触发话术。
 - **支线上下文**：系统块（系统提示词 + 分叉指令 + 工作空间根目录）+ 主线最近的 10 条 `user` / `assistant` 纯文本 + `【分叉任务】…`；不自动注入记忆，需要时用 `search_memory` / `read_blackboard` 等工具查询；工具结果只在分叉内部使用。
@@ -105,13 +114,12 @@ messages = [
 
 ## 后台事件推送
 
-后台线程（分叉、定时任务、日历提醒、新会话收尾总结）通过 `AIFriend.event_sink` 发布事件，聊天页通过 `GET /api/events`（SSE）订阅：
+后台线程（分叉、定时任务、日历提醒）通过 `AIFriend.event_sink` 发布事件，聊天页通过 `GET /api/events`（SSE）订阅：
 
 | 事件 | 触发时机 |
 | --- | --- |
 | `turn_started` | 后台事件触发了新一轮主线（前端会刷新历史并续接这条回复） |
 | `branch_done` | 分叉完成 |
-| `wrapup_done` | 旧会话后台收尾总结完成（前端提示总结结果） |
 | `scheduled_task` | 定时任务执行完成 |
 | `calendar_reminder` | 日历提醒已推送 |
 | `calendar_ack` | 用户确认已看到提醒 |

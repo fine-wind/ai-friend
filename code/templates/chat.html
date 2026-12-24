@@ -26,6 +26,458 @@
             flex-direction: column;
         }
 
+        .app-shell {
+            flex: 1;
+            min-height: 0;
+            min-width: 0;
+            width: 100%;
+            display: flex;
+            flex-direction: column;
+        }
+
+        .app-body {
+            flex: 1;
+            min-height: 0;
+            min-width: 0;
+            width: 100%;
+            display: flex;
+            align-items: stretch;
+        }
+
+        .sidebar {
+            flex: 0 0 272px;
+            width: 272px;
+            min-height: 0;
+            align-self: stretch;
+            display: flex;
+            flex-direction: column;
+            background: rgba(31, 26, 76, 0.34);
+            border-right: 1px solid rgba(255, 255, 255, 0.16);
+            backdrop-filter: blur(14px);
+            color: white;
+            z-index: 40;
+        }
+
+        .sidebar-head {
+            flex-shrink: 0;
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            gap: 8px;
+            padding: 17px 14px 10px 16px;
+        }
+
+        .sidebar-title {
+            font-size: 1rem;
+            font-weight: 600;
+            letter-spacing: 0.02em;
+        }
+
+        .sidebar-sub {
+            margin-top: 3px;
+            font-size: 0.72rem;
+            color: rgba(255, 255, 255, 0.65);
+        }
+
+        .sidebar-head-actions {
+            display: flex;
+            align-items: center;
+            gap: 4px;
+            flex-shrink: 0;
+        }
+
+        .sidebar-icon-btn {
+            width: 30px;
+            height: 30px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            border: 1px solid rgba(255, 255, 255, 0.18);
+            border-radius: 9px;
+            background: rgba(255, 255, 255, 0.1);
+            color: white;
+            font-size: 0.95rem;
+            line-height: 1;
+            cursor: pointer;
+            transition: background 0.15s ease;
+        }
+
+        .sidebar-icon-btn:hover:not(:disabled) {
+            background: rgba(255, 255, 255, 0.24);
+        }
+
+        .sidebar-icon-btn:disabled {
+            opacity: 0.5;
+            cursor: default;
+        }
+
+        .history-list {
+            flex: 1;
+            min-height: 0;
+            overflow-y: auto;
+            padding: 4px 10px 10px;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            scrollbar-width: thin;
+            scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
+        }
+
+        .history-item {
+            width: 100%;
+            flex-shrink: 0;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            padding: 9px 10px 9px 12px;
+            border: 1px solid transparent;
+            border-radius: 12px;
+            background: transparent;
+            color: inherit;
+            font-family: inherit;
+            text-align: left;
+            cursor: pointer;
+            transition: background 0.15s ease, border-color 0.15s ease;
+        }
+
+        .history-entry {
+            display: flex;
+            align-items: stretch;
+            gap: 2px;
+            width: 100%;
+            flex-shrink: 0;
+        }
+
+        .history-entry .history-item {
+            width: auto;
+            flex: 1;
+            min-width: 0;
+        }
+
+        .history-delete-btn {
+            flex: 0 0 28px;
+            align-self: center;
+            width: 28px;
+            height: 28px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            border: 1px solid transparent;
+            border-radius: 9px;
+            background: transparent;
+            color: rgba(255, 255, 255, 0.62);
+            font-family: inherit;
+            font-size: 0.78rem;
+            line-height: 1;
+            opacity: 0.55;
+            cursor: pointer;
+            transition: opacity 0.15s ease, background 0.15s ease, color 0.15s ease;
+        }
+
+        .history-entry:hover .history-delete-btn,
+        .history-entry:focus-within .history-delete-btn,
+        .history-item.is-active + .history-delete-btn {
+            opacity: 1;
+        }
+
+        .history-delete-btn:hover:not(:disabled) {
+            background: rgba(229, 62, 62, 0.34);
+            color: white;
+        }
+
+        .history-delete-btn:focus-visible {
+            outline: 2px solid rgba(255, 255, 255, 0.8);
+            outline-offset: -2px;
+        }
+
+        .history-delete-btn:disabled {
+            opacity: 0.35;
+            cursor: default;
+        }
+
+        @media (hover: none) {
+            .history-delete-btn {
+                opacity: 0.82;
+            }
+        }
+
+        .history-item:hover {
+            background: rgba(255, 255, 255, 0.11);
+        }
+
+        .history-item:focus-visible {
+            outline: 2px solid rgba(255, 255, 255, 0.8);
+            outline-offset: -2px;
+        }
+
+        .history-item.is-active {
+            background: rgba(255, 255, 255, 0.19);
+            border-color: rgba(255, 255, 255, 0.3);
+        }
+
+        .history-item-title {
+            font-size: 0.86rem;
+            line-height: 1.42;
+            font-weight: 500;
+            display: -webkit-box;
+            -webkit-line-clamp: 2;
+            -webkit-box-orient: vertical;
+            overflow: hidden;
+            overflow-wrap: anywhere;
+        }
+
+        .history-item-meta {
+            font-size: 0.69rem;
+            line-height: 1.35;
+            color: rgba(255, 255, 255, 0.62);
+        }
+
+        .history-item.is-current {
+            width: auto;
+            margin: 0 10px 8px;
+            flex-direction: row;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            background: rgba(255, 255, 255, 0.08);
+            border-color: rgba(255, 255, 255, 0.12);
+        }
+
+        .history-item.is-current .history-item-title {
+            display: block;
+            font-weight: 600;
+        }
+
+        .history-item.is-current.is-active {
+            background: rgba(255, 255, 255, 0.2);
+            border-color: rgba(255, 255, 255, 0.3);
+        }
+
+        .history-item.is-current .history-item-meta {
+            flex-shrink: 0;
+            font-size: 0.68rem;
+        }
+
+        .history-empty {
+            padding: 22px 12px;
+            text-align: center;
+            font-size: 0.8rem;
+            line-height: 1.65;
+            color: rgba(255, 255, 255, 0.66);
+        }
+
+        .history-empty.is-error {
+            color: #ffd7d7;
+        }
+
+        .history-toast {
+            flex-shrink: 0;
+            margin: 0 10px 8px;
+            padding: 8px 10px;
+            border-radius: 10px;
+            background: rgba(229, 62, 62, 0.32);
+            color: #fff5f5;
+            font-size: 0.75rem;
+            line-height: 1.5;
+            overflow-wrap: anywhere;
+        }
+
+        .history-toast[hidden] {
+            display: none;
+        }
+
+        .history-toast.is-success {
+            background: rgba(56, 161, 105, 0.38);
+            color: #f0fff4;
+        }
+
+        .sidebar-footer {
+            flex-shrink: 0;
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            padding: 10px 10px 14px;
+            border-top: 1px solid rgba(255, 255, 255, 0.14);
+            background: rgba(18, 16, 42, 0.2);
+        }
+
+        .sidebar-footer a {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 10px 12px;
+            border-radius: 12px;
+            background: rgba(255, 255, 255, 0.1);
+            color: white;
+            text-decoration: none;
+            font-size: 0.9rem;
+            font-weight: 500;
+            transition: background 0.15s ease;
+        }
+
+        .sidebar-footer a:hover {
+            background: rgba(255, 255, 255, 0.22);
+        }
+
+        .sidebar-backdrop {
+            display: none;
+        }
+
+        .app-main {
+            flex: 1;
+            min-width: 0;
+            min-height: 0;
+            display: flex;
+            flex-direction: column;
+        }
+
+        .header-left {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            min-width: 0;
+        }
+
+        .header-icon-btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 30px;
+            height: 30px;
+            flex: 0 0 30px;
+            border: 1px solid rgba(255, 255, 255, 0.24);
+            border-radius: 8px;
+            background: rgba(255, 255, 255, 0.14);
+            color: white;
+            font-size: 0.95rem;
+            line-height: 1;
+            cursor: pointer;
+            transition: background 0.15s ease;
+        }
+
+        .header-icon-btn:hover {
+            background: rgba(255, 255, 255, 0.26);
+        }
+
+        .header-icon-btn.is-busy {
+            cursor: progress;
+            opacity: 0.72;
+        }
+
+        .header-icon-btn:focus-visible {
+            outline: 2px solid rgba(255, 255, 255, 0.85);
+            outline-offset: 2px;
+        }
+
+        .history-banner {
+            flex-shrink: 0;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            margin: 12px 20px 0;
+            padding: 10px 12px 10px 14px;
+            border-radius: 14px;
+            background: rgba(255, 255, 255, 0.94);
+            color: #2d3748;
+            box-shadow: 0 6px 22px rgba(0, 0, 0, 0.13);
+        }
+
+        .history-banner[hidden] {
+            display: none;
+        }
+
+        .history-banner-main {
+            min-width: 0;
+        }
+
+        .history-banner-title {
+            font-size: 0.86rem;
+            font-weight: 600;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .history-banner-meta {
+            margin-top: 2px;
+            font-size: 0.72rem;
+            color: #718096;
+        }
+
+        .history-banner-btn {
+            flex-shrink: 0;
+            border: 1px solid rgba(92, 107, 192, 0.35);
+            border-radius: 999px;
+            background: #eef2ff;
+            color: #3b4a9e;
+            padding: 7px 12px;
+            font-family: inherit;
+            font-size: 0.76rem;
+            font-weight: 600;
+            cursor: pointer;
+        }
+
+        .history-banner-btn:hover {
+            background: #e0e7ff;
+        }
+
+        body.viewing-history .input-area,
+        body.viewing-history .queue-panel {
+            display: none;
+        }
+
+        @media (min-width: 901px) {
+            .app-shell.sidebar-collapsed .sidebar {
+                display: none;
+            }
+        }
+
+        @media (max-width: 900px) {
+            .sidebar {
+                position: fixed;
+                top: 0;
+                bottom: 0;
+                left: 0;
+                width: 280px;
+                max-width: 86vw;
+                background: rgba(46, 37, 92, 0.97);
+                box-shadow: 8px 0 32px rgba(0, 0, 0, 0.3);
+                transform: translateX(-105%);
+                transition: transform 0.22s ease;
+            }
+
+            .app-shell.sidebar-open .sidebar {
+                transform: translateX(0);
+            }
+
+            .sidebar-backdrop {
+                display: block;
+                position: fixed;
+                inset: 0;
+                z-index: 35;
+                background: rgba(12, 10, 34, 0.48);
+                opacity: 0;
+                pointer-events: none;
+                transition: opacity 0.2s ease;
+            }
+
+            .app-shell.sidebar-open .sidebar-backdrop {
+                opacity: 1;
+                pointer-events: auto;
+            }
+
+            .history-banner {
+                margin: 10px 12px 0;
+            }
+        }
+
+        @media (max-width: 560px) {
+            .history-banner {
+                flex-wrap: wrap;
+            }
+        }
+
         .header {
             position: sticky;
             top: 0;
@@ -48,26 +500,12 @@
         }
 
         .header h1.friend-title {
-            cursor: pointer;
+            cursor: default;
             user-select: none;
             border-radius: 10px;
             padding: 3px 7px;
             margin: -3px -7px;
-            transition: background 0.15s ease, opacity 0.15s ease;
-        }
-
-        .header h1.friend-title:hover {
-            background: rgba(255, 255, 255, 0.16);
-        }
-
-        .header h1.friend-title:focus-visible {
-            outline: 2px solid rgba(255, 255, 255, 0.85);
-            outline-offset: 3px;
-        }
-
-        .header h1.friend-title.is-busy {
-            cursor: progress;
-            opacity: 0.72;
+            transition: opacity 0.15s ease;
         }
 
         .header-actions {
@@ -128,6 +566,7 @@
         }
 
         .message {
+            flex-shrink: 0;
             max-width: 70%;
             padding: 12px 18px;
             border-radius: 24px;
@@ -147,6 +586,25 @@
             align-self: flex-end;
             border-bottom-right-radius: 4px;
             white-space: pre-wrap;
+            max-height: min(60vh, 360px);
+            overflow-y: auto;
+            overscroll-behavior: contain;
+            scrollbar-width: thin;
+            scrollbar-color: rgba(255, 255, 255, 0.45) rgba(255, 255, 255, 0.12);
+        }
+
+        .message.user::-webkit-scrollbar {
+            width: 8px;
+        }
+
+        .message.user::-webkit-scrollbar-track {
+            background: rgba(255, 255, 255, 0.1);
+            border-radius: 999px;
+        }
+
+        .message.user::-webkit-scrollbar-thumb {
+            background: rgba(255, 255, 255, 0.45);
+            border-radius: 999px;
         }
 
         .message.ai {
@@ -1629,23 +2087,63 @@
     </style>
 </head>
 <body>
-    <div class="header">
-        <h1 class="friend-title" id="newConversationBtn" role="button" tabindex="0"
-            title="点击开启新会话（会先备份并总结旧会话，随后自动查最近事项）">🤖 <span id="friendName">AI 朋友</span></h1>
-        <div class="header-actions">
-            <a class="settings-link" href="/planner">📅 日程</a>
-            <a class="settings-link" href="/settings">⚙ 设置</a>
+    <div class="app-shell" id="appShell">
+        <div class="header">
+            <div class="header-left">
+                <h1 class="friend-title" id="newConversationBtn">🤖 <span id="friendName">AI 朋友</span></h1>
+                <button type="button" class="header-icon-btn" id="sidebarToggle"
+                        aria-label="收起历史会话列表" aria-expanded="true"
+                        aria-controls="historySidebar"
+                        title="收起历史会话列表">«</button>
+                <button type="button" class="header-icon-btn" id="newSessionBtn"
+                        title="点击开启新会话（会先备份旧会话）" aria-label="开启新会话">＋</button>
+            </div>
         </div>
-    </div>
 
-    <div class="setup-banner" id="setupBanner" hidden>
-        尚未配置 LLM 后端，<a href="/settings">前往设置</a>
-    </div>
+        <div class="app-body">
+            <aside class="sidebar" id="historySidebar" aria-label="历史会话">
+                <div class="sidebar-head">
+                    <div>
+                        <div class="sidebar-title">历史会话</div>
+                        <div class="sidebar-sub" id="historyCount">读取中…</div>
+                    </div>
+                    <div class="sidebar-head-actions">
+                        <button type="button" class="sidebar-icon-btn" id="historyRefreshBtn"
+                                title="刷新历史会话" aria-label="刷新历史会话">↻</button>
+                    </div>
+                </div>
+                <button type="button" class="history-item is-current is-active" id="currentSessionBtn"
+                        aria-current="true">
+                    <span class="history-item-title" id="currentSessionTitle">💬 当前会话</span>
+                    <span class="history-item-meta" id="currentSessionMeta">查看中</span>
+                </button>
+                <div class="history-list" id="historyList" aria-label="历史会话列表">
+                    <div class="history-empty">正在读取历史会话…</div>
+                </div>
+                <div class="history-toast" id="historyToast" role="status" hidden></div>
+                <div class="sidebar-footer">
+                    <a href="/planner">📅 日程</a>
+                    <a href="/settings">⚙ 设置</a>
+                </div>
+            </aside>
+            <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
+            <div class="app-main">
 
-    <div class="main">
-        <div class="chat-container" id="chatContainer">
-            <!-- 消息会在这里动态添加 -->
-        </div>
+                <div class="setup-banner" id="setupBanner" hidden>
+                    尚未配置 LLM 后端，<a href="/settings">前往设置</a>
+                </div>
+
+                <div class="main">
+                    <div class="history-banner" id="historyBanner" hidden>
+                        <div class="history-banner-main">
+                            <div class="history-banner-title" id="historyBannerTitle">历史会话</div>
+                            <div class="history-banner-meta" id="historyBannerMeta"></div>
+                        </div>
+                        <button type="button" class="history-banner-btn" id="backToCurrentBtn">返回当前会话</button>
+                    </div>
+                    <div class="chat-container" id="chatContainer">
+                        <!-- 消息会在这里动态添加 -->
+                    </div>
 
         <div class="queue-panel" id="queuePanel" hidden>
             <div class="queue-head">
@@ -1712,6 +2210,9 @@
             </div>
         </div>
     </div>
+    </div>
+    </div>
+    </div>
 
     <div class="context-modal" id="contextModal" hidden>
         <div class="context-modal-backdrop" id="contextModalBackdrop"></div>
@@ -1758,8 +2259,23 @@
         const queueSaveBtn = document.getElementById('queueSaveBtn');
         const queueCancelEditBtn = document.getElementById('queueCancelEditBtn');
         const friendNameEl = document.getElementById('friendName');
-        const newConversationBtn = document.getElementById('newConversationBtn');
         const setupBanner = document.getElementById('setupBanner');
+        const appShell = document.getElementById('appShell');
+        const historySidebar = document.getElementById('historySidebar');
+        const historyList = document.getElementById('historyList');
+        const historyCount = document.getElementById('historyCount');
+        const historyRefreshBtn = document.getElementById('historyRefreshBtn');
+        const newSessionBtn = document.getElementById('newSessionBtn');
+        const currentSessionBtn = document.getElementById('currentSessionBtn');
+        const currentSessionMeta = document.getElementById('currentSessionMeta');
+        const currentSessionTitleEl = document.getElementById('currentSessionTitle');
+        const historyToast = document.getElementById('historyToast');
+        const sidebarToggle = document.getElementById('sidebarToggle');
+        const sidebarBackdrop = document.getElementById('sidebarBackdrop');
+        const historyBanner = document.getElementById('historyBanner');
+        const historyBannerTitle = document.getElementById('historyBannerTitle');
+        const historyBannerMeta = document.getElementById('historyBannerMeta');
+        const backToCurrentBtn = document.getElementById('backToCurrentBtn');
         const contextMeter = document.getElementById('contextMeter');
         const contextRingBtn = document.getElementById('contextRingBtn');
         const contextRingFill = document.getElementById('contextRingFill');
@@ -1795,6 +2311,20 @@
         let attachments = []; // 待发送附件（含上传中的占位）
         let attachmentSeq = 0;
         let lastVisibleHistoryEntry = null;
+        let viewingHistory = null; // 正在只读查看的历史会话 { id, title, archived_at, message_count }
+        let currentSessionTitle = '';
+        let historySessions = [];
+        let historySessionsTotal = 0;
+        let historySessionsRequestSeq = 0;
+        let historySessionLoadSeq = 0;
+        let historyContinueInProgress = false;
+        let historyToastTimer = null;
+        let sidebarCollapsed = false;
+        try {
+            sidebarCollapsed = window.localStorage.getItem('aiFriendSidebarCollapsed') === '1';
+        } catch (error) {
+            sidebarCollapsed = false;
+        }
 
         // 是否跟随回复自动滚到底部：用户往上翻时暂停，回到底部后恢复。
         const CHAT_BOTTOM_THRESHOLD = 48;
@@ -1870,7 +2400,29 @@
         function updateFriendName(name) {
             if (!name) return;
             friendNameEl.textContent = name;
-            document.title = `AI 朋友 · ${name}`;
+            document.title = currentSessionTitle
+                ? `${currentSessionTitle} · AI 朋友 · ${name}`
+                : `AI 朋友 · ${name}`;
+        }
+
+        // 更新左侧当前会话的标题（由系统设定「是否动态更新会话标题」控制）
+        function updateCurrentSessionTitle(title) {
+            const text = String(title || '').trim();
+            currentSessionTitle = text;
+            if (currentSessionTitleEl) {
+                currentSessionTitleEl.textContent = text ? `💬 ${text}` : '💬 当前会话';
+            }
+            currentSessionBtn.title = text ? `当前会话：${text}` : '当前会话';
+            if (!viewingHistory) {
+                document.title = text
+                    ? `${text} · AI 朋友 · ${friendNameEl.textContent}`
+                    : `AI 朋友 · ${friendNameEl.textContent}`;
+            }
+        }
+
+        function applyCurrentSession(session) {
+            if (!session || typeof session !== 'object') return;
+            updateCurrentSessionTitle(session.title || '');
         }
 
         function applySendKeyMode(mode) {
@@ -1879,6 +2431,14 @@
         }
 
         function updateInputPlaceholder() {
+            if (viewingHistory) {
+                messageInput.placeholder = '正在查看历史会话（只读）';
+                return;
+            }
+            if (newConversationInProgress) {
+                messageInput.placeholder = '正在开启新会话…';
+                return;
+            }
             if (isAiTyping) {
                 messageInput.placeholder = stopRequested
                     ? '正在停止…'
@@ -1923,7 +2483,18 @@
         }
 
         function updateComposerState() {
+            if (viewingHistory || newConversationInProgress) {
+                messageInput.disabled = true;
+                attachBtn.disabled = true;
+            } else {
+                messageInput.disabled = false;
+                attachBtn.disabled = false;
+            }
             updateSendButton();
+            if (viewingHistory || newConversationInProgress) {
+                sendBtn.disabled = true;
+                stopBtn.hidden = true;
+            }
         }
 
         // ---------- 附件：选择 / 粘贴 / 预览 / 上传 ----------
@@ -2332,6 +2903,7 @@
 
         async function drainQueuedMessages() {
             if (drainInProgress) return;
+            if (viewingHistory) return;
             if (isAiTyping || queuedEditing || !queuedMessage) return;
             drainInProgress = true;
             try {
@@ -3788,102 +4360,111 @@
             }
         }
 
-        // 加载历史消息；进行中的轮次由 SSE 续接，避免重复渲染
+        // 把消息渲染到聊天容器；当前会话与只读的归档会话共用。
+        function renderHistoryMessages(history, options = {}) {
+            const readOnly = Boolean(options.readOnly);
+            const activeTurnId = readOnly ? null : (options.activeTurnId || null);
+            // 分支完成后的结果已经是 role=tool 的消息。渲染前按 tool_call_id
+            // 收好，渲染原 AI 消息时直接放进工具折叠里的对应调用项。
+            const branchInfo = collectBranchResults(history);
+            const branchResults = branchInfo.byToolCallId;
+            const legacyBranchResults = branchInfo.byTaskId;
+            const consumedBranchIds = new Set();
+            const consumedLegacyTasks = new Set();
+            if (!readOnly) lastVisibleHistoryEntry = null;
+            history.forEach(msg => {
+                if (
+                    activeTurnId
+                    && msg.role !== 'user'
+                    && msg.turn_id === activeTurnId
+                ) {
+                    return;
+                }
+
+                if (msg.hidden) {
+                    const kind = String(msg.kind || '');
+                    // 旧版本的固定触发话术只在模型历史里保留，页面不再展示
+                    if (kind === 'auto_trigger') return;
+                    if (
+                        kind === 'branch_result'
+                        && msg.role === 'tool'
+                        && msg.tool_call_id
+                        && consumedBranchIds.has(String(msg.tool_call_id))
+                    ) {
+                        return;
+                    }
+                    if (
+                        kind === 'branch_result'
+                        && msg.task_id
+                        && consumedLegacyTasks.has(String(msg.task_id))
+                    ) {
+                        return;
+                    }
+                    renderInternalEntry(msg);
+                    return;
+                }
+
+                if (
+                    !readOnly
+                    && msg.role === 'ai'
+                    && Array.isArray(msg.options)
+                    && msg.options.length
+                    && !msg.answered
+                ) {
+                    renderAskMessage({
+                        question: msg.content,
+                        options: msg.options,
+                        steps: msg.steps,
+                    });
+                    lastVisibleHistoryEntry = msg;
+                } else if (
+                    msg.role === 'ai'
+                    && Array.isArray(msg.steps) && msg.steps.length
+                ) {
+                    const answeredAsk = Array.isArray(msg.options)
+                        && msg.options.length
+                        && msg.answered;
+                    const hasSteps = Array.isArray(msg.steps)
+                        && msg.steps.length > 0;
+                    renderTraceEntry(
+                        msg,
+                        answeredAsk
+                            ? msg.content
+                            : (hasSteps ? '' : msg.content),
+                        {
+                            branchResults,
+                            consumedBranchIds,
+                            legacyBranchResults,
+                            consumedLegacyTasks,
+                        }
+                    );
+                    if (!readOnly) lastVisibleHistoryEntry = msg;
+                } else if (msg.kind === 'calendar_reminder') {
+                    // 后台事件在模型侧是 user 角色的数据，页面仍按日历提醒样式展示
+                    renderMessage('system', msg.content, msg.timestamp, {
+                        ackEventId: (!readOnly && msg.ackable) ? msg.event_id : ''
+                    });
+                    if (!readOnly) lastVisibleHistoryEntry = msg;
+                } else {
+                    renderMessage(msg.role, msg.content, msg.timestamp, {
+                        ackEventId: (!readOnly && msg.ackable) ? msg.event_id : '',
+                        attachments: msg.attachments,
+                        interrupted: Boolean(msg.interrupted),
+                    });
+                    if (!readOnly) lastVisibleHistoryEntry = msg;
+                }
+            });
+        }
+
+        // 加载当前会话历史；进行中的轮次由 SSE 续接，避免重复渲染
         async function loadHistory(activeTurnId = null) {
             try {
                 const response = await fetch('/api/history?limit=50&include_hidden=1');
                 if (!response.ok) throw new Error(`HTTP ${response.status}`);
                 const data = await response.json();
                 const history = Array.isArray(data) ? data : (data.history || []);
-                // 分支完成后的结果已经是 role=tool 的消息。渲染前按 tool_call_id
-                // 收好，渲染原 AI 消息时直接放进工具折叠里的对应调用项。
-                const branchInfo = collectBranchResults(history);
-                const branchResults = branchInfo.byToolCallId;
-                const legacyBranchResults = branchInfo.byTaskId;
-                const consumedBranchIds = new Set();
-                const consumedLegacyTasks = new Set();
-                lastVisibleHistoryEntry = null;
-                history.forEach(msg => {
-                    if (
-                        activeTurnId
-                        && msg.role !== 'user'
-                        && msg.turn_id === activeTurnId
-                    ) {
-                        return;
-                    }
-
-                    if (msg.hidden) {
-                        const kind = String(msg.kind || '');
-                        // 旧版本的固定触发话术只在模型历史里保留，页面不再展示
-                        if (kind === 'auto_trigger') return;
-                        if (
-                            kind === 'branch_result'
-                            && msg.role === 'tool'
-                            && msg.tool_call_id
-                            && consumedBranchIds.has(String(msg.tool_call_id))
-                        ) {
-                            return;
-                        }
-                        if (
-                            kind === 'branch_result'
-                            && msg.task_id
-                            && consumedLegacyTasks.has(String(msg.task_id))
-                        ) {
-                            return;
-                        }
-                        renderInternalEntry(msg);
-                        return;
-                    }
-
-                    if (
-                        msg.role === 'ai'
-                        && Array.isArray(msg.options)
-                        && msg.options.length
-                        && !msg.answered
-                    ) {
-                        renderAskMessage({
-                            question: msg.content,
-                            options: msg.options,
-                            steps: msg.steps,
-                        });
-                        lastVisibleHistoryEntry = msg;
-                    } else if (
-                        msg.role === 'ai'
-                        && Array.isArray(msg.steps) && msg.steps.length
-                    ) {
-                        const answeredAsk = Array.isArray(msg.options)
-                            && msg.options.length
-                            && msg.answered;
-                        const hasSteps = Array.isArray(msg.steps)
-                            && msg.steps.length > 0;
-                        renderTraceEntry(
-                            msg,
-                            answeredAsk
-                                ? msg.content
-                                : (hasSteps ? '' : msg.content),
-                            {
-                                branchResults,
-                                consumedBranchIds,
-                                legacyBranchResults,
-                                consumedLegacyTasks,
-                            }
-                        );
-                        lastVisibleHistoryEntry = msg;
-                    } else if (msg.kind === 'calendar_reminder') {
-                        // 后台事件在模型侧是 user 角色的数据，页面仍按日历提醒样式展示
-                        renderMessage('system', msg.content, msg.timestamp, {
-                            ackEventId: msg.ackable ? msg.event_id : ''
-                        });
-                        lastVisibleHistoryEntry = msg;
-                    } else {
-                        renderMessage(msg.role, msg.content, msg.timestamp, {
-                            ackEventId: msg.ackable ? msg.event_id : '',
-                            attachments: msg.attachments,
-                            interrupted: Boolean(msg.interrupted),
-                        });
-                        lastVisibleHistoryEntry = msg;
-                    }
-                });
+                applyCurrentSession(data.session);
+                renderHistoryMessages(history, { activeTurnId });
             } catch (error) {
                 console.error('加载历史失败:', error);
                 renderMessage('system', `加载历史失败：${error.message}`);
@@ -3911,6 +4492,319 @@
             } else {
                 maybeShowRetryHint();
             }
+        }
+
+        // ---------- 左侧历史会话列表（直接读取 data/archive/ 的文件） ----------
+        function formatHistoryDate(value, withYear = true) {
+            if (!value) return '未知时间';
+            const date = new Date(value);
+            if (Number.isNaN(date.getTime())) return String(value);
+            const pad = (number) => String(number).padStart(2, '0');
+            const monthDay = `${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+            const time = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+            return withYear
+                ? `${date.getFullYear()}-${monthDay} ${time}`
+                : `${monthDay} ${time}`;
+        }
+
+        function showHistoryToast(message, isError = true) {
+            if (!historyToast) return;
+            historyToast.textContent = message;
+            historyToast.classList.toggle('is-success', !isError);
+            historyToast.hidden = false;
+            if (historyToastTimer) clearTimeout(historyToastTimer);
+            historyToastTimer = setTimeout(() => {
+                historyToast.hidden = true;
+                historyToastTimer = null;
+            }, 4000);
+        }
+
+        function updateHistoryActiveItem() {
+            historyList.querySelectorAll('.history-item').forEach((item) => {
+                const active = Boolean(
+                    viewingHistory && item.dataset.sessionId === viewingHistory.id
+                );
+                item.classList.toggle('is-active', active);
+                item.setAttribute('aria-current', active ? 'true' : 'false');
+            });
+        }
+
+        function updateHistoryViewChrome() {
+            const viewing = viewingHistory;
+            const isViewing = Boolean(viewing);
+            document.body.classList.toggle('viewing-history', isViewing);
+            historyBanner.hidden = !isViewing;
+            currentSessionBtn.classList.toggle('is-active', !isViewing);
+            currentSessionBtn.setAttribute('aria-current', isViewing ? 'false' : 'true');
+            currentSessionMeta.textContent = isViewing ? '点击返回' : '查看中';
+            if (isViewing) {
+                historyBannerTitle.textContent = viewing.title || viewing.id || '历史会话';
+                const meta = [];
+                if (viewing.archived_at) meta.push(formatHistoryDate(viewing.archived_at));
+                if (viewing.message_count != null) meta.push(`${viewing.message_count} 条消息`);
+                meta.push('只读');
+                historyBannerMeta.textContent = meta.join(' · ');
+                document.title = `历史会话 · ${viewing.title || '只读查看'}`;
+            } else {
+                document.title = currentSessionTitle
+                    ? `${currentSessionTitle} · AI 朋友 · ${friendNameEl.textContent}`
+                    : `AI 朋友 · ${friendNameEl.textContent}`;
+            }
+            updateHistoryActiveItem();
+            updateComposerState();
+        }
+
+        function renderHistorySessions(sessions, total) {
+            historySessions = Array.isArray(sessions) ? sessions : [];
+            const totalCount = Number.isFinite(Number(total))
+                ? Number(total)
+                : historySessions.length;
+            historySessionsTotal = totalCount;
+            historyCount.textContent = totalCount > 0
+                ? `${totalCount} 个历史会话`
+                : '暂无历史会话';
+            historyList.innerHTML = '';
+            if (!historySessions.length) {
+                const empty = document.createElement('div');
+                empty.className = 'history-empty';
+                empty.textContent = '暂无历史会话。开启新会话后，旧会话会自动归档到这里。';
+                historyList.appendChild(empty);
+                return;
+            }
+            historySessions.forEach((session) => {
+                if (!session || !session.id) return;
+                const entry = document.createElement('div');
+                entry.className = 'history-entry';
+                const item = document.createElement('button');
+                item.type = 'button';
+                item.className = 'history-item';
+                item.dataset.sessionId = String(session.id);
+                item.title = session.title || '历史会话';
+                const titleEl = document.createElement('span');
+                titleEl.className = 'history-item-title';
+                titleEl.textContent = session.title || '未命名会话';
+                const metaEl = document.createElement('span');
+                metaEl.className = 'history-item-meta';
+                const count = Number(session.message_count);
+                metaEl.textContent = `${formatHistoryDate(session.archived_at, false)} · ${Number.isFinite(count) ? count : 0} 条`;
+                item.appendChild(titleEl);
+                item.appendChild(metaEl);
+                item.addEventListener('click', () => {
+                    void openHistorySession(String(session.id));
+                });
+                const deleteBtn = document.createElement('button');
+                deleteBtn.type = 'button';
+                deleteBtn.className = 'history-delete-btn';
+                deleteBtn.textContent = '✕';
+                deleteBtn.title = '删除历史会话';
+                deleteBtn.setAttribute('aria-label', `删除历史会话：${session.title || session.id}`);
+                deleteBtn.addEventListener('click', (event) => {
+                    event.stopPropagation();
+                    void deleteHistorySession(String(session.id), deleteBtn);
+                });
+                entry.appendChild(item);
+                entry.appendChild(deleteBtn);
+                historyList.appendChild(entry);
+            });
+            updateHistoryActiveItem();
+        }
+
+        async function loadHistorySessions() {
+            const requestSeq = ++historySessionsRequestSeq;
+            historyRefreshBtn.disabled = true;
+            try {
+                const response = await fetch('/api/history/sessions?limit=300', {
+                    cache: 'no-store',
+                });
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok || !data.success) {
+                    throw new Error(data.error || `HTTP ${response.status}`);
+                }
+                if (requestSeq !== historySessionsRequestSeq) return;
+                renderHistorySessions(data.sessions, data.total);
+            } catch (error) {
+                if (requestSeq !== historySessionsRequestSeq) return;
+                console.error('加载历史会话列表失败:', error);
+                if (historySessions.length) {
+                    showHistoryToast(`刷新历史会话失败：${error.message}`);
+                } else {
+                    historyList.innerHTML = '';
+                    const empty = document.createElement('div');
+                    empty.className = 'history-empty is-error';
+                    empty.textContent = `加载历史会话失败：${error.message}`;
+                    historyList.appendChild(empty);
+                    historyCount.textContent = '读取失败';
+                }
+            } finally {
+                if (requestSeq === historySessionsRequestSeq) {
+                    historyRefreshBtn.disabled = false;
+                }
+            }
+        }
+
+        async function deleteHistorySession(sessionId, triggerButton = null) {
+            if (!sessionId) return;
+            if (isAiTyping || newConversationInProgress) {
+                showHistoryToast('正在回复中，请稍候再删除历史会话');
+                return;
+            }
+            const target = historySessions.find(
+                (item) => String(item.id) === String(sessionId)
+            );
+            const label = target && target.title ? target.title : sessionId;
+            if (!window.confirm(`确定删除历史会话「${label}」吗？\n删除后无法恢复。`)) {
+                return;
+            }
+            if (triggerButton) triggerButton.disabled = true;
+            try {
+                const response = await fetch('/api/history/sessions/delete', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ id: sessionId }),
+                });
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok || !data.success) {
+                    throw new Error(data.error || `HTTP ${response.status}`);
+                }
+            } catch (error) {
+                if (triggerButton) triggerButton.disabled = false;
+                console.error('删除历史会话失败:', error);
+                showHistoryToast(`删除历史会话失败：${error.message}`);
+                return;
+            }
+            const deletingActive = Boolean(
+                viewingHistory && String(viewingHistory.id) === String(sessionId)
+            );
+            historySessions = historySessions.filter(
+                (item) => String(item.id) !== String(sessionId)
+            );
+            historySessionsTotal = Math.max(0, historySessionsTotal - 1);
+            renderHistorySessions(historySessions, historySessionsTotal);
+            if (deletingActive) {
+                await showCurrentConversation();
+            } else {
+                void loadHistorySessions();
+            }
+            showHistoryToast('历史会话已删除', false);
+        }
+
+        async function openHistorySession(sessionId) {
+            if (!sessionId) return;
+            if (isAiTyping || newConversationInProgress || historyContinueInProgress) {
+                showHistoryToast('正在回复中，请稍候再切换历史会话');
+                return;
+            }
+            closeSidebarOnMobile();
+            historyContinueInProgress = true;
+            try {
+                const response = await fetch('/api/history/sessions/continue', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ id: sessionId }),
+                });
+                const payload = await response.json().catch(() => ({}));
+                if (!response.ok || !payload.success) {
+                    throw new Error(payload.error || `HTTP ${response.status}`);
+                }
+                viewingHistory = null;
+                historySessionLoadSeq += 1;
+                updateHistoryViewChrome();
+                chatContainer.innerHTML = '';
+                lastVisibleHistoryEntry = null;
+                await initChat();
+                loadContextUsage();
+                await loadHistorySessions();
+                showHistoryToast(
+                    payload.message || '已切换到历史会话，可以继续对话',
+                    false
+                );
+                messageInput.focus();
+            } catch (error) {
+                console.error('继续历史会话失败:', error);
+                showHistoryToast(`继续历史会话失败：${error.message}`);
+            } finally {
+                historyContinueInProgress = false;
+            }
+        }
+
+        async function showCurrentConversation() {
+            closeSidebarOnMobile();
+            if (!viewingHistory) {
+                scrollChatToBottom(true);
+                return;
+            }
+            viewingHistory = null;
+            historySessionLoadSeq += 1;
+            historyToast.hidden = true;
+            updateHistoryViewChrome();
+            chatContainer.innerHTML = '';
+            lastVisibleHistoryEntry = null;
+            await initChat();
+            void drainQueuedMessages();
+            void loadHistorySessions();
+        }
+
+        function isMobileSidebarLayout() {
+            return window.matchMedia('(max-width: 900px)').matches;
+        }
+
+        function updateSidebarToggleState() {
+            const mobile = isMobileSidebarLayout();
+            const expanded = mobile
+                ? appShell.classList.contains('sidebar-open')
+                : !sidebarCollapsed;
+            sidebarToggle.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+            let label;
+            if (mobile) {
+                label = expanded ? '收起历史会话列表' : '打开历史会话列表';
+                sidebarToggle.textContent = expanded ? '✕' : '☰';
+            } else {
+                label = expanded ? '收起历史会话列表' : '展开历史会话列表';
+                sidebarToggle.textContent = expanded ? '«' : '»';
+            }
+            sidebarToggle.setAttribute('aria-label', label);
+            sidebarToggle.title = label;
+        }
+
+        function applySidebarCollapsed() {
+            appShell.classList.toggle('sidebar-collapsed', sidebarCollapsed);
+            updateSidebarToggleState();
+        }
+
+        function toggleSidebar() {
+            if (isMobileSidebarLayout()) {
+                if (appShell.classList.contains('sidebar-open')) {
+                    closeSidebar();
+                } else {
+                    openSidebar();
+                    void loadHistorySessions();
+                }
+                return;
+            }
+            sidebarCollapsed = !sidebarCollapsed;
+            try {
+                window.localStorage.setItem(
+                    'aiFriendSidebarCollapsed',
+                    sidebarCollapsed ? '1' : '0'
+                );
+            } catch (error) {
+                // 隐私模式等场景禁用 localStorage 时，仅本次页面内生效。
+            }
+            applySidebarCollapsed();
+        }
+
+        function openSidebar() {
+            appShell.classList.add('sidebar-open');
+            updateSidebarToggleState();
+        }
+
+        function closeSidebar() {
+            appShell.classList.remove('sidebar-open');
+            updateSidebarToggleState();
+        }
+
+        function closeSidebarOnMobile() {
+            if (appShell.classList.contains('sidebar-open')) closeSidebar();
         }
 
         // 加载朋友资料
@@ -4338,6 +5232,7 @@
                     return;
                 }
                 ctx.doneEvent = event;
+                applyCurrentSession(event.session);
                 ctx.finishPending();
                 if (!ctx.streamEl) {
                     ctx.ensureStreamMessage();
@@ -4629,6 +5524,7 @@
                 ? payload.attachments
                 : [];
             if (isAiTyping) return false;
+            if (viewingHistory) return false;
 
             disablePendingAsks();
             invalidateRetryButtons();
@@ -4710,6 +5606,7 @@
 
         // 发送消息：回复进行中直接发送会先停止旧轮次，再把新消息作为插话发出
         async function sendMessage() {
+            if (viewingHistory) return;
             if (isAiTyping && !hasDraftContent()) {
                 await stopActiveTurn();
                 return;
@@ -4744,7 +5641,7 @@
             await sendTextMessage(payload);
         }
 
-        // 点击左上角朋友名称开启新会话：后端会先备份旧会话，再总结并整理记忆/小黑板
+        // 点击 ＋：后端先备份旧会话，再开启一个等待操作者输入的新会话
         async function startNewConversation() {
             if (newConversationInProgress) return;
             if (isAiTyping) {
@@ -4752,15 +5649,12 @@
                 return;
             }
             newConversationInProgress = true;
-            const previousTitle = newConversationBtn.title;
-            newConversationBtn.classList.add('is-busy');
-            newConversationBtn.setAttribute('aria-busy', 'true');
-            newConversationBtn.title = '正在备份旧会话…';
+            const previousTitle = newSessionBtn.title;
+            newSessionBtn.classList.add('is-busy');
+            newSessionBtn.setAttribute('aria-busy', 'true');
+            newSessionBtn.title = '正在备份旧会话…';
             disablePendingAsks();
-            isAiTyping = true;
             updateComposerState();
-            showTyping();
-            let autoTurnId = null;
             try {
                 const response = await fetch('/api/chat/new', {
                     method: 'POST',
@@ -4771,27 +5665,24 @@
                 if (!response.ok || !data.success) {
                     throw new Error(data.error || `HTTP ${response.status}`);
                 }
+                viewingHistory = null;
+                historySessionLoadSeq += 1;
+                updateHistoryViewChrome();
                 chatContainer.innerHTML = '';
-                // 后端已在新会话里写入自动提示并启动轮次；先显示用户提示，再续接回复。
-                autoTurnId = data.auto_turn_id || null;
-                await loadHistory(autoTurnId);
+                // 新会话保持空白并等待操作者自己发送第一条消息，不自动续接轮次。
+                await loadHistory();
                 loadContextUsage();
                 renderMessage('system', data.message || '新对话已开始。');
             } catch (error) {
                 renderMessage('system', `开启新会话失败：${error.message}`);
-                autoTurnId = null;
             } finally {
-                hideTyping();
-                isAiTyping = false;
                 newConversationInProgress = false;
-                newConversationBtn.classList.remove('is-busy');
-                newConversationBtn.removeAttribute('aria-busy');
-                newConversationBtn.title = previousTitle;
+                newSessionBtn.classList.remove('is-busy');
+                newSessionBtn.removeAttribute('aria-busy');
+                newSessionBtn.title = previousTitle;
                 updateComposerState();
                 messageInput.focus();
-            }
-            if (autoTurnId) {
-                await attachToTurn();
+                void loadHistorySessions();
             }
         }
 
@@ -4807,7 +5698,7 @@
             updateComposerState();
         });
 
-        // 事件绑定：发送快捷键由朋友资料里的 send_key 控制
+        // 事件绑定：发送快捷键由系统设定里的 send_key 控制
         stopBtn.addEventListener('click', () => {
             void stopActiveTurn();
         });
@@ -4818,13 +5709,35 @@
             }
             void sendMessage();
         });
-        newConversationBtn.addEventListener('click', () => {
+        newSessionBtn.addEventListener('click', () => {
             void startNewConversation();
         });
-        newConversationBtn.addEventListener('keydown', (event) => {
-            if (event.key !== 'Enter' && event.key !== ' ') return;
-            event.preventDefault();
-            void startNewConversation();
+        historyRefreshBtn.addEventListener('click', () => {
+            void loadHistorySessions();
+        });
+        currentSessionBtn.addEventListener('click', () => {
+            void showCurrentConversation();
+        });
+        backToCurrentBtn.addEventListener('click', () => {
+            void showCurrentConversation();
+        });
+        sidebarToggle.addEventListener('click', () => {
+            toggleSidebar();
+        });
+        sidebarBackdrop.addEventListener('click', () => {
+            closeSidebar();
+        });
+        document.addEventListener('keydown', (event) => {
+            if (event.key === 'Escape' && appShell.classList.contains('sidebar-open')) {
+                closeSidebar();
+            }
+        });
+        window.addEventListener('resize', () => {
+            if (!isMobileSidebarLayout()) appShell.classList.remove('sidebar-open');
+            updateSidebarToggleState();
+        });
+        window.addEventListener('focus', () => {
+            if (!isAiTyping) void loadHistorySessions();
         });
         messageInput.addEventListener('keydown', function(e) {
             if (e.isComposing) return;
@@ -4847,15 +5760,34 @@
         let eventSource = null;
 
         async function reloadChatHistory(activeTurnId = null) {
+            if (viewingHistory) {
+                void loadHistorySessions();
+                return;
+            }
             chatContainer.innerHTML = '';
             await loadHistory(activeTurnId);
             if (!activeTurnId && !isAiTyping) {
                 maybeShowRetryHint();
             }
+            void loadHistorySessions();
         }
 
         function handlePushEvent(event) {
             if (!event || !event.type) return;
+            if (viewingHistory) {
+                // 正在只读查看历史会话时，不让当前会话的后台事件改动画布；
+                // 只刷新左侧归档列表，返回当前会话时会重新加载最新消息。
+                if (
+                    event.type === 'turn_started'
+                    || event.type === 'branch_done'
+                    || event.type === 'scheduled_task'
+                    || event.type === 'calendar_reminder'
+                    || event.type === 'calendar_ack'
+                ) {
+                    void loadHistorySessions();
+                }
+                return;
+            }
             if (isAiTyping) {
                 // 正在回复时先让当前轮次收尾，稍后再处理这条后台事件
                 const retries = Number(event.__retries || 0);
@@ -4872,23 +5804,6 @@
                     await reloadChatHistory(turnId);
                     await attachToTurn();
                 })();
-                return;
-            }
-            if (event.type === 'wrapup_done') {
-                if (event.ok) {
-                    const notes = [];
-                    if (event.memories_saved) {
-                        notes.push(`记录 ${event.memories_saved} 条记忆`);
-                    }
-                    if (event.blackboard_updated) {
-                        notes.push('更新小黑板');
-                    }
-                    const suffix = notes.length ? `：${notes.join('，')}` : '';
-                    renderMessage('system', `🧠 旧会话后台总结完成${suffix}。`);
-                } else if (event.error) {
-                    renderMessage('system', `⚠️ 旧会话后台总结失败：${event.error}`);
-                }
-                loadContextUsage();
                 return;
             }
             if (
@@ -4925,6 +5840,8 @@
         checkHealth();
         loadFriend();
         loadContextUsage();
+        applySidebarCollapsed();
+        loadHistorySessions();
         initChat();
         connectEventStream();
     </script>

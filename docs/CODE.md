@@ -2,12 +2,13 @@
 
 ## 存储格式
 
-- **配置用 JSON**：`config/friend.json`（朋友设定 / 系统提示词）、`config/memory.json`（记忆设置：小黑板内容长度）、`config/llm.json`（LLM / Embedding / RAG）、`config/mcp.json`（外部 MCP 服务器列表，含环境变量 / 请求头时文件权限为 600）
+- **配置用 JSON**：`config/friend.json`（朋友设定 / 系统提示词）、`config/system.json`（系统设定：发送消息快捷键、是否动态更新会话标题）、`config/memory.json`（记忆设置：小黑板内容长度）、`config/llm.json`（LLM / Embedding / RAG）、`config/mcp.json`（外部 MCP 服务器列表，含环境变量 / 请求头时文件权限为 600）
 - **长期记忆在这个 agent 自己的日历里**：`data/calendar/YYYY-MM.json` 中 `type=memory` 的事项，按日期记录；保存时标题放预览、超长内容放备注。`data/memory.md` 不再读取或写入
 - **小黑板用纯文本**：`data/blackboard.txt` 保存正文原文；`data/blackboard.meta.txt` 用 `键=值` 文本保存更新时间与写入者；每次编辑前把旧正文备份到 `data/blackboard-backups/blackboard-<时间>.txt`。旧 `data/blackboard.json` 首次读取时迁移为 txt，原文件改名为 `.json.migrated`
 - **本次会话用 JSON**：`data/main.json`（`session` + 当前会话的顶层消息数组；`hidden=true` 的后台事件默认不进聊天历史，页面用 `include_hidden=1` 单独展示；分叉结果以 `role=tool` + `tool_call_id` 保存，定时任务结果 / 日历提醒以 user 角色的 `<background_event>` 数据保存；带思考或工具的 AI 消息会附带 `steps` 展示步骤和 `reasoning` 思考原文）
 - **聊天附件**：`data/uploads/<id>.bin` 存二进制，`<id>.json` 存名称、MIME、类型和大小；消息里的 `attachments` 只保存元数据
 - **对话提炼记录**：`data/distill/<YYYYMMDD-HHMMSS>.json`（`{"提炼": 总结, "原内容": [原消息...]}`；同秒冲突追加序号）
+- **历史会话归档**：`data/archive/main-<YYYYMMDD-HHMMSS>.json`（`archived_at` + 完整 `messages`；同秒冲突追加序号，自动流程只新增）；聊天页左侧历史列表、`GET /api/history/sessions` 和 `list_history_sessions` / `read_history_session` 工具都直接读取这些文件；聊天页可确认后删除单个归档（`POST /api/history/sessions/delete`），点击历史会话会把它切换为当前会话继续对话（`POST /api/history/sessions/continue`）
 - **这个 agent 自己的日历按月分片用 JSON**：日历用于记录 agent 自己的信息、正在做的事和它周遭的信息（不只是用户日程）；`data/calendar/YYYY-MM.json` 含 `type` 事项类型（`user` 与用户相关 / `friend` agent 自己 / `memory` 记忆，或自定义分类文本）、`remind_minutes` / `reminded_at` / `acknowledged_at`；记忆事项不提醒；写哪个事项只重写该月份文件
 - **定时任务用 JSON**：`data/tasks.json`（含 `next_run_at` 和最近执行记录）
 - **分叉记录用 Markdown**：`data/branches/<时间>.md`
@@ -22,6 +23,7 @@
 │   ├── main.py                    # 启动入口
 │   ├── core/
 │   │   ├── ai_friend.py           # 消息拼装、异步分叉、工具循环、RAG、后台事件
+│   │   ├── archive_store.py        # 历史会话归档文件扫描、摘要、详情、模型转录与删除
 │   │   ├── attachments.py        # 聊天附件存储与多模态内容块
 │   │   ├── cancellation.py       # 停止生成的取消令牌
 │   │   ├── blackboard.py          # 小黑板（纯文本 data/blackboard.txt，编辑前自动备份）
@@ -29,6 +31,7 @@
 │   │   ├── context_budget.py      # token 估算、按预算截断
 │   │   ├── distill_store.py       # 对话提炼记录（按时间存盘的提炼结果与原消息）
 │   │   ├── friend_profile.py      # 朋友资料（config/friend.json）
+│   │   ├── system_settings.py     # 系统设定（config/system.json：发送快捷键、动态会话标题开关）
 │   │   ├── llm_settings.py        # LLM 配置（config/llm.json）
 │   │   ├── logging_utils.py       # 统一日志配置、脱敏预览
 │   │   ├── mcp.py                 # MCP 客户端：stdio / Streamable HTTP、配置管理、工具映射
@@ -38,7 +41,7 @@
 │   │   ├── scheduler.py           # 后台调度：定时任务与日历提醒
 │   │   ├── storage.py             # JSON/文本原子写入、Markdown 解析
 │   │   ├── rag.py                 # Embedding 索引与向量检索
-│   │   ├── tools.py               # 内置工具注册表（含 distill 提炼 / read_distill 读取）
+│   │   ├── tools.py               # 内置工具注册表（含历史会话读取、distill 提炼 / read_distill 读取）
 │   │   └── workspace.py           # 工作空间文件与命令工具
 │   ├── models/
 │   │   └── llm_adapter.py         # 流式对话、工具调用、Embeddings 适配器
@@ -52,6 +55,7 @@
 │   └── Dockerfile                 # 容器镜像
 ├── config/                        # 全部配置（JSON）
 │   ├── friend.json                # 朋友名称、用户名称、系统提示词
+│   ├── system.json                # 系统设定：发送消息快捷键、动态更新会话标题开关
 │   ├── memory.json                # 记忆设置（小黑板内容长度）
 │   ├── mcp.json                   # MCP 服务器配置（设置页「MCP 工具」保存；可不存在）
 │   └── llm.json                   # LLM / Embedding 配置（含密钥，已忽略）
@@ -62,6 +66,7 @@
 │   ├── blackboard-backups/        # 每次编辑前的小黑板纯文本备份（自动生成）
 │   ├── calendar.json.migrated     # 旧版单文件日历迁移后的备份
 │   ├── main.json                  # 本次会话（session + 消息，含隐藏的后台事件）
+│   ├── archive/                   # 历史会话归档（开启新会话时自动写入的 main-*.json）
 │   ├── tasks.json                 # 定时任务与执行记录
 │   ├── distill/                   # 对话提炼记录（按时间命名的 JSON，自动生成）
 │   ├── branches/                  # 分叉记录（Markdown，自动生成）
@@ -88,8 +93,13 @@
 | GET  | `/api/chat/status`       | 当前是否有回复在进行（`active` / `turn_id`）                  |
 | GET  | `/api/chat/resume`       | 续接正在进行的 SSE 回复（刷新页面后使用）                     |
 | GET  | `/api/attachments/<id>`  | 读取已上传的聊天附件                                          |
-| GET  | `/api/events`            | 全局事件推送（SSE：自动轮次、分叉完成、后台总结、日历提醒等） |
-| GET  | `/api/friend`            | 朋友名称、用户名称、系统提示词                                |
+| GET  | `/api/events`            | 全局事件推送（SSE：自动轮次、分叉完成、日历提醒等） |
+| GET  | `/api/history/sessions`  | 历史会话列表（读取 `data/archive/`；`?limit=` 控制条数；返回 `id` / `title` / `archived_at` / `message_count` 等） |
+| GET  | `/api/history/sessions/<id>` | 某个历史会话的完整消息（`?include_hidden=1` 时含隐藏消息；只读；找不到返回 404） |
+| POST | `/api/history/sessions/delete` | 删除一个历史会话 `{"id"}`：只删除对应的 `data/archive/` 文件，不影响当前会话 / 提炼记录；找不到返回 404 |
+| POST | `/api/history/sessions/continue` | 把历史会话切换为当前会话 `{"id"}`：当前会话有消息时先归档，然后载入该归档并移出历史列表，返回 `session` / `restored_messages` / `archived_messages` / `backup`；之后可直接调用 `/api/chat` 或 `/api/chat/stream` 继续对话 |
+| GET  | `/api/friend`            | 朋友名称、用户名称、系统提示词（含兼容字段 `send_key`）      |
+| GET  | `/api/system/settings`   | 系统设定（`send_key` / `dynamic_session_title`）             |
 | GET  | `/api/memory/settings`   | 记忆设置（小黑板内容长度）与当前状态                        |
 | GET  | `/api/context/usage`     | 当前主线上下文占用估算（系统提示词/工具/记忆预览/会话/RAG） |
 | GET  | `/api/context/detail`    | 某个上下文条目的详情（`?key=system/memory/tools/conversation/rag`） |
@@ -104,8 +114,9 @@
 | POST | `/api/chat/stop`         | 停止当前正在生成的回复                                        |
 | POST | `/api/chat/retry`        | 重试最后一条没有回应的用户消息 `{"message_id": "..."}`        |
 | POST | `/api/attachments`       | 上传附件（原始二进制，或 JSON `{"name","mime","data"}`）       |
-| POST | `/api/chat/new`          | 点击朋友名称开启新会话：备份旧会话后立即重开，旧会话在后台总结；新会话自动发送查最近事项的提示并返回 `auto_prompt` / `auto_turn_id` |
-| POST | `/api/friend`            | 保存朋友设定 `{"name","user_name","system_prompt","send_key"}` |
+| POST | `/api/chat/new`          | 点击名称右侧的 ＋ 开启新会话：把旧会话备份到 `data/archive/` 后立即重开并清空，不再自动总结，也不主动发送消息或启动回复；新会话等待操作者自己发送第一条消息 |
+| POST | `/api/friend`            | 保存朋友设定 `{"name","user_name","system_prompt"}`（兼容旧调用方传入 `send_key`） |
+| POST | `/api/system/settings`   | 保存系统设定 `{"send_key","dynamic_session_title"}`（可只传其中一个） |
 | POST | `/api/memory/settings`   | 保存记忆设定 `{"blackboard_max_chars"}`（范围 100-20000）     |
 | POST | `/api/context/conversation` | 修改 / 删除本次会话消息 `{"updates":[{"id","content"}],"deletes":[id]}` |
 | POST | `/api/calendar/events`   | 新建日历事项 `{"title","type","date","time","notes","remind_minutes"}`（`type`：`user` / `friend` / `memory` 或自定义分类文本，默认 `user`） |
@@ -157,7 +168,6 @@ SSE 事件（`/api/chat/stream`）：`thinking`、`delta`、`context`、`context
 - `hello`：连接建立
 - `turn_started`：后台事件 / 工具结果触发了新一轮主线，前端刷新历史并续接这条回复
 - `branch_done`：分叉完成并以 tool 结果写回主线
-- `wrapup_done`：旧会话后台收尾总结完成（`ok` / `summary_time` / `memories_saved` / `blackboard_updated` / `error`）
 - `scheduled_task`：定时任务结果已推送到主线
 - `calendar_reminder`：日历提醒已推送到主线
 - `calendar_ack`：用户确认已看到提醒
@@ -168,6 +178,7 @@ SSE 事件（`/api/chat/stream`）：`thinking`、`delta`、`context`、`context
 - 日历：`add_calendar_event`（含 `remind_minutes`）、`list_calendar_events`、`update_calendar_event`、`delete_calendar_event`
 - 记忆：`search_memory`、`save_memory`、`delete_memory`。记忆统一以 `type=memory` 的日历事项存储在这个 agent 自己的日历里；`delete_memory` 接收记忆 ID，描述提示先确认 ID、保存新记忆用 `save_memory` 写入日历
 - 定时任务：`add_scheduled_task`、`list_scheduled_tasks`、`update_scheduled_task`、`delete_scheduled_task`
+- 历史会话（主线和分叉都可只读）：`list_history_sessions` 按时间从新到旧列出 `data/archive/` 的归档摘要；`read_history_session` 按 `id` 读取简洁转录（不含思考与工具过程），支持 `limit` / `offset` 分页。与只读提炼记录的 `read_distill` 不同，它读取的是完整历史会话归档。
 - 主线额外可用（分叉不可用）：`delegate_task`、`ask_user`、`distill`、`read_distill`。主线可以直接使用全部内置工具；`distill` 的调用方通过 `instruction` 传入自己生成的总结正文、用 `content_count` 说明覆盖的原消息条数，工具用 `keep_latest` 保留最后若干条消息，把前面的连续消息作为原内容与提炼结果一起按时间存盘并开启新会话；随后用 `read_distill` 读取最近一次 / 指定时间的提炼结果，或传 `raw=true` 读取原聊天记录。消息 ID 只在程序内部使用，不暴露给模型。
 
 ## [测试看此文档](RUN.md)

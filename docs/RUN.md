@@ -63,5 +63,6 @@ Get-ChildItem code/tests/test_*.py | ForEach-Object { python -u $_.FullName }
 - `test_context_blocks.py` 覆盖「系统提示词 + 本次会话」的拼装与稳定性（记忆不再自动注入）
 - `test_blackboard.py` 覆盖小黑板存储；`test_tools.py` / `test_web.py` 覆盖小黑板工具与接口
 - `test_streaming.py` 覆盖异步分叉与结果回调，`test_scheduler.py` 覆盖定时任务与日历提醒推送
+- `test_history_archive.py` 覆盖历史会话归档读取、继续 / 删除 / 只读 API 与 `list_history_sessions` / `read_history_session` 工具；`test_new_conversation.py` 验证开启新会话不再自动总结或主动发消息
 - `test_mcp.py` 用测试用的本地 stdio / Streamable HTTP 假服务器覆盖 MCP 握手、工具调用、配置脱敏与工具注册；`test_web.py` 覆盖 MCP 设置接口
 - Windows 上如果临时目录不可写，把 `TEMP` / `TMP` 指到项目内的可写目录再跑

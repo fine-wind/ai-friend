@@ -20,10 +20,27 @@ system 只放规则；长期记忆不自动注入 messages，需要时由模型�
 
 - `name`：朋友名称，最多 80 个字符
 - `user_name`：用户自己的名称，最多 80 个字符，默认「用户」；日程过滤和事项标签用它区分并显示用户的事项
-- `send_key`：聊天页发送快捷键，`ctrl+enter`（默认，Enter 换行）或 `enter`（Enter 发送，Shift+Enter 换行）
 - `system_prompt`：系统提示词，不能为空
+- `send_key`：旧版本保存的聊天页发送快捷键，仅作兼容保留；现在以 `config/system.json` 为准，保存时也会同步写入这里
 
 可以在设置页「朋友设定」里修改，保存后立即生效。
+
+## `config/system.json`
+
+系统设定保存在这里（设置页「系统设定」卡片）：
+
+```json
+{
+  "send_key": "ctrl+enter",
+  "dynamic_session_title": true,
+  "updated_at": "2026-12-23T16:00:00"
+}
+```
+
+- `send_key`：聊天页发送快捷键，`ctrl+enter`（默认，Enter 换行）或 `enter`（Enter 发送，Shift+Enter 换行）
+- `dynamic_session_title`：内部开关「是否动态更新会话标题」，布尔值，默认 `true`；开启后当前会话标题根据会话内容自动生成并显示在聊天页左侧，关闭后显示「当前会话」
+- 旧版本只保存在 `config/friend.json` 的 `send_key` 会在首次启动（还没有 `config/system.json` 时）沿用；保存系统设定后写入 `config/system.json`
+- 可以在设置页「系统设定」里修改，保存后立即生效；发送快捷键需要刷新聊天页
 
 ## `config/memory.json`
 
@@ -144,13 +161,13 @@ system 只放规则；长期记忆不自动注入 messages，需要时由模型�
 }
 ```
 
-- 只保存**本次会话**：`distill` 或点击朋友名称开启新会话后 `session.id` 换新
+- 只保存**本次会话**：`distill`、点击名称右侧的 ＋ 开启新会话、或点击历史会话继续对话后 `session.id` 换新
 - 只记录主线对话；支线内部的执行过程不会写进来
 - 用户消息在发送时立即写入，AI 回复在生成完成后写入；刷新页面不会丢已发送的消息
 - 询问消息会额外带 `options`（选项）和 `answered`（是否已回答）；未回答的提问刷新后仍可继续选择
 - 带思考或工具的 AI 消息会带 `steps`（展示步骤：`thinking` / `message` / `tool_call` / `tool_result`），以及 `reasoning` / `reasoning_field`（思考原文，供带 tools 的请求回传）；手工改写消息正文会清掉这些字段
 - `distill` 会把提炼结果和被提炼的原消息保存到 `data/distill/<时间>.json`（`{"提炼": ..., "原内容": [...]}`）并开启新会话，不往 `main.json` 写提炼消息；随后通过 `read_distill` 读取最近一次 / 指定时间的提炼结果或原聊天记录
-- 开启新会话时会先备份当前主线到 `data/archive/`，立即清空 `main.json` 并换新 `session.id`，旧会话在后台复用主线消息前缀（收尾提示词追加在最后，沿用主线工具定义以复用缓存）总结，并按需调用 `save_memory` / `write_blackboard`；总结同样保存到 `data/distill/`。新会话开始后会自动发送查最近事项的提示并开始回复；没有可用 LLM 时不发送。`/new` 不再是特殊命令
+- 开启新会话时只把当前主线备份到 `data/archive/main-<YYYYMMDD-HHMMSS>.json`，立即清空 `main.json` 并换新 `session.id`，**不再自动总结或自动写入记忆 / 小黑板**。新会话开始后保持空白，不会主动发送消息或启动回复；第一条消息由操作者自己发送。`/new` 不再是特殊命令
 - 消息可能带 `turn_id`，用于刷新页面后把“已从历史加载的消息”和“正在续接的 SSE 回复”去重
 - 分叉完成后的分支输出是 `delegate_task` 的工具结果：`hidden: true`、`role: "tool"`、`kind: "branch_result"`，附带原 `tool_call_id`、`tool_name`、`tool_arguments`（以及可选的 `tool_call_reasoning` / 字段名）。拼请求时会补出配对的 assistant `tool_calls`
 - 定时任务结果（`kind=scheduled_task`）和日历提醒（`kind=calendar_reminder`）不是工具，保存为 `role: "user"` 的后台数据；拼请求时包成 `<background_event kind="...">`，`system` 只放规则
@@ -158,6 +175,25 @@ system 只放规则；长期记忆不自动注入 messages，需要时由模型�
 - 日历提醒消息带 `kind=calendar_reminder` 和 `event_id`，是可见的后台提醒；用户确认后
   `/api/history` 里的 `ackable` 变为 `false`
 - 由程序自动维护，手动改完需要重启
+
+## `data/archive/main-<时间>.json`（历史会话归档）
+
+每次开启新会话前，旧会话的完整消息保存为一个独立 JSON：
+
+```json
+{
+  "version": "1.0",
+  "archived_at": "2026-12-23T15:26:44.352522",
+  "messages": [
+    {"id": "...", "timestamp": "...", "role": "user", "content": "..."}
+  ]
+}
+```
+
+- 自动流程不会改写已有归档；同一秒出现第二次归档时文件名追加 `-1`、`-2`；聊天页删除或继续会话时会移除对应归档文件
+- 聊天页头部下方的「历史会话」列表直接扫描这个目录。点击一条会话会调用 `POST /api/history/sessions/continue`：当前会话有消息时先归档，再把选中归档的消息载入 `main.json` 并移出历史列表，随后可直接在当前会话继续发送消息；`GET /api/history/sessions/<id>?include_hidden=1` 仍提供只读详情。列表可收起，每条会话可确认后删除（`POST /api/history/sessions/delete`，只删除对应的归档文件，不影响当前会话 / 提炼记录）
+- 模型可用 `list_history_sessions` 列出归档、`read_history_session` 读取简洁转录（`role` / `content` / `timestamp`，支持 `limit` / `offset` 分页）；归档读取工具主线和分叉都可用，不会修改文件
+- 归档与 `data/distill/` 的提炼记录相互独立；归档标题仍会跳过以旧版固定自动提示开头的用户消息（消息本身仍保留在正文中）
 
 ## `data/calendar/YYYY-MM.json`（日历与提醒）
 

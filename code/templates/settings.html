@@ -455,7 +455,7 @@
                 <span class="card-icon" aria-hidden="true">🧑</span>
                 <span class="card-heading">
                     <span class="card-title">朋友设定</span>
-                    <span class="card-desc">名称、提示词与发送快捷键</span>
+                    <span class="card-desc">名称、用户名称与系统提示词</span>
                 </span>
                 <span class="card-meta">
                     <span class="card-summary muted" id="friendCardSummary">未设置</span>
@@ -477,15 +477,6 @@
                 </div>
 
                 <div class="field">
-                    <label for="sendKey">发送消息快捷键</label>
-                    <select id="sendKey">
-                        <option value="ctrl+enter">Ctrl+Enter 发送，Enter 换行（默认）</option>
-                        <option value="enter">Enter 发送，Shift+Enter 换行</option>
-                    </select>
-                    <p class="hint">控制聊天页输入框的发送方式，保存后刷新聊天页生效。</p>
-                </div>
-
-                <div class="field">
                     <label for="friendPrompt">系统提示词</label>
                     <textarea id="friendPrompt" rows="12" maxlength="20000" placeholder="描述这位朋友的性格、说话方式和行为原则..."></textarea>
                 </div>
@@ -495,6 +486,46 @@
                 </div>
 
                 <div class="status" id="friendStatus" hidden></div>
+            </div>
+        </div>
+
+        <div class="card collapsed">
+            <button class="card-header" type="button" aria-expanded="false" aria-controls="systemBody">
+                <span class="card-icon" aria-hidden="true">🛠️</span>
+                <span class="card-heading">
+                    <span class="card-title">系统设定</span>
+                    <span class="card-desc">发送消息快捷键与内部开关</span>
+                </span>
+                <span class="card-meta">
+                    <span class="card-summary muted" id="systemCardSummary">未设置</span>
+                    <span class="chevron" aria-hidden="true">▾</span>
+                </span>
+            </button>
+            <div class="card-body" id="systemBody">
+                <p class="hint" style="margin-bottom: 18px;">聊天页的发送方式与程序内部开关，保存后立即生效。</p>
+
+                <div class="field">
+                    <label for="sendKey">发送消息快捷键</label>
+                    <select id="sendKey">
+                        <option value="ctrl+enter">Ctrl+Enter 发送，Enter 换行（默认）</option>
+                        <option value="enter">Enter 发送，Shift+Enter 换行</option>
+                    </select>
+                    <p class="hint">控制聊天页输入框的发送方式，保存后刷新聊天页生效。</p>
+                </div>
+
+                <div class="field">
+                    <label class="checkbox">
+                        <input type="checkbox" id="dynamicSessionTitle" checked>
+                        是否动态更新会话标题
+                    </label>
+                    <p class="hint">内部开关：开启后，根据当前会话内容自动更新左侧的会话标题；关闭后当前会话仍显示「当前会话」。</p>
+                </div>
+
+                <div class="actions">
+                    <button class="btn primary" id="saveSystemBtn" type="button">保存系统设定</button>
+                </div>
+
+                <div class="status" id="systemStatus" hidden></div>
             </div>
         </div>
 
@@ -796,9 +827,13 @@
         const friendNameInput = document.getElementById('friendName');
         const userNameInput = document.getElementById('userName');
         const sendKeySelect = document.getElementById('sendKey');
+        const dynamicSessionTitleCheckbox = document.getElementById('dynamicSessionTitle');
         const friendPromptInput = document.getElementById('friendPrompt');
         const friendStatusBox = document.getElementById('friendStatus');
         const saveFriendBtn = document.getElementById('saveFriendBtn');
+        const systemStatusBox = document.getElementById('systemStatus');
+        const saveSystemBtn = document.getElementById('saveSystemBtn');
+        const systemCardSummary = document.getElementById('systemCardSummary');
         const blackboardMaxCharsInput = document.getElementById('blackboardMaxChars');
         const memoryStatusBox = document.getElementById('memoryStatus');
         const memoryStatusHint = document.getElementById('memoryStatusHint');
@@ -1105,8 +1140,8 @@
 
         function renderFriendSummary(data = {}) {
             const name = data.name || '未命名';
-            const sendKey = data.send_key === 'enter' ? 'Enter 发送' : 'Ctrl+Enter 发送';
-            setCardSummary(friendCardSummary, `${name} · ${sendKey}`, !data.name);
+            const userName = data.user_name || '用户';
+            setCardSummary(friendCardSummary, `${name} · ${userName}`, !data.name);
         }
 
         async function loadFriend() {
@@ -1114,7 +1149,6 @@
                 const data = await requestJson('/api/friend');
                 friendNameInput.value = data.name || '';
                 userNameInput.value = data.user_name || '';
-                sendKeySelect.value = data.send_key || 'ctrl+enter';
                 friendPromptInput.value = data.system_prompt || '';
                 renderFriendSummary(data);
             } catch (error) {
@@ -1142,8 +1176,7 @@
                     body: JSON.stringify({
                         name,
                         user_name: userName,
-                        system_prompt: systemPrompt,
-                        send_key: sendKeySelect.value
+                        system_prompt: systemPrompt
                     })
                 });
                 if (!data.success) {
@@ -1151,13 +1184,68 @@
                 }
                 friendNameInput.value = data.name || name;
                 userNameInput.value = data.user_name || '';
-                sendKeySelect.value = data.send_key || 'ctrl+enter';
                 renderFriendSummary(data);
                 setFriendStatus('朋友设定已保存。', 'success');
             } catch (error) {
                 setFriendStatus(`保存朋友设定失败：${error.message}`, 'error');
             } finally {
                 saveFriendBtn.disabled = false;
+            }
+        }
+
+        function setSystemStatus(message, type = 'info') {
+            systemStatusBox.hidden = false;
+            systemStatusBox.className = `status ${type}`;
+            systemStatusBox.textContent = message;
+        }
+
+        function clearSystemStatus() {
+            systemStatusBox.hidden = true;
+            systemStatusBox.textContent = '';
+        }
+
+        function renderSystemSummary(data = {}) {
+            const sendKey = data.send_key === 'enter' ? 'Enter 发送' : 'Ctrl+Enter 发送';
+            const titleState = data.dynamic_session_title === false ? '标题不自动更新' : '动态更新标题';
+            setCardSummary(systemCardSummary, `${sendKey} · ${titleState}`);
+        }
+
+        async function loadSystemSettings() {
+            try {
+                const data = await requestJson('/api/system/settings');
+                sendKeySelect.value = data.send_key || 'ctrl+enter';
+                dynamicSessionTitleCheckbox.checked = data.dynamic_session_title !== false;
+                renderSystemSummary(data);
+            } catch (error) {
+                setCardSummary(systemCardSummary, '读取失败', true);
+                setSystemStatus(`加载系统设定失败：${error.message}`, 'error');
+            }
+        }
+
+        async function saveSystemSettings() {
+            clearSystemStatus();
+            saveSystemBtn.disabled = true;
+            setSystemStatus('正在保存系统设定...', 'info');
+            try {
+                const data = await requestJson('/api/system/settings', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        send_key: sendKeySelect.value,
+                        dynamic_session_title: dynamicSessionTitleCheckbox.checked
+                    })
+                });
+                if (!data.success) {
+                    throw new Error(data.error || '保存失败');
+                }
+                sendKeySelect.value = data.send_key || 'ctrl+enter';
+                dynamicSessionTitleCheckbox.checked = data.dynamic_session_title !== false;
+                renderSystemSummary(data);
+                setSystemStatus('系统设定已保存。', 'success');
+            } catch (error) {
+                setSystemStatus(`保存系统设定失败：${error.message}`, 'error');
+            } finally {
+                saveSystemBtn.disabled = false;
             }
         }
 
@@ -1919,6 +2007,7 @@
         clearBtn.addEventListener('click', clearConfig);
 
         saveFriendBtn.addEventListener('click', saveFriend);
+        saveSystemBtn.addEventListener('click', saveSystemSettings);
 
         saveMemoryBtn.addEventListener('click', saveMemorySettings);
 
@@ -1942,6 +2031,7 @@
         setupCollapsibleCards();
         loadConfig();
         loadFriend();
+        loadSystemSettings();
         loadMemorySettings();
         loadRagStatus();
         loadMcpState();

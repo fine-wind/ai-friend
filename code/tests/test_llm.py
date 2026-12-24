@@ -477,7 +477,10 @@ class LLMAdapterTestCase(unittest.TestCase):
                     self.assertIsNone(find_available_local_model(backend="auto"))
 
     def test_openai_compatible_requires_complete_config(self):
-        self.assertIsNone(find_available_local_model(backend="openai", model="m"))
+        clean_env = {k: v for k, v in os.environ.items() if not k.startswith("AIFRIEND_")}
+        with patch.dict(os.environ, clean_env, clear=True):
+            with patch("code.models.llm_adapter.load_env_file"):
+                self.assertIsNone(find_available_local_model(backend="openai", model="m"))
         adapter = OpenAICompatibleAdapter("", self.base, "")
         self.assertFalse(adapter.can_use())
 
