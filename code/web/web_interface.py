@@ -21,6 +21,7 @@ Web 交互界面 - 提供网页聊天、SSE 流式对话与设置页面
     GET  /api/chat/status      当前是否有回复在进行
     GET  /api/chat/queue       查看后端待发送队列
     POST /api/chat/queue/discard  丢弃一条或全部待发送消息
+    POST /api/chat/queue/hold     设置/取消一条消息的编辑保留（暂停排空）
     GET  /api/chat/resume      续接正在进行的 SSE 回复（刷新页面后使用）
     GET  /api/events           全局事件推送（分叉完成、日历提醒、自动轮次）
     GET  /api/friend           当前朋友的名称与系统提示词
@@ -556,6 +557,7 @@ def enqueue_pending_message(
         "message": message,
         "attachments": list(attachments or []),
         "created_at": datetime.now().isoformat(),
+        "held": False,
     }
     with runtime.pending_lock:
         runtime.pending.append(item)
@@ -567,6 +569,24 @@ def pop_pending_message(runtime: "ChatSession") -> Optional[Dict[str, Any]]:
         if runtime.pending:
             return runtime.pending.pop(0)
     return None
+
+
+def set_pending_message_hold(
+    runtime: "ChatSession",
+    queue_id: str,
+    held: bool,
+) -> list[Dict[str, Any]]:
+    """设置/取消某条待发送消息的「编辑保留」标记，返回剩余队列。
+
+    被保留（held）的队首消息会暂停自动排空：前端正在编辑它时，
+    后端不会把它按原文自动发出去；标记存在服务端，页面关闭也不丢。
+    """
+    with runtime.pending_lock:
+        for item in runtime.pending:
+            if item.get("id") == queue_id:
+                item["held"] = bool(held)
+                break
+        return [dict(item) for item in runtime.pending]
 
 
 def discard_pending_message(
@@ -592,22 +612,29 @@ def pending_queue_payload(runtime: "ChatSession") -> list[Dict[str, Any]]:
                 "message": item.get("message"),
                 "attachments": item.get("attachments") or [],
                 "created_at": item.get("created_at"),
+                "held": bool(item.get("held")),
             }
             for item in runtime.pending
         ]
 
 
 def drain_pending_queue(runtime: "ChatSession") -> None:
-    """当前轮次结束后调用：队列里还有消息就自动开启下一轮。"""
+    """当前轮次结束后调用：队列里还有消息就自动开启下一轮。
+
+    队首消息处于「编辑保留」（held）状态时暂停排空，等前端
+    保存/取消编辑后再继续，避免编辑中的消息被按原文抢先发出。
+    """
     try:
         friend = runtime.friend
     except Exception:
         return
     if friend is None or friend.llm_adapter is None:
         return
-    item = pop_pending_message(runtime)
-    if item is None:
-        return
+    with runtime.pending_lock:
+        head = runtime.pending[0] if runtime.pending else None
+        if head is None or head.get("held"):
+            return
+        item = runtime.pending.pop(0)
     turn = start_chat_turn(
         friend,
         str(item.get("message") or ""),
@@ -1854,6 +1881,29 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
             return
         queue_id = str(data.get("queue_id") or "").strip() or None
         remaining = discard_pending_message(runtime, queue_id)
+        self._send_json({
+            "success": True,
+            "session_id": runtime.id,
+            "items": remaining,
+        })
+
+    def _handle_chat_queue_hold(self, data: Optional[Dict[str, Any]] = None) -> None:
+        """``POST /api/chat/queue/hold``：设置/取消某条消息的编辑保留标记。"""
+        data = data or {}
+        requested_session = self._request_session_id(data)
+        runtime = _get_session_runtime(requested_session)
+        if runtime is None:
+            self._send_session_not_found(requested_session)
+            return
+        queue_id = str(data.get("queue_id") or "").strip()
+        if not queue_id:
+            self._send_json({"success": False, "error": "缺少 queue_id"}, status=400)
+            return
+        held = bool(data.get("held"))
+        remaining = set_pending_message_hold(runtime, queue_id, held)
+        if not held and not _current_turn_is_active(runtime.id):
+            # 取消保留后队列可能处于暂停状态：后端空闲就立刻恢复排空
+            drain_pending_queue(runtime)
         self._send_json({
             "success": True,
             "session_id": runtime.id,
@@ -3261,6 +3311,10 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/chat/queue/discard":
             self._handle_chat_queue_discard(data)
+            return
+
+        if path == "/api/chat/queue/hold":
+            self._handle_chat_queue_hold(data)
             return
 
         if path == "/api/chat/stream":

@@ -2600,9 +2600,15 @@
                     `<span class="queue-attachment">📎 ${escapeHtml(item.name || '附件')}</span>`
                 ))
                 .join('');
-            queueHint.textContent = isAiTyping
-                ? '点击「发送」立即插话，否则当前回复结束后自动发送'
-                : '后端空闲，马上会发送';
+            if (first && first.held) {
+                // 刷新页面等场景：后端仍保留着编辑中的消息，队列处于暂停状态
+                queueHint.textContent =
+                    '这条消息保留编辑中（队列已暂停），点「编辑」继续修改，或点「发送」直接发出';
+            } else {
+                queueHint.textContent = isAiTyping
+                    ? '点击「发送」立即插话，否则当前回复结束后自动发送'
+                    : '后端空闲，马上会发送';
+            }
             queueSendBtn.disabled = false;
         }
 
@@ -2664,6 +2670,24 @@
             }
         }
 
+        async function setQueueHold(queueId, held) {
+            if (!queueId) return;
+            try {
+                const response = await fetch('/api/chat/queue/hold', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ queue_id: queueId, held }),
+                });
+                if (response.ok) {
+                    const data = await response.json().catch(() => ({}));
+                    if (Array.isArray(data.items)) backendQueue = data.items;
+                }
+            } catch (error) {
+                console.error('设置待发送消息保留状态失败:', error);
+            }
+            renderQueue();
+        }
+
         function startEditingQueued() {
             const first = backendQueue[0];
             if (!first) return;
@@ -2683,6 +2707,8 @@
                 queueInput.value.length,
                 queueInput.value.length
             );
+            // 通知后端保留这条消息：编辑期间暂停队列自动排空
+            void setQueueHold(first.id, true);
         }
 
         async function saveQueuedEdit() {
@@ -2721,6 +2747,9 @@
                     text: backup.text,
                     attachments: backup.attachments,
                 });
+            } else if (backup && backup.id) {
+                // 没改内容：取消后端的编辑保留，队列继续
+                await setQueueHold(backup.id, false);
             }
         }
 

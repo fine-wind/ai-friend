@@ -811,6 +811,85 @@ class WebAPITestCase(unittest.TestCase):
         self.assertIn("done", third_result["body"])
         web_interface._friend.llm_adapter = None
 
+    def test_queue_hold_pauses_auto_send(self):
+        adapter = SlowAdapter()
+        web_interface._friend.llm_adapter = adapter
+        first_result = {}
+
+        def consume_first():
+            request = urllib.request.Request(
+                self.base + "/api/chat/stream",
+                data=json.dumps({"message": "第一句"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(request, timeout=10) as response:
+                first_result["body"] = response.read().decode("utf-8")
+
+        first_thread = threading.Thread(target=consume_first)
+        first_thread.start()
+        self.assertTrue(adapter.started.wait(5))
+
+        # 回复进行中排队两条消息
+        for message in ("甲消息", "乙消息"):
+            status, data = self._post("/api/chat/stream", {"message": message})
+            self.assertEqual(status, 200)
+            self.assertTrue(data["queued"])
+
+        status, data = self._get_json("/api/chat/queue")
+        self.assertEqual(len(data["items"]), 2)
+        first_item_id = data["items"][0]["id"]
+        self.assertFalse(data["items"][0]["held"])
+
+        # 缺少 queue_id 直接报错
+        status, data = self._post("/api/chat/queue/hold", {"held": True})
+        self.assertEqual(status, 400)
+
+        # 队首进入编辑保留
+        status, data = self._post(
+            "/api/chat/queue/hold", {"queue_id": first_item_id, "held": True}
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(data["items"][0]["held"])
+
+        adapter.release.set()
+        first_thread.join(timeout=10)
+
+        # 第一轮结束后队列因 held 暂停：不开新轮次、消息不丢
+        time.sleep(0.5)
+        status, data = self._get_json("/api/chat/status")
+        self.assertFalse(data["active"])
+        status, data = self._get_json("/api/chat/queue")
+        self.assertEqual(len(data["items"]), 2)
+        contents = [
+            entry.get("content")
+            for entry in web_interface._friend.memory.get_visible_history(0)
+        ]
+        self.assertNotIn("甲消息", contents)
+
+        # 取消保留：后端空闲时立刻恢复排空，两条消息依次发出
+        status, data = self._post(
+            "/api/chat/queue/hold", {"queue_id": first_item_id, "held": False}
+        )
+        self.assertEqual(status, 200)
+
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            status, data = self._get_json("/api/chat/status")
+            _, queue_data = self._get_json("/api/chat/queue")
+            if not data["active"] and not queue_data["items"]:
+                break
+            time.sleep(0.05)
+        self.assertFalse(data["active"])
+        self.assertEqual(queue_data["items"], [])
+        contents = [
+            entry.get("content")
+            for entry in web_interface._friend.memory.get_visible_history(0)
+        ]
+        self.assertIn("甲消息", contents)
+        self.assertIn("乙消息", contents)
+        web_interface._friend.llm_adapter = None
+
     def test_main_session_persists_across_runtime_reset(self):
         status, answer = self._post(
             "/api/chat",
