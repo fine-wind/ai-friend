@@ -27,7 +27,7 @@ messages = [
 - **知识库是软删除**：`data/knowledge_catalog.json` 保存稳定 ID 和 `deleted_at`；删除只写标记，原文件保留。所有列表/读取/修改/索引/检索都排除已删除文档，只有知识库页面的回收站可以查看和恢复。
 - `config/memory.json` 的 `blackboard_max_chars` 控制小黑板内容最大长度（默认 4000 字，范围 100-20000）；主线和分叉都不会自动注入记忆。
 - 消息里有 `hidden=true` 的程序内部事件：分叉结果（`role=tool`）、定时任务结果（user 后台数据），以及旧版本残留的自动轮次触发词。它们会进入模型上下文；`GET /api/history` 默认过滤，聊天页请求 `include_hidden=1` 后，分叉结果按 `tool_call_id` 汇入原工具折叠块，定时任务结果按后台消息展示；旧 `auto_trigger` 不在页面显示。
-- **提炼（distill）**：消息 ID 只在程序内部使用，不进入模型请求或回复正文。`distill` 中，主线模型自己生成总结正文，通过 `instruction` 传入，并用 `content_count` 说明覆盖了多少条原消息；工具用 `keep_latest` 指定主线历史最后面保留多少条消息（默认 4），把前面的连续消息作为原内容，和提炼结果一起按时间保存到 `data/distill/<时间>.json`，把被压缩的前缀归档为**历史层级 2**，旧历史层级全部 +1，主会话（层级恒为 1）只保留最后 `keep_latest` 条消息——不会新建会话。随后主线必须调用 `read_distill` 读取最近一次提炼结果；需要某一次时传 `time`，需要原聊天记录时再传 `raw=true`。
+- **提炼（distill）**：消息 ID 只在程序内部使用，不进入模型请求或回复正文。`distill` 中，主线模型自己生成总结正文，通过 `instruction` 传入，并用 `content_count` 说明覆盖了多少条原消息；工具用 `keep_latest` 指定主线历史最后面保留多少条消息（默认 4），把前面的连续消息作为原内容，和提炼结果一起按时间保存到 `data/distill/<时间>.json`，把被压缩的前缀归档为**历史层级 2**，旧历史层级全部 +1，并在主会话（层级恒为 1）里用一条带来源记录的压缩摘要消息（`kind=distill_summary`）代替前缀，后面保留最后 `keep_latest` 条消息——不会新建会话；页面可展开摘要逐层查看被压缩的原对话。随后主线必须调用 `read_distill` 读取最近一次提炼结果；需要某一次时传 `time`，需要原聊天记录时再传 `raw=true`。
 
 ## 本次会话（唯一主会话 + 会话层级）
 
@@ -48,9 +48,9 @@ messages = [
 
 ### 对话提炼（distill）
 
-`distill` 把主线历史前面的一段连续消息提炼成总结，压缩主会话，把被压缩的前缀归档到历史层级 2 并把所有旧历史层级 +1：
+`distill` 把主线历史前面的一段连续消息提炼成总结，压缩主会话，把被压缩的前缀归档到历史层级 2 并把所有旧历史层级 +1；原消息被替换成一条有来源记录的**压缩摘要**：
 
-- `keep_latest` 指定最后留多少条消息不提炼（默认 4）；这些消息留在主会话里，前面的连续消息作为原内容。
+- `keep_latest` 指定最后留多少条消息不提炼（默认 4）；这些消息留在主会话里，前面的连续消息作为原内容。压缩后主会话消息为 `[压缩摘要, ...最后 keep_latest 条原消息]`，摘要代替被压缩的原消息，不会丢下「这里曾经压缩过什么」的线索。
 - 提炼结果与原内容保存到 `data/distill/<YYYYMMDD-HHMMSS>.json`，同一秒重复时追加 `-1`、`-2`：
 
 ```json
@@ -59,15 +59,24 @@ messages = [
   "原内容": [
     {"id": "b", "role": "user", "content": "..."},
     {"id": "c", "role": "ai", "content": "..."}
-  ]
+  ],
+  "level": 2,
+  "session_id": "main",
+  "summary_message_id": "summary-id",
+  "source_message_ids": ["b", "c"],
+  "source_count": 2,
+  "source_start": 0,
+  "source_end": 1,
+  "archived_session_id": "main-20261216-110308"
 }
 ```
 
-- 保存后在同一把锁内：`advance_levels()` 把旧历史层级 +1，把被压缩的前缀 `archive_session(..., level=2)` 成新的历史会话（`archived_session_id`），再把主会话消息替换为最后 `keep_latest` 条；`session_id` 始终是 `main`，`memory_session_id` 不变，不新建会话。总结本身不写进会话消息表。提炼记录里 `level` 为对应的历史层级 2。
-- 工具返回 `level`（主会话 1）、`history_level`（2）、`archived_session_id`、`shifted_sessions` 与 `session`（含 `level`）；`read_distill` 的结果带记录的 `level`。
+- 保存后在同一把锁内：`advance_levels()` 把旧历史层级 +1；把被压缩的前缀 `archive_session(..., level=2)` 成新的历史会话（`archived_session_id`）并补写进提炼记录；再在主会话里写入一条 `role=ai`、`kind=distill_summary` 的摘要消息（id 为 `summary_message_id`，`content` 为 `instruction`），其 `distill` 元数据记录 `time`（提炼记录时间）、`source_ids`（被压缩的原消息 id 列表，对应 `原内容`）、`source_count` / `content_count`、`archived_session_id` 与 `level`；最后把主会话替换为 `[摘要, ...最后 keep_latest 条]`。`session_id` 始终是 `main`，`memory_session_id` 不变，不新建会话。提炼记录里 `level` 为对应的历史层级 2。
+- 工具返回 `level`（主会话 1）、`history_level`（2）、`archived_session_id`、`shifted_sessions`、`summary_recorded`、`remaining_messages`（保留的尾部原消息数）、`history_messages`（摘要 + 尾部的总条数）与 `session`（含 `level`）；`read_distill` 的结果带记录的 `level`。消息 id 与来源 id 只在程序内部记录，不返回给模型。
 - 工具返回保存时间（如 `20261216-110308`），模型随后必须调用 `read_distill`（不传参数）读取最近一次提炼结果，再继续回复。
 - `read_distill` 的三个用法：不传 `time` 读最近一次结果；传 `time` 读某一次结果；再传 `raw=true` 读那次提炼的原聊天记录。指定时间不存在时返回错误和可用时间。
-- 提炼是在模型工具循环中同步执行的；当前这一轮请求仍保留原有工具循环上下文，下一次请求和下一轮对话使用压缩后的主会话消息（同一 `main`，主会话层级仍为 1）。
+- 提炼是在模型工具循环中同步执行的；当前这一轮请求仍保留原有工具循环上下文，下一次请求和下一轮对话使用压缩后的主会话消息（同一 `main`，主会话层级仍为 1）：模型会看到压缩摘要，请求里给摘要加上「此前对话的压缩摘要，由 N 条原消息压缩而成」前缀，被压缩的原文不再逐条发给模型。多次压缩时，较早的摘要消息本身作为原消息被再次压缩，来源链可以嵌套追溯。
+- 聊天页刷新或 `done(history_changed=true)` 后把 `kind=distill_summary` 渲染成「压缩摘要」卡片：默认折叠（摘要预览 +「由 N 条对话压缩而成」）；展开显示完整摘要，并按 `distill.time` 调 `GET /api/distill/<time>` 懒加载 `原内容`，逐条显示被压缩的原文（角色、时间、内容、附件名）。嵌套摘要卡片可继续展开更早的原对话。
 
 ## 聊天页的主线步骤展示
 
@@ -81,12 +90,14 @@ messages = [
 ...
 ```
 
-- **主线回复不折叠**，始终直接显示；折叠的是思考（单独的 `<details>`）和工具部分。
+- **主线回复不折叠**，始终直接显示；折叠的是思考（单独的 `<details>`）、工具部分、后台消息和压缩摘要。
+- 聊天页所有动态折叠块（思考、工具调用组、后台消息、压缩摘要）展开后，底部都有「收起」按钮：读到长内容末尾可直接从下方收起并把焦点 / 视野带回顶部标题；顶部 `summary` 仍可正常展开 / 收起，所以上下两侧都能收起。
 - 连续的 `tool_call` / `tool_result` 放进同一个 `<details class="tool-group">`，标题类似「工具调用 · 分叉（delegate_task）」/「工具调用 · 提炼（distill）」，默认折叠；展开后能看到工具参数和工具返回结果。
 - 分叉完成的输出就是 `delegate_task` 的工具返回结果：以 `role=tool`、`kind=branch_result`、带原 `tool_call_id` 的隐藏消息写进 SQLite 的当前会话消息。页面按 `tool_call_id` 把这段输出填进对应的工具调用项；当次同步的「已受理」回执不进入 steps，也不显示为工具结果。旧数据里按 `task_id` 关联的分支结果也会替换原来的「已受理」回执。
 - 后台非工具事件（定时任务结果、日历提醒）按后台消息展示；旧版本的自动轮次触发词不再展示。
 - 思考来自模型的 `reasoning_content` / `reasoning` 字段，也兼容 `content` 数组里的 thinking 分片；思考、工具调用和工具结果的原文都保留在 SQLite 的会话消息里，刷新页面后仍能展开查看。
 - 思考内容不删除、不分页截断：展开区域显示完整原文并自动换行，不使用横向滚动。折叠标题「思考 ·」后在单行内按段预览，一段放不下时从最左侧开始显示下一段。
+- **压缩摘要卡片**：默认折叠，标题行显示「压缩摘要」、来源数量、摘要预览和「点击展开原文」；展开后显示完整摘要和「被压缩的原对话（N 条）」。原对话按需请求 `/api/distill/<time>`，不把大段原文塞进 `/api/history`；加载失败时显示错误和「重试」。较早的摘要被再次压缩时，原文列表里嵌套一张更早的摘要卡片，可以继续展开。
 - `tool_start` 实时追加工具调用；工具的正式结果由后台写回历史，页面在 `branch_done` / `turn_started` 后刷新历史时补进对应工具组。`ask_user` 的问题和选项直接可见，`ask_user` 工具调用本身放在工具折叠块里。
 - `steps` 只用于页面展示，不会作为消息发给模型；AI 消息的 `content` 仍是模型回复正文，供本次会话上下文使用。
 - 思考原文另存为 `reasoning` / `reasoning_field`。请求携带 tools 时按原字段回传给模型，因为 DeepSeek 等思考模型要求工具调用后续请求完整回传 `reasoning_content`；分叉上下文也保留这份字段。
@@ -173,7 +184,7 @@ AI 朋友可以作为 MCP 客户端连接外部服务器，把对方的 tools �
 - 发送按钮在输入框为空时变为停止键；输入框有内容时变为发送键（发送后进入待发送）；旁边也会显示独立的停止键，随时可以停止推理（`POST /api/chat/stop`）
 - 停止时已经生成的部分回复和思考会保存到历史，并标记为 `interrupted`；页面显示「已停止生成」
 - 模型没有回应（报错、空回复或连接中断）时，错误提示旁提供「重试」按钮；重试不会重复写入用户消息（`POST /api/chat/retry`）
-- 只有错误明确说明后端不接受 `tools` 参数、且本轮还没产出任何内容（思考 / 正文 / 工具调用）时，才会降级为不带工具的普通对话；超时、断线、限流、鉴权失败等仍按模型错误提示并可重试。生成回复的等待超时默认 300 秒，可用 `AIFRIEND_GENERATE_TIMEOUT` 调整
+- 只有错误明确说明后端不接受 `tools` 参数、且本轮还没产出任何内容（思考 / 正文 / 工具调用）时，才会降级为不带工具的普通对话；超时、断线、限流、鉴权失败等仍按模型错误提示并可重试。生成回复的等待超时默认 300 秒，可在设置页「LLM 后端」调整为 1-3600 秒（保存到 `config/llm.json` 的 `generate_timeout`，优先于 `AIFRIEND_GENERATE_TIMEOUT`）
 - 后端收到新的聊天请求时，如果上一轮仍在进行，会先取消旧轮次再开始新轮次
 
 ## 多模态附件

@@ -37,6 +37,7 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from ..core.cancellation import GenerationCancelled
 from ..core.llm_settings import (
+    DEFAULT_GENERATE_TIMEOUT,
     DEFAULT_THINKING_LEVEL,
     THINKING_EFFORT_LEVELS,
     coerce_bool,
@@ -45,7 +46,7 @@ from ..core.llm_settings import (
 from ..core.logging_utils import elapsed_ms, get_logger, preview
 
 CONNECT_TIMEOUT = 2.0      # 探测本地服务超时（秒）
-GENERATE_TIMEOUT = 300.0   # 生成回复的默认等待超时（秒），可用 AIFRIEND_GENERATE_TIMEOUT 覆盖
+GENERATE_TIMEOUT = float(DEFAULT_GENERATE_TIMEOUT)  # 未配置时的默认等待超时（秒）
 LIST_TIMEOUT = 10.0        # 设置页获取模型列表超时（秒）
 EMBED_TIMEOUT = 60.0       # Embedding 请求超时（秒）
 CONTEXT_WINDOW_TTL = 30.0  # 上下文窗口缓存时间（秒）
@@ -166,7 +167,7 @@ def _positive_float(value: Any) -> Optional[float]:
 
 
 def get_generate_timeout() -> float:
-    """生成回复的等待超时（秒）：环境变量 AIFRIEND_GENERATE_TIMEOUT 优先。"""
+    """环境变量 / 默认的生成等待超时；设置页保存的值由适配器显式传入并优先。"""
     number = _positive_float(_env("AIFRIEND_GENERATE_TIMEOUT"))
     return number if number is not None else GENERATE_TIMEOUT
 
@@ -634,6 +635,7 @@ def _stream_openai_chat(
     temperature: float = 0.7,
     max_tokens: Optional[int] = None,
     reasoning_effort: Optional[str] = None,
+    generate_timeout: Optional[float] = None,
     cancel_event: Optional[Any] = None,
 ) -> Iterator[Dict[str, Any]]:
     """调用 OpenAI 兼容的流式对话接口，产出 reasoning / text / tool_calls 事件
@@ -684,7 +686,11 @@ def _stream_openai_chat(
         _endpoint(base_url, "/v1/chat/completions"),
         payload,
         _auth_headers(api_key),
-        get_generate_timeout(),
+        (
+            generate_timeout
+            if generate_timeout is not None
+            else get_generate_timeout()
+        ),
         cancel_event=cancel_event,
     ):
         if cancel_event is not None and cancel_event.is_set():
@@ -1025,12 +1031,15 @@ class LLMAdapter(ABC):
         *,
         thinking_enabled: Any = True,
         thinking_level: Any = DEFAULT_THINKING_LEVEL,
+        generate_timeout: Optional[float] = None,
     ):
         self.model_path = model_path
         self.max_tokens = _resolve_max_tokens(max_tokens)
         self.temperature = temperature
         self.thinking_enabled = coerce_bool(thinking_enabled, True)
         self.thinking_level = normalize_thinking_level(thinking_level)
+        # 设置页保存的值优先；None 表示沿用环境变量 / 默认值。
+        self.generate_timeout = _positive_float(generate_timeout)
         self._context_window: Optional[int] = None
         self._context_window_at = 0.0
         self._context_window_error_logged = False
@@ -1042,6 +1051,12 @@ class LLMAdapter(ABC):
         if self.thinking_level in THINKING_EFFORT_LEVELS:
             return self.thinking_level
         return None
+
+    def resolve_generate_timeout(self) -> float:
+        """本次生成请求实际使用的响应等待秒数。"""
+        if self.generate_timeout is not None:
+            return self.generate_timeout
+        return get_generate_timeout()
 
     @abstractmethod
     def generate(self, prompt: str, history: Optional[List[Dict]] = None) -> str:
@@ -1123,6 +1138,7 @@ class LLMAdapter(ABC):
             "thinking_enabled": self.thinking_enabled,
             "thinking_level": self.thinking_level,
             "reasoning_effort": self.reasoning_effort(),
+            "generate_timeout": self.resolve_generate_timeout(),
         }
 
 
@@ -1139,12 +1155,14 @@ class OllamaAdapter(LLMAdapter):
         max_tokens: Optional[int] = None,
         thinking_enabled: Any = True,
         thinking_level: Any = DEFAULT_THINKING_LEVEL,
+        generate_timeout: Optional[float] = None,
     ):
         super().__init__(
             model_path or "",
             max_tokens=max_tokens,
             thinking_enabled=thinking_enabled,
             thinking_level=thinking_level,
+            generate_timeout=generate_timeout,
         )
         self.url = (url or _env("AIFRIEND_OLLAMA_URL", DEFAULT_OLLAMA_URL) or "").rstrip("/")
         self._explicit_model = bool(model_path)
@@ -1224,7 +1242,7 @@ class OllamaAdapter(LLMAdapter):
             f"{self.url}/api/chat",
             method="POST",
             payload=payload,
-            timeout=get_generate_timeout(),
+            timeout=self.resolve_generate_timeout(),
         )
         content = data.get("message", {}).get("content", "") if isinstance(data, dict) else ""
         if not content:
@@ -1247,6 +1265,7 @@ class OllamaAdapter(LLMAdapter):
             tools,
             temperature=self.temperature,
             reasoning_effort=self.reasoning_effort(),
+            generate_timeout=self.resolve_generate_timeout(),
             cancel_event=cancel_event,
         )
 
@@ -1267,12 +1286,14 @@ class LMStudioAdapter(LLMAdapter):
         max_tokens: Optional[int] = None,
         thinking_enabled: Any = True,
         thinking_level: Any = DEFAULT_THINKING_LEVEL,
+        generate_timeout: Optional[float] = None,
     ):
         super().__init__(
             model_path or "",
             max_tokens=max_tokens,
             thinking_enabled=thinking_enabled,
             thinking_level=thinking_level,
+            generate_timeout=generate_timeout,
         )
         self.url = (url or _env("AIFRIEND_LMSTUDIO_URL", DEFAULT_LMSTUDIO_URL) or "").rstrip("/")
         self._explicit_model = bool(model_path)
@@ -1346,7 +1367,7 @@ class LMStudioAdapter(LLMAdapter):
                     else {}
                 ),
             },
-            timeout=get_generate_timeout(),
+            timeout=self.resolve_generate_timeout(),
         )
         try:
             return data["choices"][0]["message"]["content"]
@@ -1369,6 +1390,7 @@ class LMStudioAdapter(LLMAdapter):
             temperature=self.temperature,
             max_tokens=self.max_tokens,
             reasoning_effort=self.reasoning_effort(),
+            generate_timeout=self.resolve_generate_timeout(),
             cancel_event=cancel_event,
         )
 
@@ -1393,12 +1415,14 @@ class OpenAICompatibleAdapter(LLMAdapter):
         max_tokens: Optional[int] = None,
         thinking_enabled: Any = True,
         thinking_level: Any = DEFAULT_THINKING_LEVEL,
+        generate_timeout: Optional[float] = None,
     ):
         super().__init__(
             model_path,
             max_tokens=max_tokens,
             thinking_enabled=thinking_enabled,
             thinking_level=thinking_level,
+            generate_timeout=generate_timeout,
         )
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
@@ -1449,7 +1473,7 @@ class OpenAICompatibleAdapter(LLMAdapter):
                 ),
             },
             headers=self._headers(),
-            timeout=get_generate_timeout(),
+            timeout=self.resolve_generate_timeout(),
         )
         try:
             return data["choices"][0]["message"]["content"]
@@ -1475,6 +1499,7 @@ class OpenAICompatibleAdapter(LLMAdapter):
             temperature=self.temperature,
             max_tokens=self.max_tokens,
             reasoning_effort=self.reasoning_effort(),
+            generate_timeout=self.resolve_generate_timeout(),
             cancel_event=cancel_event,
         )
 
@@ -1492,6 +1517,7 @@ def find_available_local_model(
     allow_env: bool = True,
     thinking_enabled: Optional[bool] = None,
     thinking_level: Optional[str] = None,
+    generate_timeout: Optional[float] = None,
 ) -> Optional[LLMAdapter]:
     """按配置和可用性选择 LLM 适配器。
 
@@ -1528,6 +1554,7 @@ def find_available_local_model(
             url=base_url,
             thinking_enabled=thinking_enabled,
             thinking_level=thinking_level,
+            generate_timeout=generate_timeout,
         )
         if adapter.can_use():
             return adapter
@@ -1540,6 +1567,7 @@ def find_available_local_model(
             url=base_url,
             thinking_enabled=thinking_enabled,
             thinking_level=thinking_level,
+            generate_timeout=generate_timeout,
         )
         if adapter.can_use():
             return adapter
@@ -1557,6 +1585,7 @@ def find_available_local_model(
             api_key or "",
             thinking_enabled=thinking_enabled,
             thinking_level=thinking_level,
+            generate_timeout=generate_timeout,
         )
 
     if backend != "auto":
@@ -1568,6 +1597,7 @@ def find_available_local_model(
         model_path=model or "",
         thinking_enabled=thinking_enabled,
         thinking_level=thinking_level,
+        generate_timeout=generate_timeout,
     )
     if ollama.can_use():
         return ollama
@@ -1576,6 +1606,7 @@ def find_available_local_model(
         model_path=model or "",
         thinking_enabled=thinking_enabled,
         thinking_level=thinking_level,
+        generate_timeout=generate_timeout,
     )
     if lmstudio.can_use():
         return lmstudio
@@ -1587,6 +1618,7 @@ def find_available_local_model(
             api_key or "",
             thinking_enabled=thinking_enabled,
             thinking_level=thinking_level,
+            generate_timeout=generate_timeout,
         )
 
     return None

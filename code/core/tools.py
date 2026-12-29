@@ -1614,8 +1614,9 @@ class ToolRegistry:
             if content_count < 0:
                 raise ValueError("content_count 不能为负数")
 
-        # 保存原消息和提炼结果、把提炼出的前缀归档为历史第 2 层、旧历史下移
-        # 一层、主会话只保留 keep_latest 条——全部放在同一把锁里。
+        # 保存原消息和提炼结果、把前缀归档为历史第 2 层、旧历史下移一层、
+        # 在主会话用带来源的压缩摘要代替前缀并保留最后 keep_latest 条——
+        # 全部放在同一把锁里。
         with self.memory._lock:
             history = list(self.memory.get_recent_history(0))
             target = self.memory.resolve_distill_range(keep_latest)

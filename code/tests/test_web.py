@@ -266,6 +266,8 @@ class WebAPITestCase(unittest.TestCase):
         self.assertIn('id="dynamicSessionTitle"', text)
         self.assertIn('id="saveSystemBtn"', text)
         self.assertIn('aria-controls="systemBody"', text)
+        self.assertIn("响应等待时间（秒）", text)
+        self.assertIn('id="generateTimeout"', text)
         self.assertIn("小黑板内容长度", text)
         self.assertIn("小黑板内容最大长度", text)
         self.assertNotIn("记忆块预览占上下文窗口的百分比", text)
@@ -352,6 +354,7 @@ class WebAPITestCase(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(data["config"]["backend"], "")
         self.assertFalse(data["config"]["api_key_set"])
+        self.assertEqual(data["config"]["generate_timeout"], 300)
         self.assertIsNotNone(data["current"])
 
     def test_llm_models(self):
@@ -436,6 +439,51 @@ class WebAPITestCase(unittest.TestCase):
         )
         self.assertEqual(status, 400)
         self.assertFalse(data["success"])
+
+    def test_save_llm_config_persists_generate_timeout(self):
+        adapter = StaticAdapter()
+        with patch.object(
+            web_interface._friend, "configure_llm", return_value=adapter
+        ) as configure:
+            status, data = self._post(
+                "/api/llm/config",
+                {
+                    "backend": "openai",
+                    "base_url": "http://127.0.0.1:9999",
+                    "model": "m1",
+                    "generate_timeout": 1800,
+                },
+            )
+
+        self.assertEqual(status, 200)
+        self.assertTrue(data["success"])
+        self.assertEqual(configure.call_args.kwargs["generate_timeout"], 1800)
+        self.assertEqual(data["config"]["generate_timeout"], 1800)
+        self.assertEqual(web_interface._settings.data["generate_timeout"], 1800)
+
+        status, config = self._get_json("/api/llm/config")
+        self.assertEqual(status, 200)
+        self.assertEqual(config["config"]["generate_timeout"], 1800)
+
+    def test_save_llm_config_rejects_invalid_generate_timeout(self):
+        for value in (0, 3601, 3.5, "abc", True):
+            with self.subTest(value=value):
+                with patch.object(
+                    web_interface._friend, "configure_llm"
+                ) as configure:
+                    status, data = self._post(
+                        "/api/llm/config",
+                        {
+                            "backend": "openai",
+                            "base_url": "http://127.0.0.1:9999",
+                            "model": "m1",
+                            "generate_timeout": value,
+                        },
+                    )
+                self.assertEqual(status, 400)
+                self.assertFalse(data["success"])
+                self.assertIn("响应等待时间", data["error"])
+                configure.assert_not_called()
 
     def test_clear_llm_config(self):
         web_interface._settings.save("openai", "http://127.0.0.1:9999", "m1", "k")

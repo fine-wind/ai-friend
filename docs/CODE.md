@@ -6,11 +6,11 @@
 - **SQLite 数据库**：`data/friend.db`（标准库 `sqlite3`）保存**全部对话记录**（`sessions` + `messages` 表）、**日历**（`calendar_events` 表）和**定时任务**（`scheduled_tasks` 表），外加 `meta` 表。旧版 `data/main.json`、`data/sessions/*.json`、`data/archive/*.json`、`data/calendar/YYYY-MM.json`、`data/tasks.json` 会在首次启动时自动迁移并改名为 `*.migrated`，之后只读写 SQLite。`code/core/sqlite_store.py` 负责建表与短连接，`code/core/conversation_store.py` 负责会话、消息与搜索
 - **长期记忆在这个 agent 自己的日历里**：SQLite `calendar_events` 表中 `type=memory` 的事项，按日期记录；保存时标题放预览、超长内容放备注。`data/memory.md` 不再读取或写入
 - **小黑板用纯文本**：`data/blackboard.txt` 保存正文原文；`data/blackboard.meta.txt` 用 `键=值` 文本保存更新时间与写入者；每次编辑前把旧正文备份到 `data/blackboard-backups/blackboard-<时间>.txt`。旧 `data/blackboard.json` 首次读取时迁移为 txt，原文件改名为 `.json.migrated`
-- **会话与消息（SQLite）**：`sessions` 表一行一个会话（`id`、`kind=live|archive`、`title`、`started_at`、`archived_at`、`updated_at`、`deleted_at`、`memory_session_id`、`level`），`messages` 表一行一条消息（`session_id`、`id`、`seq`、`role`、`content`、`timestamp`、`hidden`、`kind`、`data` JSON）。消息的 `steps` / `reasoning` / `attachments` / `options` / `tool_arguments` 等全部保存在 `data` JSON 里。`hidden=true` 的后台事件默认不进聊天历史，页面用 `include_hidden=1` 单独展示
+- **会话与消息（SQLite）**：`sessions` 表一行一个会话（`id`、`kind=live|archive`、`title`、`started_at`、`archived_at`、`updated_at`、`deleted_at`、`memory_session_id`、`level`），`messages` 表一行一条消息（`session_id`、`id`、`seq`、`role`、`content`、`timestamp`、`hidden`、`kind`、`data` JSON）。消息的 `steps` / `reasoning` / `attachments` / `options` / `tool_arguments` 等全部保存在 `data` JSON 里。`hidden=true` 的后台事件默认不进聊天历史，页面用 `include_hidden=1` 单独展示。`distill` 的压缩摘要是主线里一条 `role=ai`、`kind=distill_summary` 的可见消息，`data.distill` 记录 `time`（对应提炼记录）、`source_ids`（被压缩的原消息 id）、`source_count` / `content_count`、`archived_session_id` 与 `level`
 - **唯一主会话 + 会话层级**：聊天永远使用 `main`（`kind=live` 只有这一条）。聊天页没有新建按钮 / 左侧会话列表，`/api/sessions/new`、`/api/sessions/delete`、`/api/history/sessions/continue` 等接口已删除；网页不再发送 `session_id`（接口仍接受缺省 / `main`，其它 id 返回 404）。发送 `/new` 或 `POST /api/chat/new` 会主动开启新会话：当前主会话归档为历史层级 2，全部旧历史层级 +1，`main` 清空消息、换新的 `memory_session_id` / `started_at`、层级重置为 1。`main` 只在第一次打开（或旧主会话被逻辑删除后再次打开）时由 `ensure_main_session()` 创建，之后每次打开复用同一条。旧版遗留的非 `main` live 会话在 `ensure_schema()` 中一次性转为 `kind=archive`（消息保留，可被历史工具读取）。`sessions.level`：主会话恒为 1，历史会话按新旧为 2、3、4……（越大越旧；旧库升级时按 `archived_at / updated_at` 从新到旧分配 2、3、4……）。`ConversationStore.advance_levels(reason)` 把全部历史会话（含回收站）层级 +1，由 `/new`、`distill` 与 `POST /api/context/conversation` 的实际修改触发；`start_new_main_conversation()` 负责 `/new` 的原子操作（旧主会话归档为层级 2、旧历史 +1、主会话重置为层级 1）。`get_current_session()`、`/api/history` 的 `session` 与历史工具结果都带 `level` / `current_level` / `level_summary`
 - **会话逻辑删除**：`sessions.deleted_at` 非空即已逻辑删除（消息仍保留在 SQLite）。删除主会话后旧会话改名为 `deleted-main-<时间>` 留在已删除列表，下次打开时才会新建空白 `main`（沿用原层级）。设置页「已删除会话」页面可查看已删除会话原文并手动**彻底删除**（`DELETE` 会话，消息级联删除）。模型工具与搜索都看不到已删除会话
 - **聊天附件**：`data/uploads/<id>.bin` 存二进制，`<id>.json` 存名称、MIME、类型和大小；消息里的 `attachments` 只保存元数据
-- **对话提炼记录**：`data/distill/<YYYYMMDD-HHMMSS>.json`（`{"提炼": 总结, "原内容": [原消息...], "level": 2, "session_id": "main"}`，`level` 是对应的历史层级；同秒冲突追加序号）
+- **对话提炼记录**：`data/distill/<YYYYMMDD-HHMMSS>.json`（`{"提炼": 总结, "原内容": [原消息...], "level": 2, "session_id": "main", "summary_message_id": 摘要消息 id, "source_message_ids": [原消息 id...], "source_count": 原消息数, "source_start": 起始序号, "source_end": 结束序号, "archived_session_id": 归档会话 id}`）。`level` 是对应的历史层级，同秒冲突追加序号；归档完成后补写 `archived_session_id`。旧记录没有来源字段时仍可读取
 - **知识库**：`data/knowledge/` 保存原文 Markdown/文本；`data/knowledge_catalog.json` 保存稳定文档 ID、标题、源文件、时间与 `deleted_at` 逻辑删除标记；`data/rag_index.json` 保存向量索引（向量由独立的 Embedding 服务生成，与 LLM 适配器无关）
 - **历史会话归档**：归档会话是只读的 `kind=archive` 会话行（`main-<YYYYMMDD-HHMMSS>` 或旧版 `s-...`）。`GET /api/history/sessions` 列出未删除归档摘要（带 `level`），`GET /api/history/sessions/<id>` 读取完整消息；网页不再有继续 / 载入历史会话的入口
 - **这个 agent 自己的日历（SQLite）**：`calendar_events` 表含 `type`（`user` 与用户相关 / `friend` agent 自己 / `memory` 记忆，或自定义分类文本）、`date`、`time`、`notes`、`remind_minutes`、`reminded_at`、`acknowledged_at`、`deleted_at`；记忆事项不提醒。删除（工具或页面）只写 `deleted_at`（逻辑删除），不再显示 / 提醒；`GET /api/calendar/events` 额外返回 `deleted_events` 给日程页回收站，用户在页面上 `POST /api/calendar/events/purge` 才真正删除。页面仍可编辑事项；**模型工具只有新增 / 查询 / 删除，没有修改工具**
@@ -114,6 +114,7 @@
 | GET  | `/api/events`            | 全局事件推送（SSE：自动轮次、分叉完成、日历提醒等） |
 | GET  | `/api/history/sessions`  | 未删除的归档会话列表（SQLite；`?limit=` 控制条数） |
 | GET  | `/api/history/sessions/<id>` | 某个归档会话的完整消息（`?include_hidden=1` 含隐藏消息；`?include_deleted=1` 供设置页查看已删除会话；找不到返回 404） |
+| GET  | `/api/distill/<time>`    | 一次对话压缩的完整记录：`提炼`（摘要）、`原内容`（被压缩的原消息）、`summary_message_id` / `source_message_ids` / `archived_session_id` 等来源字段；找不到返回 404。聊天页展开压缩摘要时用它懒加载原对话 |
 | POST | `/api/chat/new`         | 与发送 `/new` 命令相同：归档当前主会话到历史层级 2、全部旧历史层级 +1、重置空白主会话（正在回复时先取消旧轮次）；返回 `archived_session_id` / `archived_messages` / `history_level` / `session` |
 | POST | `/api/sessions/purge` | 手动彻底删除一条**已逻辑删除**的会话 `{"id"}`，消息随外键级联删除；未逻辑删除返回 400 |
 | GET  | `/api/friend`            | 朋友名称、用户名称、系统提示词（含兼容字段 `send_key`）      |
@@ -199,7 +200,8 @@ SSE 事件（`/api/chat/stream`）：`thinking`、`delta`、`context`、`context
 - `context_usage` 事件在生成过程中周期性发出，包含尚未落盘的草稿估算，聊天页据此实时更新上下文圈圈。
 - `cancelled` 事件在用户点击停止时发出；已经生成的部分思考和正文会保存到历史，并带 `interrupted=true`。
 - `error` 事件在模型失败或空回复时带 `retryable=true` 和 `user_message_id`，聊天页据此显示「重试」按钮。
-- `done` 事件带 `history_changed`：本轮调用过 `distill` 时为 `true`，聊天页据此刷新历史以展示压缩后的主会话。
+- `done` 事件带 `history_changed`：本轮调用过 `distill` 时为 `true`，聊天页据此刷新历史以展示压缩后的主会话（压缩摘要卡片 + 保留的尾部消息）。
+- 聊天页把 `kind=distill_summary` 的消息渲染成可展开的「压缩摘要」卡片：折叠时显示摘要预览和「由 N 条对话压缩而成」；展开时显示完整摘要，并通过 `/api/distill/<time>` 懒加载被压缩的原对话（用户 / AI、时间、正文）。多次压缩产生的旧摘要作为原消息再次被压缩时，卡片可以嵌套逐层展开。所有主线折叠块（思考、工具调用组、后台消息、压缩摘要）展开后底部都有「收起」按钮，顶部 `summary` 同样可收起
 - 回复进行中再次发送时，消息先进入待发送面板；此时不会打断当前回复。点击待发送的「发送」才会先调用 `/api/chat/stop` 停止旧轮次，再把该消息作为插话发出；不点击时，当前回复结束后自动发送。待发送面板支持编辑和取消。
 
 全局推送事件（`/api/events`）：
@@ -218,6 +220,6 @@ SSE 事件（`/api/chat/stream`）：`thinking`、`delta`、`context`、`context
 - 记忆：`search_memory`、`save_memory`、`delete_memory`。记忆统一以 `type=memory` 的日历事项存储在 SQLite 日历里；`delete_memory` 接收记忆 ID 并做逻辑删除。`search_memory` 同时搜索记忆和全部未删除会话的对话记录（SQLite，不再只搜当前会话最近 500 条），对话结果带 `session_id` / `session_title` / `archived` / `level`，可选 `level` 只搜某一层级
 - 定时任务：`add_scheduled_task`、`list_scheduled_tasks`、`delete_scheduled_task`（逻辑删除）。**没有修改工具**；需要调整时由模型删除旧任务后重新新增，用户仍可在日程页编辑
 - 历史会话（主线和分叉都可只读）：`list_history_sessions` 列出全部未删除会话（主会话 + 历史归档），每条带 `level`（1=主会话，2=最近历史，越大越旧），结果带 `current_level`、`level_summary`（各层级会话数），支持 `query` 关键词搜索与 `level` 过滤；`read_history_session` 按 `id` 读取简洁转录（不含思考与工具过程），支持 `limit` / `offset` 分页并返回会话 `level`；`search_conversation_history` 按关键词在 SQLite 消息表里搜索并分页，命中带 `level`，支持 `level` 过滤。已逻辑删除的会话对工具不可见
-- 主线额外可用（分叉不可用）：`delegate_task`、`ask_user`、`distill`、`read_distill`。主线可以直接使用全部内置工具；`distill` 的调用方通过 `instruction` 传入自己生成的总结正文、用 `content_count` 说明覆盖的原消息条数，工具用 `keep_latest` 保留最后若干条消息，把前面的连续消息作为原内容与提炼结果一起按时间存盘，并把被压缩的前缀归档到历史层级 2（旧历史层级 +1）；随后用 `read_distill` 读取最近一次 / 指定时间的提炼结果，或传 `raw=true` 读取原聊天记录。`distill` 返回 `level`（主会话 1）/ `history_level`（2）/ `archived_session_id` / `shifted_sessions`，主会话压缩后仍是同一条 `main`，不新建会话；提炼记录的 `level` 为 2。消息 ID 只在程序内部使用，不暴露给模型。
+- 主线额外可用（分叉不可用）：`delegate_task`、`ask_user`、`distill`、`read_distill`。主线可以直接使用全部内置工具；`distill` 的调用方通过 `instruction` 传入自己生成的总结正文、用 `content_count` 说明覆盖的原消息条数，工具用 `keep_latest` 保留最后若干条消息，把前面的连续消息作为原内容与提炼结果一起按时间存盘，并把被压缩的前缀归档到历史层级 2（旧历史层级 +1）。同一把锁内，工具还会把 `instruction` 作为一条 `kind=distill_summary` 的压缩摘要消息写回主会话，放在保留的尾部消息之前，并在 `data.distill` 与提炼记录里写明它由哪些原消息（`source_ids` / `source_message_ids`）压缩而成；随后用 `read_distill` 读取最近一次 / 指定时间的提炼结果，或传 `raw=true` 读取原聊天记录。`distill` 返回 `level`（主会话 1）/ `history_level`（2）/ `archived_session_id` / `shifted_sessions` / `summary_recorded` / `remaining_messages` / `history_messages`，主会话压缩后仍是同一条 `main`，不新建会话；提炼记录的 `level` 为 2。消息 ID 只在程序内部使用，不暴露给模型。
 
 ## [测试看此文档](RUN.md)

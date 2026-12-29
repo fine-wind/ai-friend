@@ -101,10 +101,13 @@ from code.core.auth import (  # noqa: E402
 from code.core.cancellation import CancelToken  # noqa: E402
 from code.core.friend_profile import SEND_KEY_OPTIONS  # noqa: E402
 from code.core.llm_settings import (  # noqa: E402
+    DEFAULT_GENERATE_TIMEOUT,
     LLMSettingsStore,
     THINKING_LEVELS,
     coerce_bool,
+    normalize_generate_timeout,
     normalize_thinking_level,
+    validate_generate_timeout,
 )
 from code.core.logging_utils import (  # noqa: E402
     configure_logging,
@@ -1019,14 +1022,31 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
         else:
             thinking_level = normalize_thinking_level(stored.get("thinking_level"))
 
+        if "generate_timeout" in data:
+            try:
+                generate_timeout = validate_generate_timeout(
+                    data.get("generate_timeout")
+                )
+            except ValueError as e:
+                self._send_json(
+                    {"success": False, "error": str(e)},
+                    HTTPStatus.BAD_REQUEST,
+                )
+                return
+        else:
+            generate_timeout = normalize_generate_timeout(
+                stored.get("generate_timeout", DEFAULT_GENERATE_TIMEOUT)
+            )
+
         friend = get_friend()
         logger.info(
-            "保存 LLM 配置 -> backend=%s model=%s base_url=%s thinking=%s/%s",
+            "保存 LLM 配置 -> backend=%s model=%s base_url=%s thinking=%s/%s timeout=%s秒",
             backend,
             model or "auto",
             base_url,
             "on" if thinking_enabled else "off",
             thinking_level,
+            generate_timeout,
         )
         with _chat_lock:
             adapter = friend.configure_llm(
@@ -1037,6 +1057,7 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                 use_env=False,
                 thinking_enabled=thinking_enabled,
                 thinking_level=thinking_level,
+                generate_timeout=generate_timeout,
             )
 
         if adapter is None:
@@ -1058,6 +1079,7 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                 api_key,
                 thinking_enabled=thinking_enabled,
                 thinking_level=thinking_level,
+                generate_timeout=generate_timeout,
             )
         except (OSError, ValueError) as e:
             self._send_json(
@@ -3164,8 +3186,15 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                     HTTPStatus.CONFLICT,
                 )
                 return
+            try:
+                response_timeout = float(
+                    friend.llm_adapter.resolve_generate_timeout()
+                )
+            except (AttributeError, TypeError, ValueError):
+                response_timeout = DEFAULT_GENERATE_TIMEOUT
+            wait_timeout = max(600.0, response_timeout + 5.0)
             with turn.condition:
-                turn.condition.wait_for(lambda: turn.done, timeout=600.0)
+                turn.condition.wait_for(lambda: turn.done, timeout=wait_timeout)
             done_event = next(
                 (event for event in reversed(turn.events) if event.get("type") == "done"),
                 None,

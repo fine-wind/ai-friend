@@ -5,12 +5,13 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from code.core.ai_friend import AIFriend
+from code.core.ai_friend import AIFriend, _describe_model_failure
 from code.core.friend_profile import FriendProfile
 from code.core.memory import MemoryManager
 from code.models.llm_adapter import LLMAdapter
@@ -94,6 +95,31 @@ class AIFriendTestCase(unittest.TestCase):
         self.assertIsNotNone(self.friend.system_prompt)
         self.assertIn("朋友", self.friend.system_prompt)
         self.assertEqual(self.friend.send_key, "ctrl+enter")
+
+    def test_configure_llm_forwards_generate_timeout(self):
+        adapter = RecordingAdapter()
+        with patch(
+            "code.models.llm_adapter.find_available_local_model",
+            return_value=adapter,
+        ) as find_adapter:
+            result = self.friend.configure_llm(
+                backend="openai",
+                model="m",
+                base_url="http://127.0.0.1:9999",
+                api_key="",
+                use_env=False,
+                generate_timeout=1500,
+            )
+
+        self.assertIs(result, adapter)
+        self.assertEqual(find_adapter.call_args.kwargs["generate_timeout"], 1500)
+        self.assertEqual(self.friend.llm_generate_timeout, 1500)
+
+    def test_timeout_error_mentions_configured_wait_and_settings_page(self):
+        message = _describe_model_failure(TimeoutError("timed out"), 1500)
+        self.assertIn("1500 秒", message)
+        self.assertIn("响应等待时间", message)
+        self.assertNotIn("AIFRIEND_GENERATE_TIMEOUT", message)
 
     def test_handle_message_records_user_and_ai_once(self):
         result = self.friend.handle_message("  你好  ")

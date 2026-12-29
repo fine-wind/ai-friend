@@ -59,23 +59,6 @@
             min-width: 0;
         }
 
-        .session-level {
-            display: inline-flex;
-            align-items: center;
-            padding: 2px 9px;
-            border: 1px solid rgba(255, 255, 255, 0.22);
-            border-radius: 999px;
-            background: rgba(255, 255, 255, 0.12);
-            color: rgba(255, 255, 255, 0.9);
-            font-size: 0.72rem;
-            line-height: 1.4;
-            white-space: nowrap;
-        }
-
-        .session-level[hidden] {
-            display: none;
-        }
-
         .header-icon-btn {
             display: inline-flex;
             align-items: center;
@@ -1996,7 +1979,6 @@
         <div class="header">
             <div class="header-left">
                 <h1 class="friend-title">🤖 <span id="friendName">AI 朋友</span></h1>
-                <span class="session-level" id="sessionLevel" hidden></span>
             </div>
             <!-- @site-nav -->
         </div>
@@ -2127,7 +2109,6 @@
         const queueSaveBtn = document.getElementById('queueSaveBtn');
         const queueCancelEditBtn = document.getElementById('queueCancelEditBtn');
         const friendNameEl = document.getElementById('friendName');
-        const sessionLevelEl = document.getElementById('sessionLevel');
         const setupBanner = document.getElementById('setupBanner');
         const appShell = document.getElementById('appShell');
         const contextMeter = document.getElementById('contextMeter');
@@ -2257,16 +2238,6 @@
         function applyCurrentSession(session) {
             if (!session || typeof session !== 'object') return;
             updateCurrentSessionTitle(session.title || '');
-            if (sessionLevelEl) {
-                const level = Number(session.level);
-                if (Number.isFinite(level) && level >= 1) {
-                    sessionLevelEl.textContent = `会话层级 ${level}`;
-                    sessionLevelEl.title = '主会话层级固定为 1；历史会话按 2、3、4……越旧越大（/new 或压缩后历史层级 +1）';
-                    sessionLevelEl.hidden = false;
-                } else {
-                    sessionLevelEl.hidden = true;
-                }
-            }
         }
 
         function applySendKeyMode(mode) {
@@ -4066,7 +4037,11 @@
         }
 
         function compactDistillPreview(text) {
-            return String(text == null ? '' : text).replace(/\s+/g, ' ').trim();
+            return String(text == null ? '' : text)
+                .replace(/^[ \t]*(?:#{1,6}|>|[-*+]|\d+[.)])[ \t]+/gm, '')
+                .replace(/[*_`~]+/g, '')
+                .replace(/\s+/g, ' ')
+                .trim();
         }
 
         function formatDistillSourceTime(timestamp) {

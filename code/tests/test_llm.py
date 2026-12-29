@@ -280,6 +280,49 @@ class LLMAdapterTestCase(unittest.TestCase):
                 list(adapter.stream_chat([{"role": "user", "content": "你好"}]))
         self.assertEqual(iterator.call_args.args[3], 600.0)
 
+    def test_saved_generate_timeout_overrides_env_for_streaming(self):
+        adapter = OpenAICompatibleAdapter(
+            "stub-model", self.base, "k", generate_timeout=1800
+        )
+        with patch.dict(os.environ, {"AIFRIEND_GENERATE_TIMEOUT": "30"}):
+            with patch(
+                "code.models.llm_adapter._iter_sse_data",
+                return_value=iter(()),
+            ) as iterator:
+                list(adapter.stream_chat([{"role": "user", "content": "你好"}]))
+        self.assertEqual(iterator.call_args.args[3], 1800.0)
+        self.assertEqual(adapter.get_model_info()["generate_timeout"], 1800.0)
+
+    def test_saved_generate_timeout_is_used_for_non_streaming(self):
+        adapter = OpenAICompatibleAdapter(
+            "stub-model", self.base, "k", generate_timeout=900
+        )
+        with patch.dict(os.environ, {"AIFRIEND_GENERATE_TIMEOUT": "30"}):
+            with patch(
+                "code.models.llm_adapter._http_json",
+                return_value={"choices": [{"message": {"content": "好"}}]},
+            ) as http_json:
+                self.assertEqual(adapter.generate("你好"), "好")
+        self.assertEqual(http_json.call_args.kwargs["timeout"], 900.0)
+
+    def test_factory_forwards_generate_timeout(self):
+        adapter = find_available_local_model(
+            backend="openai",
+            model="stub-model",
+            base_url=self.base,
+            allow_env=False,
+            generate_timeout=1200,
+        )
+        self.assertIsNotNone(adapter)
+        self.assertEqual(adapter.generate_timeout, 1200.0)
+        with patch.dict(os.environ, {"AIFRIEND_GENERATE_TIMEOUT": "30"}):
+            with patch(
+                "code.models.llm_adapter._iter_sse_data",
+                return_value=iter(()),
+            ) as iterator:
+                list(adapter.stream_chat([{"role": "user", "content": "你好"}]))
+        self.assertEqual(iterator.call_args.args[3], 1200.0)
+
     def test_openai_compatible_sends_thinking_level(self):
         adapter = OpenAICompatibleAdapter(
             "stub-model",

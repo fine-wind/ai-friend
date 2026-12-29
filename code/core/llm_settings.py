@@ -10,6 +10,7 @@ LLM 后端配置的持久化
       "api_key": "",
       "thinking_enabled": true,
       "thinking_level": "default",
+      "generate_timeout": 300,
       "updated_at": "2026-12-11T15:39:02"
     }
 
@@ -18,6 +19,7 @@ Embedding / 知识库的地址、密钥和模型单独保存在 ``config/rag.jso
 旧文件不会被读取或自动迁移。
 """
 
+import math
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -30,6 +32,41 @@ ALLOWED_BACKENDS = ("ollama", "lmstudio", "openai")
 THINKING_LEVELS = ("default", "low", "high", "xhigh")
 THINKING_EFFORT_LEVELS = ("low", "high", "xhigh")
 DEFAULT_THINKING_LEVEL = "default"
+DEFAULT_GENERATE_TIMEOUT = 300
+MIN_GENERATE_TIMEOUT = 1
+MAX_GENERATE_TIMEOUT = 3600
+
+
+def validate_generate_timeout(value: Any) -> int:
+    """校验响应等待时间（秒），仅接受 1-3600 的整数。"""
+    if isinstance(value, bool) or value is None:
+        raise ValueError(
+            f"响应等待时间必须是 {MIN_GENERATE_TIMEOUT}-{MAX_GENERATE_TIMEOUT} 之间的整数秒"
+        )
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(
+            f"响应等待时间必须是 {MIN_GENERATE_TIMEOUT}-{MAX_GENERATE_TIMEOUT} 之间的整数秒"
+        ) from exc
+    if (
+        not math.isfinite(number)
+        or not number.is_integer()
+        or number < MIN_GENERATE_TIMEOUT
+        or number > MAX_GENERATE_TIMEOUT
+    ):
+        raise ValueError(
+            f"响应等待时间必须是 {MIN_GENERATE_TIMEOUT}-{MAX_GENERATE_TIMEOUT} 之间的整数秒"
+        )
+    return int(number)
+
+
+def normalize_generate_timeout(value: Any) -> int:
+    """旧配置缺省或值无效时回退到默认响应等待时间。"""
+    try:
+        return validate_generate_timeout(value)
+    except ValueError:
+        return DEFAULT_GENERATE_TIMEOUT
 
 
 def normalize_thinking_level(value: Any, default: str = DEFAULT_THINKING_LEVEL) -> str:
@@ -84,6 +121,9 @@ class LLMSettingsStore:
             "api_key": str(raw.get("api_key") or "").strip(),
             "thinking_enabled": coerce_bool(raw.get("thinking_enabled"), True),
             "thinking_level": normalize_thinking_level(raw.get("thinking_level")),
+            "generate_timeout": normalize_generate_timeout(
+                raw.get("generate_timeout", DEFAULT_GENERATE_TIMEOUT)
+            ),
             "updated_at": str(raw.get("updated_at") or ""),
         }
         return self.data
@@ -101,6 +141,7 @@ class LLMSettingsStore:
         api_key: str = "",
         thinking_enabled: Optional[bool] = None,
         thinking_level: Optional[str] = None,
+        generate_timeout: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """保存配置（原子写入，POSIX 下尝试权限 600）"""
         backend = (backend or "").strip().lower()
@@ -119,6 +160,13 @@ class LLMSettingsStore:
                     "思考等级必须是 " + "、".join(THINKING_LEVELS)
                 )
 
+        if generate_timeout is None:
+            timeout = normalize_generate_timeout(
+                self.data.get("generate_timeout", DEFAULT_GENERATE_TIMEOUT)
+            )
+        else:
+            timeout = validate_generate_timeout(generate_timeout)
+
         data = {
             "backend": backend,
             "base_url": (base_url or "").strip(),
@@ -126,6 +174,7 @@ class LLMSettingsStore:
             "api_key": (api_key or "").strip(),
             "thinking_enabled": bool(thinking_enabled),
             "thinking_level": level,
+            "generate_timeout": timeout,
             "updated_at": datetime.now().isoformat(),
         }
         return self._write_data(data)
@@ -139,6 +188,9 @@ class LLMSettingsStore:
             "api_key_set": bool(self.data.get("api_key")),
             "thinking_enabled": bool(self.data.get("thinking_enabled", True)),
             "thinking_level": normalize_thinking_level(self.data.get("thinking_level")),
+            "generate_timeout": normalize_generate_timeout(
+                self.data.get("generate_timeout", DEFAULT_GENERATE_TIMEOUT)
+            ),
         }
 
     def get_api_key(self) -> str:
@@ -156,6 +208,9 @@ class LLMSettingsStore:
             "llm_thinking_enabled": bool(self.data.get("thinking_enabled", True)),
             "llm_thinking_level": normalize_thinking_level(
                 self.data.get("thinking_level")
+            ),
+            "llm_generate_timeout": normalize_generate_timeout(
+                self.data.get("generate_timeout", DEFAULT_GENERATE_TIMEOUT)
             ),
             "llm_use_env": False,
         }

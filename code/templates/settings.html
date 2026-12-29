@@ -700,6 +700,12 @@
                     <p class="hint">通过请求的 <code>reasoning_effort</code> 发送；实际支持哪些等级取决于模型，例如 Qwen4 支持 low / high / xhigh。</p>
                 </div>
 
+                <div class="field">
+                    <label for="generateTimeout">响应等待时间（秒）</label>
+                    <input id="generateTimeout" type="number" min="1" max="3600" step="1" value="300" inputmode="numeric">
+                    <p class="hint">超过这段时间没有收到模型的新内容就会判定超时。本地模型加载、预填充或长思考较慢时可调大；范围 1-3600 秒，默认 300 秒。</p>
+                </div>
+
                 <div class="actions">
                     <button class="btn primary" id="saveBtn" type="button">保存并应用</button>
                     <button class="btn danger" id="clearBtn" type="button">清除配置</button>
@@ -913,6 +919,7 @@
         const modelInput = document.getElementById('model');
         const thinkingEnabledCheckbox = document.getElementById('thinkingEnabled');
         const thinkingLevelSelect = document.getElementById('thinkingLevel');
+        const generateTimeoutInput = document.getElementById('generateTimeout');
         const modelList = document.getElementById('modelList');
         const backendHint = document.getElementById('backendHint');
         const keyHint = document.getElementById('keyHint');
@@ -1077,6 +1084,11 @@
                 modelInput.value = config.model || (current && current.model_path) || '';
                 thinkingEnabledCheckbox.checked = config.thinking_enabled !== false;
                 thinkingLevelSelect.value = config.thinking_level || 'default';
+                let generateTimeout = config.generate_timeout;
+                if (!config.backend && current && current.generate_timeout != null) {
+                    generateTimeout = current.generate_timeout;
+                }
+                generateTimeoutInput.value = generateTimeout != null ? generateTimeout : 300;
                 updateThinkingUi();
 
                 if (apiKeyInput.value === '' && config.api_key_set) {
@@ -1159,6 +1171,12 @@
                 setStatus('OpenAI 兼容接口必须选择或填写模型 ID', 'error');
                 return;
             }
+            const generateTimeout = Number(generateTimeoutInput.value);
+            if (!Number.isInteger(generateTimeout) || generateTimeout < 1 || generateTimeout > 3600) {
+                setStatus('响应等待时间必须是 1-3600 之间的整数秒。', 'error');
+                generateTimeoutInput.focus();
+                return;
+            }
 
             saveBtn.disabled = true;
             setStatus('正在保存并测试连接...', 'info');
@@ -1173,7 +1191,8 @@
                         api_key: apiKeyInput.value.trim(),
                         clear_api_key: clearKeyCheckbox.checked,
                         thinking_enabled: thinkingEnabledCheckbox.checked,
-                        thinking_level: thinkingLevelSelect.value
+                        thinking_level: thinkingLevelSelect.value,
+                        generate_timeout: generateTimeout
                     })
                 });
                 if (!data.success) {
@@ -1218,6 +1237,7 @@
                 clearKeyCheckbox.checked = false;
                 clearKeyCheckbox.disabled = true;
                 modelInput.value = '';
+                generateTimeoutInput.value = 300;
                 modelList.innerHTML = '';
                 keyHint.textContent = '密钥只保存在本机配置文件中，不会通过接口返回。';
                 updateCurrentStatus({ current: null });

@@ -63,6 +63,7 @@ system 只放规则；长期记忆不自动注入 messages，需要时由模型�
   "api_key": "sk-...",
   "thinking_enabled": true,
   "thinking_level": "default",
+  "generate_timeout": 300,
   "updated_at": "2026-12-11T15:39:02"
 }
 ```
@@ -71,6 +72,7 @@ system 只放规则；长期记忆不自动注入 messages，需要时由模型�
 - `api_key` 只保存在本机文件里，接口不会返回；POSIX 下文件权限为 `600`
 - `thinking_enabled`：是否允许模型思考，默认 `true`；为 `false` 时请求携带 `reasoning_effort: "none"` 关闭思考
 - `thinking_level`：思考等级，`default`（不指定，由模型决定）/ `low` / `high` / `xhigh`，默认 `default`
+- `generate_timeout`：响应等待时间（整数秒），范围 `1-3600`，默认 `300`。流式请求超过这段时间没有收到模型的新内容就判定超时；本地模型加载、预填充或长思考较慢时可调大。旧配置没有这个字段时按默认值处理；未使用设置页保存的配置时可用 `AIFRIEND_GENERATE_TIMEOUT`，设置页保存的值优先
 - `config/llm.json` 已加入 `.gitignore`，不会提交
 - Embedding / 知识库配置不在这里：它单独保存在 `config/rag.json`，不会读取或复用 `config/llm.json` 的地址和密钥；旧文件里遗留的 `embedding_model` / `rag_enabled` 字段会被忽略
 
@@ -165,7 +167,7 @@ SQLite `data/friend.db` 的 `calendar_events` 表里。旧 `memory.md` 不会被
 - 只记录会话对话；支线内部的执行过程不会自动写入。用户消息在发送时立即写入，AI 回复在生成完成后写入；刷新页面不会丢已发送的消息
 - 询问消息带 `options`（选项）和 `answered`（是否已回答）；未回答的提问刷新后仍可继续选择
 - 带思考或工具的 AI 消息带 `steps`（展示步骤：`thinking` / `message` / `tool_call` / `tool_result`）和 `reasoning` / `reasoning_field`（思考原文，供带 tools 的请求回传）
-- `distill` 把提炼结果和被提炼的原消息保存到 `data/distill/<时间>.json`（`{"提炼": ..., "原内容": [...], "level": 2, "session_id": "main"}`）；被压缩的前缀会归档为新的历史会话（层级 2），全部旧历史层级 +1，主会话（层级 1）保留最后 `keep_latest` 条，仍是同一条 `main`。随后通过 `read_distill` 读取最近一次 / 指定时间的提炼结果或原聊天记录
+- `distill` 把提炼结果和被提炼的原消息保存到 `data/distill/<时间>.json`，来源字段记录这次压缩：`summary_message_id`（主会话里的摘要消息 id）、`source_message_ids`（被压缩的原消息 id 列表）、`source_count` / `declared_content_count`、`source_start` / `source_end`（原消息在主会话中的起止序号）与 `archived_session_id`（归档会话 id）。被压缩的前缀会归档为新的历史会话（层级 2），全部旧历史层级 +1；主会话（层级 1）中原来的前缀被一条 `role=ai`、`kind=distill_summary` 的压缩摘要消息代替，后面保留最后 `keep_latest` 条，仍是同一条 `main`。摘要消息的 `data.distill` 存有 `time`（提炼记录时间）、`source_ids`、`source_count`、`archived_session_id` 等，页面据此展开查看原对话。随后通过 `read_distill` 读取最近一次 / 指定时间的提炼结果或原聊天记录
 - 发送 `/new`（或 `POST /api/chat/new`）主动开启新会话：当前主会话消息归档为历史层级 2，全部旧历史层级 +1，`main` 清空消息并换新的 `memory_session_id` / `started_at`，层级重置为 1。只有第一次打开（库里还没有主会话）或旧主会话被逻辑删除后才会自动新建空白 `main`；旧版并行 live 会话首次启动时转为只读 `archive`。`/new` 不是普通消息，不写入聊天记录
 - 分叉完成后的分支输出是 `delegate_task` 的工具结果：`hidden: true`、`role: "tool"`、`kind: "branch_result"`，附带原 `tool_call_id`、`tool_name`、`tool_arguments`。定时任务结果（`kind=scheduled_task`）和日历提醒（`kind=calendar_reminder`）保存为 `role: "user"` 的后台数据；旧会话可能还留有 `kind=auto_trigger` 的固定触发话术，新流程不再生成
 - 日历提醒消息带 `kind=calendar_reminder` 和 `event_id`；用户确认后 `/api/history` 里的 `ackable` 变为 `false`

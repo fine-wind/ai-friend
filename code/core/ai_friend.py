@@ -142,19 +142,24 @@ def _can_retry_without_tools(
     )
 
 
-def _describe_model_failure(error: BaseException) -> str:
+def _describe_model_failure(
+    error: BaseException,
+    generate_timeout: Optional[float] = None,
+) -> str:
     """把模型调用异常转成给用户看的错误文字；超时不要误报成“不支持工具”。"""
     text = str(error)
     if isinstance(error, TimeoutError) or "timed out" in text.lower():
         try:
             from ..models.llm_adapter import get_generate_timeout
 
-            timeout_text = f"{get_generate_timeout():g} 秒"
+            if generate_timeout is None:
+                generate_timeout = get_generate_timeout()
+            timeout_text = f"{float(generate_timeout):g} 秒"
         except Exception:
             timeout_text = "设定的时间"
         return (
             f"模型响应超时：{timeout_text}内没有收到新内容，已保留工具调用能力。"
-            "可以重试，或调大环境变量 AIFRIEND_GENERATE_TIMEOUT（Docker 部署可写在 .env）。"
+            "可以重试，或在设置页「LLM 后端」中调大「响应等待时间」。"
             f"原始错误：{text}"
         )
     return f"模型调用失败：{text}"
@@ -192,6 +197,7 @@ class AIFriend:
         attachment_dir: Optional[str] = None,
         mcp_path: Optional[str] = None,
         system_settings_path: Optional[str] = None,
+        llm_generate_timeout: Optional[float] = None,
     ) -> None:
         """
         初始化 AI 朋友
@@ -224,6 +230,7 @@ class AIFriend:
         :param attachment_dir: 聊天附件目录（默认与 memory_path 同级的 uploads/）
         :param mcp_path: MCP 服务器配置文件（默认与朋友资料同级的 mcp.json）
         :param system_settings_path: 系统设定文件（默认与朋友资料同级的 system.json）
+        :param llm_generate_timeout: LLM 响应等待秒数（None 时由环境变量/默认值决定）
         """
         self.profile = FriendProfile(profile_path)
         profile_file = Path(self.profile.profile_path)
@@ -364,6 +371,7 @@ class AIFriend:
         self.llm_use_env = llm_use_env
         self.llm_thinking_enabled = llm_thinking_enabled
         self.llm_thinking_level = llm_thinking_level
+        self.llm_generate_timeout = llm_generate_timeout
         self.llm_adapter = None
         self._load_llm()
         self.configure_rag(
@@ -386,6 +394,7 @@ class AIFriend:
             use_env=self.llm_use_env,
             thinking_enabled=self.llm_thinking_enabled,
             thinking_level=self.llm_thinking_level,
+            generate_timeout=self.llm_generate_timeout,
         )
         if adapter is None:
             print("未找到可用的 LLM 后端，请在网页设置页配置")
@@ -399,6 +408,7 @@ class AIFriend:
         use_env: bool = False,
         thinking_enabled: Optional[bool] = None,
         thinking_level: Optional[str] = None,
+        generate_timeout: Optional[float] = None,
     ) -> Optional[Any]:
         """构建并切换 LLM 适配器；失败时保留原适配器并返回 None"""
         logger.info(
@@ -423,6 +433,7 @@ class AIFriend:
                 allow_env=use_env,
                 thinking_enabled=thinking_enabled,
                 thinking_level=thinking_level,
+                generate_timeout=generate_timeout,
             )
         except Exception as e:  # 探测失败不应影响设置页/服务运行
             logger.exception("探测 LLM 后端失败")
@@ -449,6 +460,11 @@ class AIFriend:
             self.llm_thinking_level = str(resolved_level)
         elif thinking_level is not None:
             self.llm_thinking_level = str(thinking_level)
+        resolved_timeout = getattr(adapter, "generate_timeout", None)
+        if resolved_timeout is not None:
+            self.llm_generate_timeout = resolved_timeout
+        elif generate_timeout is not None:
+            self.llm_generate_timeout = generate_timeout
         logger.info("LLM 适配器已加载：%s", adapter.get_model_info())
         print(f"已加载 LLM 适配器：{adapter.get_model_info()}")
         return adapter
@@ -2036,7 +2052,10 @@ class AIFriend:
                         logger.exception("模型调用失败（降级重试后）")
                         yield {
                             "type": "error",
-                            "error": _describe_model_failure(retry_error),
+                            "error": _describe_model_failure(
+                                retry_error,
+                                getattr(self.llm_adapter, "generate_timeout", None),
+                            ),
                             "needs_setup": False,
                             "retryable": True,
                             "context_usage": self.get_context_usage(
@@ -2049,7 +2068,10 @@ class AIFriend:
                     logger.exception("主线模型调用失败")
                     yield {
                         "type": "error",
-                        "error": _describe_model_failure(e),
+                        "error": _describe_model_failure(
+                            e,
+                            getattr(self.llm_adapter, "generate_timeout", None),
+                        ),
                         "needs_setup": False,
                         "retryable": True,
                         "context_usage": self.get_context_usage(

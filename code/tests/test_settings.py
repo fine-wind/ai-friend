@@ -78,8 +78,10 @@ class LLMSettingsStoreTestCase(unittest.TestCase):
         store = LLMSettingsStore(str(self.path))
         self.assertTrue(store.data["thinking_enabled"])
         self.assertEqual(store.data["thinking_level"], "default")
+        self.assertEqual(store.data["generate_timeout"], 300)
         self.assertTrue(store.to_llm_options()["llm_thinking_enabled"])
         self.assertEqual(store.to_llm_options()["llm_thinking_level"], "default")
+        self.assertEqual(store.to_llm_options()["llm_generate_timeout"], 300)
 
     def test_save_rejects_invalid_thinking_level(self):
         store = LLMSettingsStore(str(self.path))
@@ -91,6 +93,59 @@ class LLMSettingsStoreTestCase(unittest.TestCase):
                 "k",
                 thinking_level="medium",
             )
+
+    def test_generate_timeout_roundtrip_and_partial_save_preserves_it(self):
+        store = LLMSettingsStore(str(self.path))
+        self.assertEqual(store.public()["generate_timeout"], 300)
+
+        store.save(
+            "openai",
+            "http://127.0.0.1:8000",
+            "m1",
+            "k",
+            generate_timeout="1800",
+        )
+
+        reloaded = LLMSettingsStore(str(self.path))
+        self.assertEqual(reloaded.data["generate_timeout"], 1800)
+        self.assertEqual(reloaded.public()["generate_timeout"], 1800)
+        self.assertEqual(reloaded.to_llm_options()["llm_generate_timeout"], 1800)
+
+        reloaded.save(
+            "openai",
+            "http://127.0.0.1:8000",
+            "m1",
+            "k",
+            thinking_level="high",
+        )
+        self.assertEqual(reloaded.data["generate_timeout"], 1800)
+
+    def test_save_rejects_invalid_generate_timeout(self):
+        store = LLMSettingsStore(str(self.path))
+        for value in (0, -1, 3601, 3.5, "oops", True, 10 ** 400):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    store.save(
+                        "openai",
+                        "http://127.0.0.1:8000",
+                        "m1",
+                        "k",
+                        generate_timeout=value,
+                    )
+
+    def test_invalid_generate_timeout_in_file_falls_back_to_default(self):
+        self.path.write_text(
+            json.dumps({
+                "backend": "openai",
+                "base_url": "http://127.0.0.1:8000",
+                "model": "m1",
+                "generate_timeout": 99999,
+            }),
+            encoding="utf-8",
+        )
+        store = LLMSettingsStore(str(self.path))
+        self.assertEqual(store.data["generate_timeout"], 300)
+        self.assertEqual(store.public()["generate_timeout"], 300)
 
     def test_to_llm_options_uses_saved_config_only(self):
         store = LLMSettingsStore(str(self.path))
