@@ -601,10 +601,8 @@ class StreamAndBranchTestCase(unittest.TestCase):
         history = self.friend.get_recent_history(10)
         self.assertEqual([entry["role"] for entry in history], ["user"])
         self.assertEqual(history[0]["content"], "先存我")
-        main = json.loads(
-            (self.tmp / "main.json").read_text(encoding="utf-8")
-        )
-        self.assertEqual(main["messages"][0]["content"], "先存我")
+        stored = self.friend.conversation_store.load_messages("main")
+        self.assertEqual(stored[0]["content"], "先存我")
         generator.close()
 
     def test_mainline_asks_with_options(self):
@@ -628,11 +626,9 @@ class StreamAndBranchTestCase(unittest.TestCase):
         self.assertEqual(history[1]["options"], ["咖啡", "茶"])
         self.assertFalse(history[1]["answered"])
 
-        main = json.loads(
-            (self.tmp / "main.json").read_text(encoding="utf-8")
-        )
-        self.assertEqual(len(main["messages"]), 2)
-        self.assertEqual(main["messages"][1]["options"], ["咖啡", "茶"])
+        stored = self.friend.conversation_store.load_messages("main")
+        self.assertEqual(len(stored), 2)
+        self.assertEqual(stored[1]["options"], ["咖啡", "茶"])
         self.assertFalse((self.tmp / "memory.md").exists())
 
         # 刷新后重新加载：未回答的提问仍带选项
@@ -903,24 +899,49 @@ class StreamAndBranchTestCase(unittest.TestCase):
         self.assertTrue(done["history_changed"])
         self.assertEqual(adapter.mainline_calls, 3)
         self.assertEqual(done["response"], "已经整理好了")
-        self.assertNotEqual(
+        self.assertEqual(
             self.friend.memory.get_session()["id"],
             old_session_id,
         )
+        self.assertEqual(self.friend.memory.get_session()["level"], 1)
 
-        # 提炼后开新会话：最后一条保留下来，被提炼的原消息不在主线里，
-        # 只保存在磁盘上的提炼记录里。
+        # 提炼压缩主会话：压缩摘要写回主会话并代替被压缩的原消息，
+        # 最后一条保留在摘要后面；被压缩的前缀成为历史层级 2。
         history = self.friend.get_recent_history(0)
         self.assertEqual(
             [entry["content"] for entry in history],
-            ["消息A", "已经整理好了"],
+            ["提炼后的总结", "消息A", "已经整理好了"],
         )
+        summary_entry = history[0]
+        self.assertEqual(summary_entry["kind"], "distill_summary")
+        self.assertEqual(summary_entry["role"], "ai")
+        self.assertEqual(
+            summary_entry["distill"]["source_ids"],
+            [entry["id"] for entry in entries],
+        )
+        self.assertEqual(summary_entry["distill"]["source_count"], 4)
+        archived_session_id = summary_entry["distill"]["archived_session_id"]
+        self.assertTrue(archived_session_id)
         record_files = list(self.friend.distill_dir.glob("*.json"))
         self.assertEqual(len(record_files), 1)
         record = json.loads(record_files[0].read_text(encoding="utf-8"))
         self.assertEqual(record["提炼"], "提炼后的总结")
+        self.assertEqual(record["level"], 2)
         self.assertEqual(
             [item["content"] for item in record["原内容"]],
+            ["消息B", "消息C", "消息D", "消息E"],
+        )
+        self.assertEqual(record["summary_message_id"], summary_entry["id"])
+        self.assertEqual(
+            record["source_message_ids"], [entry["id"] for entry in entries]
+        )
+        self.assertEqual(record["source_count"], 4)
+        self.assertEqual(
+            record["archived_session_id"], archived_session_id
+        )
+        archived = self.friend.archive_store.read(archived_session_id)
+        self.assertEqual(
+            [item["content"] for item in archived["messages"]],
             ["消息B", "消息C", "消息D", "消息E"],
         )
 
@@ -930,7 +951,7 @@ class StreamAndBranchTestCase(unittest.TestCase):
             for item in adapter.mainline_requests[1]
         )
         self.assertIn("read_distill", latest)
-        self.assertIn("已开启新会话", latest)
+        self.assertIn("旧历史层级 +1", latest)
 
         # 第三轮请求才拿到 read_distill 的结果。
         read_result_text = "\n".join(
@@ -950,7 +971,7 @@ class StreamAndBranchTestCase(unittest.TestCase):
         self.assertNotIn("source_ids", tool_data)
         self.assertNotIn("short_id", tool_data)
 
-        # 下一轮（新会话）不再携带被提炼的 b/c/d/e；需要时仍可用工具读取。
+        # 下一轮（同一条主会话）不再携带被提炼的 b/c/d/e；需要时仍可用工具读取。
         recorder = RecordingAdapter()
         self.friend.llm_adapter = recorder
         list(self.friend.stream_message("继续"))
@@ -960,6 +981,9 @@ class StreamAndBranchTestCase(unittest.TestCase):
         )
         self.assertNotIn("消息B", next_text)
         self.assertIn("消息A", next_text)
+        # 下一轮请求直接带着压缩摘要（并标明来源数量），不再带被压缩的原文。
+        self.assertIn("此前对话的压缩摘要", next_text)
+        self.assertIn("提炼后的总结", next_text)
 
         reloaded = AIFriend(
             memory_path=str(self.tmp / "memory.md"),
@@ -972,8 +996,9 @@ class StreamAndBranchTestCase(unittest.TestCase):
         reloaded_history = reloaded.get_recent_history(10)
         self.assertEqual(
             [item["content"] for item in reloaded_history],
-            ["消息A", "已经整理好了", "继续", "好的"],
+            ["提炼后的总结", "消息A", "已经整理好了", "继续", "好的"],
         )
+        self.assertEqual(reloaded_history[0]["kind"], "distill_summary")
         reread = json.loads(reloaded.tools.execute("read_distill", {"raw": True}))
         self.assertTrue(reread["ok"])
         self.assertEqual(

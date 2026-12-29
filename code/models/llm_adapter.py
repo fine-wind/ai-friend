@@ -66,11 +66,16 @@ def _env(name: str, default: Optional[str] = None) -> Optional[str]:
     return value.strip()
 
 
-def load_env_file(path: Optional[str] = None) -> None:
+_AUTH_SECRET_ENV_KEYS = ("AIFRIEND_PASSWORD", "AIFRIEND_PASSWORD_HASH")
+
+
+def load_env_file(path: Optional[str] = None, *, include_auth: bool = False) -> None:
     """从项目根目录的 .env 读取 AIFRIEND_* 配置。
 
     - 只读取 AIFRIEND_ 开头的键
     - 已存在的系统环境变量优先，不会被 .env 覆盖
+    - 默认跳过登录口令/哈希，避免运行中重新读取 .env 时把它们带进子进程环境；
+      启动时的认证加载会显式传 include_auth=True，随后再由服务清理这两个变量。
     """
     env_path = Path(path) if path else Path(__file__).resolve().parents[2] / ".env"
     try:
@@ -90,6 +95,9 @@ def load_env_file(path: Optional[str] = None) -> None:
         value = value.strip()
         if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
             value = value[1:-1]
+
+        if key in _AUTH_SECRET_ENV_KEYS and not include_auth:
+            continue
 
         if key.startswith("AIFRIEND_"):
             current = os.environ.get(key)
@@ -904,6 +912,20 @@ def _http_embeddings(
         elapsed_ms(started),
     )
     return vectors
+
+
+def request_embeddings(
+    base_url: str,
+    api_key: str,
+    model: str,
+    texts: List[str],
+) -> List[List[float]]:
+    """调用独立 Embedding 服务的 OpenAI 兼容接口。
+
+    这是给知识库使用的公开入口；它与 LLM 适配器实例无关，地址、密钥和模型
+    全部由调用方传入（通常来自 ``config/rag.json``）。
+    """
+    return _http_embeddings(base_url, api_key, model, texts)
 
 
 def _history_to_messages(history: Optional[List[Dict[str, Any]]]) -> List[Dict[str, str]]:

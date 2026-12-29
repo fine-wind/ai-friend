@@ -129,11 +129,10 @@ class MemoryDedupeTestCase(unittest.TestCase):
     def test_dated_memory_survives_reload(self):
         self.memory.add_memory("按日期保存的记忆", date="2026-12-15")
         self.assertFalse((self.tmp / "memory.md").exists())
-        calendar = (
-            self.tmp / "calendar" / "2026-12.json"
-        ).read_text(encoding="utf-8")
-        self.assertIn('"type": "memory"', calendar)
-        self.assertIn('"date": "2026-12-15"', calendar)
+        self.assertTrue((self.tmp / "friend.db").exists())
+        event = self.memory.calendar.list_events(event_type="memory")[0]
+        self.assertEqual(event["type"], "memory")
+        self.assertEqual(event["date"], "2026-12-15")
 
         reloaded = MemoryManager(
             memory_path=str(self.tmp / "memory.md"),

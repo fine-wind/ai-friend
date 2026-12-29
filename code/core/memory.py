@@ -1,23 +1,16 @@
 """记忆管理模块
 
-- **长期记忆**：直接记录在这个 agent 自己的日历（``data/calendar/YYYY-MM.json``）里，事项类型为
-  ``memory``，按日期保存；不再读写 ``data/memory.md``。
-- **主线聊天记录**：逐条消息保存在 `data/main.json`
+- **长期记忆**：直接记录在这个 agent 自己的日历（SQLite 的 calendar_events 表）里，
+  事项类型为 ``memory``，按日期保存；不再读写 ``data/memory.md``。
+- **主线聊天记录 / 历史归档**：全部保存在 ``data/friend.db`` 的
+  ``sessions`` / ``messages`` 表中（见 ``conversation_store.py``）。旧版
+  ``data/main.json``、``data/sessions/*.json``、``data/archive/*.json`` 会在首次
+  启动时自动迁移为 SQLite 并重命名为 ``*.migrated``。
 
-`data/main.json` 示例：
-
-    {
-      "version": "2.0",
-      "session": {"id": "...", "started_at": "2026-12-11T16:00:00"},
-      "updated_at": "2026-12-11T16:30:00",
-      "messages": [
-        {"id": "...", "timestamp": "...", "role": "user", "content": "你好"},
-        {"id": "...", "timestamp": "...", "role": "ai", "content": "你好呀"}
-      ]
-    }
-
-`main.json` 里的 `messages` 只保存**本次会话**：调用 `distill` 后，提炼结果和
-被提炼的原消息按时间保存到 `data/distill/`，然后开一个新会话（`session.id` 变化）。
+每个 ``MemoryManager`` 只持有一个会话（唯一主会话 id 为 ``main``）的消息
+列表，写入时按会话整体替换自己的那些消息行。会话层级 ``level`` 存在
+``sessions`` 表里：主会话恒为 1，历史会话 2、3、4……；``/new``、``distill``
+等动作会让全部历史会话层级 +1。
 
 部分消息是程序内部事件（分叉结果、日历提醒等），带 `hidden=true`，会进入模型
 上下文但不会显示在聊天页面。
@@ -37,32 +30,19 @@ from typing import Any, Dict, List, Optional
 from .calendar import MAX_TITLE_CHARS as CALENDAR_MAX_TITLE_CHARS
 from .calendar import CalendarStore
 from .context_budget import estimate_tokens, truncate_to_tokens
-from .storage import (
-    parse_markdown_fields,
-    read_json,
-    write_json,
-    write_text_atomic,
+from .conversation_store import (
+    BACKGROUND_EVENT_KINDS,
+    ConversationStore,
+    extract_title,
+    normalize_history_entry as _normalize_history_entry,
+    normalize_trace_steps as _normalize_trace_steps,
+    strip_leaked_message_id as _strip_leaked_message_id,
 )
+from .storage import parse_markdown_fields
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_MEMORY_PATH = PROJECT_ROOT / "data" / "memory.md"
 DEFAULT_MAIN_PATH = PROJECT_ROOT / "data" / "main.json"
-# 这些是后台任务产生的“数据”，不是规则；进入模型上下文时统一用 user 角色 +
-# <background_event> 包裹，system 角色只留给系统提示词和规则。
-BACKGROUND_EVENT_KINDS = {
-    "branch_result",
-    "scheduled_task",
-    "calendar_reminder",
-}
-
-_LEAKED_MESSAGE_ID_RE = re.compile(
-    r"^\[消息ID：[0-9A-Za-z_-]{1,16}\]\r?\n?"
-)
-
-
-def _strip_leaked_message_id(text: Any) -> str:
-    """去掉模型复读到正文开头的消息编号标记（标记只应存在于模型请求里）。"""
-    return _LEAKED_MESSAGE_ID_RE.sub("", str(text or ""), count=1)
 
 # ------------------------- 长期记忆的相似度 -------------------------
 #
@@ -182,10 +162,7 @@ def _default_data() -> Dict[str, Any]:
         "user_preferences": {},
         "knowledge_base": [],
         "relationships": {},
-        "current_context": {
-            "mood": "neutral",
-            "recent_events": [],
-        },
+        "current_context": {"recent_events": []},
     }
 
 
@@ -205,114 +182,6 @@ def _normalize_session(raw: Any) -> Dict[str, Any]:
         "id": session_id,
         "started_at": str(raw.get("started_at") or ""),
     }
-
-
-def _normalize_trace_steps(raw: Any) -> Optional[List[Dict[str, Any]]]:
-    """整理消息里用于展示的步骤块（思考 / 回复 / 工具调用 / 工具结果）。
-
-    这些步骤只用于聊天页展示，不参与发给模型的消息拼装。
-    """
-    if not isinstance(raw, list):
-        return None
-    steps: List[Dict[str, Any]] = []
-    for item in raw:
-        if not isinstance(item, dict):
-            continue
-        kind = str(item.get("type") or "")
-        if kind in ("thinking", "message"):
-            text = item.get("text")
-            if not isinstance(text, str) or not text:
-                continue
-            text = _strip_leaked_message_id(text)
-            if not text:
-                continue
-            steps.append({"type": kind, "text": text})
-        elif kind == "tool_call":
-            name = str(item.get("name") or "").strip()
-            if not name:
-                continue
-            arguments = item.get("arguments")
-            if not isinstance(arguments, dict):
-                arguments = {"_value": arguments}
-            steps.append({
-                "type": "tool_call",
-                "id": str(item.get("id") or ""),
-                "name": name,
-                "arguments": arguments,
-            })
-        elif kind == "tool_result":
-            result = item.get("result")
-            if not isinstance(result, str):
-                result = json.dumps(result, ensure_ascii=False)
-            steps.append({
-                "type": "tool_result",
-                "id": str(item.get("id") or ""),
-                "name": str(item.get("name") or ""),
-                "result": result,
-            })
-    return steps or None
-
-
-def _normalize_history_entry(item: Any) -> Optional[Dict[str, Any]]:
-    """整理一条主线消息。"""
-    if not isinstance(item, dict):
-        return None
-    role = str(item.get("role") or "").strip()
-    content = str(item.get("content") or "")
-    if role in ("ai", "assistant"):
-        content = _strip_leaked_message_id(content)
-    if not role or not content:
-        return None
-    entry: Dict[str, Any] = {
-        "id": str(item.get("id") or uuid.uuid4()),
-        "timestamp": str(item.get("timestamp") or ""),
-        "role": role,
-        "content": content,
-    }
-    raw_options = item.get("options")
-    if isinstance(raw_options, list):
-        options = [
-            str(option).strip()
-            for option in raw_options
-            if str(option).strip()
-        ]
-        if options:
-            entry["options"] = options
-            entry["answered"] = bool(item.get("answered", False))
-    if item.get("turn_id"):
-        entry["turn_id"] = str(item["turn_id"])
-    if item.get("hidden"):
-        entry["hidden"] = True
-    for key in (
-        "kind",
-        "event_id",
-        "task_id",
-        "tool_call_id",
-        "tool_name",
-        "tool_call_reasoning",
-        "tool_call_reasoning_field",
-    ):
-        if item.get(key):
-            entry[key] = str(item[key])
-    if isinstance(item.get("tool_arguments"), dict):
-        entry["tool_arguments"] = dict(item["tool_arguments"])
-    # 兼容旧数据：后台任务输出曾经以 system 角色保存，读取时归为后台数据，
-    # 避免把分支结果 / 定时任务结果 / 日历提醒送进 system。
-    if (
-        entry.get("role") == "system"
-        and entry.get("kind") in BACKGROUND_EVENT_KINDS
-    ):
-        entry["role"] = "user"
-    steps = _normalize_trace_steps(item.get("steps"))
-    if steps:
-        entry["steps"] = steps
-    reasoning = item.get("reasoning")
-    if isinstance(reasoning, str) and reasoning:
-        entry["reasoning"] = reasoning
-        entry["reasoning_field"] = str(
-            item.get("reasoning_field") or "reasoning_content"
-        )
-    return entry
 
 
 def _split_sections(text: str) -> Dict[str, List[str]]:
@@ -360,7 +229,6 @@ def _render_markdown(data: Dict[str, Any]) -> str:
     lines.append("")
 
     lines.extend(["## 当前状态", ""])
-    lines.append(f"- 情绪：{context.get('mood', 'neutral')}")
     lines.append("- 最近事件：")
     for event in context.get("recent_events") or []:
         lines.append(f"  - {event}")
@@ -426,8 +294,6 @@ def _parse_markdown(text: str) -> Optional[Dict[str, Any]]:
 
     state_lines = sections.pop("当前状态", [])
     state = parse_markdown_fields("\n".join(state_lines))
-    if "情绪" in state:
-        data["current_context"]["mood"] = state["情绪"] or "neutral"
 
     events: List[str] = []
     in_events = False
@@ -520,13 +386,16 @@ def _parse_markdown(text: str) -> Optional[Dict[str, Any]]:
 
 
 class MemoryManager:
-    """管理长期记忆（直接读写这个 agent 自己的日历）与主线聊天记录（JSON）"""
+    """管理长期记忆（SQLite 日历）与一个会话的聊天记录（SQLite）"""
 
     def __init__(
         self,
         memory_path: Optional[str] = None,
         main_path: Optional[str] = None,
         calendar: Optional[CalendarStore] = None,
+        conversation_store: Optional[ConversationStore] = None,
+        session_id: Optional[str] = None,
+        db_path: Optional[str] = None,
     ) -> None:
         self.memory_path = Path(memory_path) if memory_path else DEFAULT_MEMORY_PATH
         if main_path is not None:
@@ -535,8 +404,26 @@ class MemoryManager:
             self.main_path = self.memory_path.with_name("main.json")
         else:
             self.main_path = DEFAULT_MAIN_PATH
+        if session_id:
+            self.session_id = str(session_id)
+        else:
+            stem = self.main_path.stem
+            if self.main_path.parent.name == "sessions" or stem.startswith("s-"):
+                self.session_id = stem
+            else:
+                self.session_id = "main"
+        if conversation_store is not None:
+            self.conversation_store = conversation_store
+        else:
+            data_dir = self.main_path.parent
+            db_file = Path(db_path) if db_path else data_dir / "friend.db"
+            self.conversation_store = ConversationStore(
+                str(db_file), legacy_dir=str(data_dir)
+            )
+        self.db_path = self.conversation_store.db_path
         self.calendar = calendar or CalendarStore(
-            str(self.memory_path.with_name("calendar.json"))
+            str(self.memory_path.with_name("calendar.json")),
+            db_path=str(self.db_path),
         )
         self.memory_data: Dict[str, Any] = _default_data()
         self.session: Dict[str, Any] = _new_session()
@@ -549,12 +436,38 @@ class MemoryManager:
         return _default_data()
 
     def _load(self) -> None:
-        """加载主线聊天记录；长期记忆在日历里，不再读取记忆文件。"""
+        """从 SQLite 加载当前会话的聊天记录；长期记忆在日历表里。"""
         self.memory_data = _default_data()
-        history = self._read_main_history()
-        if history is None:
-            history = []
-            self._write_main_history(history)
+        self.conversation_store.import_pending_legacy()
+        if self.session_id == "main":
+            # 主会话是唯一可以聊天的会话：只有第一次打开（或旧主会话被删除后）
+            # 才会在这里新建；之后每次打开都复用同一条 main。
+            row = self.conversation_store.ensure_main_session()
+        else:
+            row = self.conversation_store.get_session_row(self.session_id)
+            if row is None:
+                row = self.conversation_store.ensure_live_session(self.session_id)
+        memory_session_id = str(row.get("memory_session_id") or "")
+        started_at = str(row.get("started_at") or "")
+        if not memory_session_id:
+            memory_session_id = str(uuid.uuid4())
+        if not started_at:
+            started_at = datetime.now().isoformat()
+        self.session = {"id": memory_session_id, "started_at": started_at}
+        if (
+            memory_session_id != str(row.get("memory_session_id") or "")
+            or started_at != str(row.get("started_at") or "")
+        ):
+            self.conversation_store.update_session_fields(
+                self.session_id,
+                memory_session_id=memory_session_id,
+                started_at=started_at,
+            )
+        history: List[Dict[str, Any]] = []
+        for item in self.conversation_store.load_messages(self.session_id):
+            entry = _normalize_history_entry(item)
+            if entry is not None:
+                history.append(entry)
         self.memory_data["chat_history"] = history
 
     def save(self) -> None:
@@ -562,7 +475,7 @@ class MemoryManager:
         self._save()
 
     def reload(self) -> None:
-        """重新读取主线聊天记录和日历文件。"""
+        """重新读取当前会话聊天记录和日历事项。"""
         self.calendar.load()
         self._load()
 
@@ -636,7 +549,7 @@ class MemoryManager:
         )
 
     def delete_memory(self, memory_id: str) -> Dict[str, Any]:
-        """按 ID 删除日历里的一条记忆（供日历页和 delete_memory 工具调用）。"""
+        """按 ID 逻辑删除日历里的一条记忆（供日历页和 delete_memory 工具调用）。"""
         target = str(memory_id or "").strip()
         if not target:
             raise ValueError("缺少记忆 ID")
@@ -653,39 +566,18 @@ class MemoryManager:
                 "memory": {"id": target, "date": day, "content": content},
             }
 
-    def _read_main_history(self) -> Optional[List[Dict[str, Any]]]:
-        """读取 main.json；文件不存在返回 None"""
-        if not self.main_path.exists():
-            return None
-        raw = read_json(self.main_path)
-        if isinstance(raw, dict):
-            self.session = _normalize_session(raw.get("session"))
-            messages = raw.get("messages")
-        else:
-            messages = raw
-        if not isinstance(messages, list):
-            return []
-        history: List[Dict[str, Any]] = []
-        for item in messages:
-            entry = _normalize_history_entry(item)
-            if entry is not None:
-                history.append(entry)
-        return history
-
     def _write_main_history(self, history: List[Dict[str, Any]]) -> None:
         with self._lock:
             try:
-                write_json(
-                    self.main_path,
-                    {
-                        "version": "2.0",
-                        "session": self.session,
-                        "updated_at": datetime.now().isoformat(),
-                        "messages": history,
-                    },
-                    mode=0o600,
+                self.conversation_store.replace_messages(
+                    self.session_id, history
                 )
-            except OSError as e:
+                self.conversation_store.update_session_fields(
+                    self.session_id,
+                    memory_session_id=str(self.session.get("id") or ""),
+                    started_at=str(self.session.get("started_at") or ""),
+                )
+            except Exception as e:
                 print(f"保存聊天记录失败：{e}")
 
     def _save_memory(self) -> None:
@@ -837,62 +729,40 @@ class MemoryManager:
                 self._save_history()
             return entries
 
-    def archive_main_history(self, archive_dir: Optional[Path] = None) -> Optional[Path]:
-        """把当前主线聊天记录备份到归档目录
-
-        返回归档文件路径；没有可备份的历史时返回 None。
-        同一秒内重复备份会自动追加序号，避免覆盖。
-        """
-        history = self.memory_data.get("chat_history", [])
-        if not isinstance(history, list) or not history:
-            return None
-        target_dir = Path(archive_dir) if archive_dir else self.main_path.parent / "archive"
-        try:
-            target_dir.mkdir(parents=True, exist_ok=True)
-            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-            path = target_dir / f"main-{stamp}.json"
-            counter = 1
-            while path.exists():
-                path = target_dir / f"main-{stamp}-{counter}.json"
-                counter += 1
-            write_json(
-                path,
-                {
-                    "version": "1.0",
-                    "archived_at": datetime.now().isoformat(),
-                    "messages": history,
-                },
-                mode=0o600,
-            )
-            return path
-        except OSError as e:
-            print(f"备份聊天记录失败：{e}")
-            return None
-
-    def clear_history(self) -> None:
-        """清空主线聊天记录并开一个新会话（长期记忆不受影响）"""
-        self.start_new_session()
-
-    def start_new_session(
-        self,
-        history: Optional[List[Dict[str, Any]]] = None,
-    ) -> Dict[str, Any]:
-        """开一个新会话并换一个新的 session.id。
-
-        ``history`` 为空时清空本次会话；传消息列表时把它作为新会话的初始消息
-        （提炼时把最后保留的几条带进新会话）。只写一次 main.json。
-        """
-        with self._lock:
-            self.session = _new_session()
-            new_history = list(history) if history else []
-            self.memory_data["chat_history"] = new_history
-            self._write_main_history(new_history)
-            return dict(self.session)
-
     def get_session(self) -> Dict[str, Any]:
-        """返回当前会话标识（id / started_at）。"""
+        """返回当前主会话标识（id / started_at / level / session_id）。"""
         with self._lock:
-            return dict(self.session)
+            session = dict(self.session)
+            row = self.conversation_store.get_session_row(self.session_id)
+            session["level"] = int((row or {}).get("level") or 1)
+            session["session_id"] = self.session_id
+            return session
+
+    def ensure_main_session_loaded(self) -> Dict[str, Any]:
+        """确保主会话存在；若它刚被重建（如旧主会话已在回收站），重新载入消息。"""
+        if self.session_id != "main":
+            return self.get_session()
+        with self._lock:
+            row = self.conversation_store.ensure_main_session()
+            if str(row.get("memory_session_id") or "") != str(
+                self.session.get("id") or ""
+            ):
+                self._load()
+            return self.get_session()
+
+    def advance_levels(self, reason: str = "") -> Dict[str, Any]:
+        """把全部历史会话层级 +1（主会话层级恒为 1）。"""
+        return self.conversation_store.advance_levels(reason)
+
+    def start_new_conversation(self) -> Dict[str, Any]:
+        """``/new``：归档当前主会话、旧历史下移一层，并重置为空白主会话。"""
+        if self.session_id != "main":
+            raise ValueError("只有主会话可以开启新会话")
+        with self._lock:
+            result = self.conversation_store.start_new_main_conversation()
+            self._load()
+            result["session"] = self.get_session()
+            return result
 
     def replace_history(self, history: List[Dict[str, Any]]) -> None:
         """整体替换主线聊天记录。"""
@@ -932,8 +802,8 @@ class MemoryManager:
     def render_memory_block(self, max_tokens: Optional[int] = None) -> str:
         """把记忆渲染成文本块（供页面预览与统计使用，不含时间戳等易变字段）。
 
-        只包含用户偏好、最近事件和长期记忆，情绪等每轮都会变的内容不进入
-        上下文，保证这段文本逐字节稳定。
+        只包含用户偏好、最近事件和长期记忆等稳定内容，保证这段文本逐字节
+        稳定。
 
         预算不够时**保住最新的记忆**：偏好和最近事件始终保留，长期记忆从最新
         一条往前装，剩下的旧记忆不进上下文（它们还在日历里，可以用

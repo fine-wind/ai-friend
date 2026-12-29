@@ -1,0 +1,93 @@
+/* 全站统一主导航。各页面只引入这一份样式；当前页由服务端写入 aria-current="page"。 */
+.site-nav {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+    max-width: 100%;
+    padding: 4px;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    border-radius: 16px;
+    background: rgba(255, 255, 255, 0.14);
+    box-shadow: 0 4px 16px rgba(28, 26, 71, 0.08);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+}
+
+.site-nav-links {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 2px;
+}
+
+.site-nav-link {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 34px;
+    padding: 7px 13px;
+    border: 0;
+    border-radius: 12px;
+    background: transparent;
+    color: rgba(255, 255, 255, 0.92);
+    font-family: inherit;
+    font-size: 0.86rem;
+    font-weight: 500;
+    line-height: 1.2;
+    text-decoration: none;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background 0.15s ease, color 0.15s ease;
+}
+
+.site-nav-link:hover {
+    background: rgba(255, 255, 255, 0.18);
+    color: #fff;
+}
+
+.site-nav-link:focus-visible {
+    outline: 2px solid rgba(255, 255, 255, 0.9);
+    outline-offset: 2px;
+}
+
+.site-nav-link[aria-current="page"] {
+    background: #fff;
+    color: #4c51bf;
+    font-weight: 650;
+    box-shadow: 0 2px 8px rgba(36, 31, 96, 0.18);
+}
+
+.site-nav-logout {
+    background: rgba(255, 255, 255, 0.08);
+    color: rgba(255, 255, 255, 0.88);
+}
+
+.site-nav-logout:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.22);
+}
+
+.site-nav-logout:disabled {
+    opacity: 0.6;
+    cursor: wait;
+}
+
+.site-nav [hidden] {
+    display: none !important;
+}
+
+@media (max-width: 560px) {
+    .site-nav {
+        width: 100%;
+    }
+
+    .site-nav-links {
+        flex: 1 1 auto;
+        justify-content: space-between;
+    }
+
+    .site-nav-link {
+        padding: 7px 11px;
+        font-size: 0.82rem;
+    }
+}

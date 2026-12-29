@@ -1,0 +1,13 @@
+.git
+.gitignore
+.env
+.env.*
+docs/
+config/
+data/
+friends/
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*.md
+.acl-reports/

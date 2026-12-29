@@ -11,6 +11,7 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
@@ -18,6 +19,7 @@ if str(ROOT) not in sys.path:
 
 from code.core.ai_friend import AIFriend
 from code.core.llm_settings import LLMSettingsStore
+from code.core.rag_settings import RAGSettingsStore
 from code.core.friend_profile import FriendProfile
 from code.models.llm_adapter import LLMAdapter
 from code.web import web_interface
@@ -87,6 +89,24 @@ class SlowAdapter(StreamingAdapter):
         yield {"type": "text", "text": "慢回复"}
 
 
+class ConcurrentSlowAdapter(StreamingAdapter):
+    """可验证多个会话同时进入模型请求的阻塞适配器。"""
+
+    def __init__(self):
+        super().__init__()
+        self.started = threading.Event()
+        self.release = threading.Event()
+        self._count_lock = threading.Lock()
+        self.started_count = 0
+
+    def stream_chat(self, messages, tools=None):
+        with self._count_lock:
+            self.started_count += 1
+            self.started.set()
+        self.release.wait(timeout=15)
+        yield {"type": "text", "text": "并发回复"}
+
+
 class WebAPITestCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -114,6 +134,9 @@ class WebAPITestCase(unittest.TestCase):
             profile_path=str(tmp / "friend.json"),
             branch_dir=str(tmp / "branches"),
             workspace_dir=str(tmp / "work"),
+            knowledge_dir=str(tmp / "knowledge"),
+            rag_index_path=str(tmp / "rag_index.json"),
+            knowledge_catalog_path=str(tmp / "knowledge_catalog.json"),
             llm_backend="none",
             llm_use_env=False,
         )
@@ -121,6 +144,7 @@ class WebAPITestCase(unittest.TestCase):
         web_interface._settings = LLMSettingsStore(
             str(tmp / "llm.json")
         )
+        web_interface._rag_settings = RAGSettingsStore(str(tmp / "rag.json"))
 
     def tearDown(self):
         with web_interface._turn_lock:
@@ -132,6 +156,7 @@ class WebAPITestCase(unittest.TestCase):
             web_interface._friend.close()
         web_interface._friend = None
         web_interface._settings = None
+        web_interface._rag_settings = None
         self._test_tmp.cleanup()
 
     def _get(self, path):
@@ -158,6 +183,34 @@ class WebAPITestCase(unittest.TestCase):
             finally:
                 e.close()
 
+    def _assert_site_nav(self, text, active_href):
+        """每个页面顶部都使用同一组主导航，当前页高亮，且没有重复入口。"""
+        self.assertEqual(text.count('<nav class="site-nav"'), 1)
+        nav_start = text.index('<nav class="site-nav"')
+        nav_end = text.index('</nav>', nav_start) + len('</nav>')
+        nav = text[nav_start:nav_end]
+        for href in ("/", "/planner", "/knowledge", "/settings"):
+            self.assertEqual(nav.count(f'href="{href}"'), 1, href)
+        self.assertEqual(nav.count("data-auth-logout"), 1)
+        self.assertIn("退出登录", nav)
+        self.assertEqual(nav.count('aria-current="page"'), 1)
+        current = nav.split('aria-current="page"', 1)[0].rsplit("<a ", 1)[1]
+        self.assertIn(f'href="{active_href}"', current)
+        for redundant in (
+            'href="/settings/deleted-sessions"',
+            'href="/settings#ragBody"',
+            "返回聊天",
+        ):
+            self.assertNotIn(redundant, nav)
+        return nav
+
+    def _archive_main(self):
+        """把主会话当前消息归档成只读历史，并清空主会话（测试历史功能用）。"""
+        friend = web_interface._friend
+        summary = friend.conversation_store.archive_session("main")
+        friend.memory.replace_history([])
+        return summary
+
     def test_index_page(self):
         status, content_type, body = self._get("/")
         self.assertEqual(status, 200)
@@ -181,20 +234,23 @@ class WebAPITestCase(unittest.TestCase):
         self.assertIn("queueSendBtn.disabled = false", text)
         self.assertIn("retryLastMessage", text)
         self.assertIn("context_usage", text)
-        self.assertIn('id="newConversationBtn"', text)
         self.assertNotIn("data.auto_turn_id", text)
         self.assertNotIn("autoTurnId", text)
-        self.assertIn('点击开启新会话', text)
-        self.assertIn('id="historySidebar"', text)
-        self.assertIn('class="app-body"', text)
-        self.assertIn('id="sidebarToggle"', text)
-        self.assertIn('id="historyList"', text)
-        self.assertIn('id="currentSessionBtn"', text)
-        self.assertIn('id="historyBanner"', text)
-        self.assertIn('id="backToCurrentBtn"', text)
-        self.assertIn('history-delete-btn', text)
-        self.assertIn('sidebar-collapsed', text)
-        self.assertIn('/api/history/sessions/delete', text)
+        # 左侧会话列表、新建会话入口全部移除。
+        for removed in (
+            'id="historySidebar"', 'id="sidebarToggle"', 'id="historyList"',
+            'id="currentSessionBtn"', 'id="newSessionBtn"',
+            'id="newConversationBtn"', 'id="historyBanner"',
+            'id="backToCurrentBtn"', 'class="sidebar"', 'history-delete-btn',
+            'sidebar-collapsed', '/api/sessions/delete', "fetch('/api/sessions'",
+            '/api/chat/new', '点击开启新会话', '会话列表',
+        ):
+            self.assertNotIn(removed, text)
+        # 主导航统一放在顶部，聊天页的当前项高亮，旧的右下角快捷入口已移除。
+        nav_start = text.index('<nav class="site-nav"')
+        self._assert_site_nav(text, "/")
+        self.assertLess(nav_start, text.index('class="chat-container"'))
+        self.assertNotIn("corner-nav", text)
         self.assertNotIn("wrapup_done", text)
 
     def test_settings_page(self):
@@ -218,6 +274,12 @@ class WebAPITestCase(unittest.TestCase):
         self.assertIn("Embedding / RAG", text)
         self.assertIn("MCP 工具", text)
         self.assertIn('aria-controls="mcpBody"', text)
+        self.assertIn("已删除会话", text)
+        self.assertIn('aria-controls="deletedSessionsBody"', text)
+        self.assertIn('id="deletedSessionList"', text)
+        self.assertIn("/api/sessions/deleted", text)
+        self.assertIn("/api/sessions/purge", text)
+        self.assertIn("彻底删除", text)
         self.assertIn('class="card-header"', text)
         self.assertIn('href="/planner"', text)
         # 朋友设定应位于 LLM 后端之上，且各块都可折叠
@@ -236,6 +298,43 @@ class WebAPITestCase(unittest.TestCase):
         )
         friend_body = text[text.index('id="friendBody"'):text.index('aria-controls="systemBody"')]
         self.assertNotIn('id="sendKey"', friend_body)
+
+        # 设置页的「已删除会话」也有独立地址（直接打开对应卡片）。
+        status, content_type, body = self._get("/settings/deleted-sessions")
+        self.assertEqual(status, 200)
+        self.assertEqual(content_type, "text/html")
+        self.assertIn("已删除会话", body.decode("utf-8"))
+
+    def test_shared_primary_navigation(self):
+        pages = {
+            "/": "/",
+            "/planner": "/planner",
+            "/knowledge": "/knowledge",
+            "/settings": "/settings",
+            "/settings/deleted-sessions": "/settings",
+        }
+        shared_nav = []
+        for path, active_href in pages.items():
+            status, content_type, body = self._get(path)
+            self.assertEqual(status, 200, path)
+            self.assertEqual(content_type, "text/html", path)
+            text = body.decode("utf-8")
+            nav = self._assert_site_nav(text, active_href)
+            shared_nav.append(nav.replace(' aria-current="page"', ""))
+            for removed_class in (
+                "corner-nav",
+                "header-links",
+                "pill-link",
+                "back-link",
+            ):
+                self.assertNotIn(removed_class, text, path)
+        # 各页面实际渲染的是同一份导航（只差当前页的 aria-current 标记）。
+        self.assertEqual(len(set(shared_nav)), 1)
+
+        status, content_type, body = self._get("/site-nav.css")
+        self.assertEqual(status, 200)
+        self.assertEqual(content_type, "text/css")
+        self.assertIn(".site-nav", body.decode("utf-8"))
 
     def test_health(self):
         status, data = self._get_json("/api/health")
@@ -369,109 +468,99 @@ class WebAPITestCase(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual([entry["role"] for entry in history["history"]][-2:], ["user", "ai"])
 
-    def test_slash_new_is_a_normal_message_not_a_new_session(self):
-        web_interface._friend.memory.append_message("user", "旧消息")
-        before = web_interface._friend.memory.get_session()["id"]
+    def test_slash_new_command_creates_new_conversation_and_shifts_history(self):
+        friend = web_interface._friend
+        friend.memory.append_message("user", "旧消息")
+        before = friend.memory.get_session()["id"]
 
         status, data = self._post("/api/chat", {"message": "/new"})
 
         self.assertEqual(status, 200)
         self.assertTrue(data["success"])
-        self.assertEqual(web_interface._friend.memory.get_session()["id"], before)
-        contents = [
-            entry["content"]
-            for entry in web_interface._friend.memory.get_recent_history(0)
-        ]
-        self.assertIn("旧消息", contents)
-        self.assertIn("/new", contents)
-
-    def test_new_conversation_endpoint_backs_up_and_waits_for_operator(self):
-        web_interface._friend.memory.append_message("user", "旧消息")
-        before = web_interface._friend.memory.get_session()["id"]
-
-        status, data = self._post("/api/chat/new", {})
-
-        self.assertEqual(status, 200)
-        self.assertTrue(data["success"])
-        self.assertNotIn("summary_pending", data)
-        self.assertNotIn("summary_error", data)
-        self.assertIn("已备份旧对话", data["message"])
-        self.assertNotIn("后台总结", data["message"])
-        self.assertTrue(Path(data["backup"]).is_file())
-        self.assertNotEqual(web_interface._friend.memory.get_session()["id"], before)
-        for key in ("auto_started", "auto_prompt", "auto_turn_id", "auto_error"):
-            self.assertNotIn(key, data)
-
-        # 即使配置了 LLM，新会话也不会自动写入消息或启动回复。
-        time.sleep(0.1)
-        history = web_interface._friend.memory.get_recent_history(0)
-        self.assertEqual(history, [])
-        with web_interface._turn_lock:
-            self.assertIsNone(web_interface._current_turn)
-        status, chat_status = self._get_json("/api/chat/status")
-        self.assertEqual(status, 200)
-        self.assertFalse(chat_status["active"])
-
-        # 操作者自己发送消息后，才按正常聊天流程落盘并回复。
-        manual_prompt = "查一下最近事项，看看哪些值得关注、需要准备、需要进行的事情。"
-        status, reply = self._post("/api/chat", {"message": manual_prompt})
-        self.assertEqual(status, 200)
-        self.assertTrue(reply["success"])
-        history = web_interface._friend.memory.get_recent_history(0)
-        self.assertEqual([entry["role"] for entry in history], ["user", "ai"])
-        self.assertEqual(history[0]["content"], manual_prompt)
-        self.assertEqual(history[-1]["content"], f"回复：{manual_prompt}")
-        self.assertTrue(web_interface._friend.wait_for_branches(5))
-        # 不再自动总结：没有 distill 记录生成。
-        distill_dir = Path(self._test_tmp.name) / "distill"
+        self.assertTrue(data["new_conversation"])
+        self.assertTrue(data["history_changed"])
+        self.assertEqual(data["session_id"], "main")
+        self.assertEqual(data["level"], 1)
+        self.assertEqual(data["history_level"], 2)
+        self.assertEqual(data["archived_messages"], 1)
+        self.assertTrue(data["archived_session_id"])
+        self.assertNotEqual(friend.memory.get_session()["id"], before)
+        self.assertEqual(friend.memory.get_recent_history(0), [])
+        archived = friend.archive_store.read(data["archived_session_id"])
+        self.assertEqual(archived["level"], 2)
         self.assertEqual(
-            list(distill_dir.glob("*.json")) if distill_dir.exists() else [],
-            [],
+            [item["content"] for item in archived["messages"]], ["旧消息"]
         )
+        self.assertEqual(friend.conversation_store.get_session_row("main")["level"], 1)
 
-        # 旧对话已经归档，左侧列表可以从归档文件直接读取它。
-        status, listing = self._get_json("/api/history/sessions")
+        # 第二次 /new：上一段历史下移到层级 3，新归档是层级 2。
+        friend.memory.append_message("user", "第二段")
+        status, second = self._post("/api/chat", {"message": "/new"})
         self.assertEqual(status, 200)
-        self.assertTrue(listing["success"])
-        self.assertEqual(listing["total"], 1)
-        archived = listing["sessions"][0]
-        self.assertEqual(archived["title"], "旧消息")
-        self.assertEqual(archived["message_count"], 1)
-        status, detail = self._get_json(
-            f"/api/history/sessions/{archived['id']}?include_hidden=1"
-        )
-        self.assertEqual(status, 200)
-        self.assertTrue(detail["success"])
+        self.assertEqual(second["archived_messages"], 1)
         self.assertEqual(
-            [item["content"] for item in detail["session"]["messages"]],
-            ["旧消息"],
+            friend.conversation_store.get_session_row(data["archived_session_id"])["level"],
+            3,
         )
+        self.assertEqual(
+            friend.conversation_store.get_session_row(second["archived_session_id"])["level"],
+            2,
+        )
+        self.assertEqual(friend.conversation_store.current_level(), 1)
 
-    def test_new_conversation_without_llm_still_starts_empty(self):
-        original = web_interface._friend.llm_adapter
-        web_interface._friend.llm_adapter = None
+        # 即使没有配置 LLM，/new 也应当可用。
+        friend.memory.append_message("user", "无 LLM 时也能开新会话")
+        original = friend.llm_adapter
+        friend.llm_adapter = None
         try:
-            status, data = self._post("/api/chat/new", {})
+            status, third = self._post("/api/chat", {"message": "/new"})
         finally:
-            web_interface._friend.llm_adapter = original
+            friend.llm_adapter = original
+        self.assertEqual(status, 200)
+        self.assertTrue(third["success"])
+        self.assertEqual(friend.memory.get_recent_history(0), [])
 
+    def test_chat_new_endpoint_works_and_stream_command_returns_done(self):
+        friend = web_interface._friend
+        friend.memory.append_message("user", "端点旧消息")
+        status, data = self._post("/api/chat/new", {})
         self.assertEqual(status, 200)
         self.assertTrue(data["success"])
-        for key in ("auto_started", "auto_prompt", "auto_turn_id", "auto_error"):
-            self.assertNotIn(key, data)
-        self.assertEqual(web_interface._friend.memory.get_recent_history(0), [])
+        self.assertEqual(data["session_id"], "main")
+        self.assertEqual(data["history_level"], 2)
+        self.assertEqual(friend.memory.get_recent_history(0), [])
+        self.assertEqual(
+            friend.archive_store.read(data["archived_session_id"])["level"], 2
+        )
+
+        friend.memory.append_message("user", "流式旧消息")
+        request = urllib.request.Request(
+            self.base + "/api/chat/stream",
+            data=json.dumps({"message": "/new"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=5) as response:
+            self.assertEqual(response.headers.get_content_type(), "text/event-stream")
+            body = response.read().decode("utf-8")
+        self.assertIn('"new_conversation": true', body)
+        self.assertIn('"history_changed": true', body)
+        self.assertEqual(friend.memory.get_recent_history(0), [])
 
     def test_history_sessions_api_reads_archive_files(self):
         friend = web_interface._friend
         friend.memory.append_message("user", "第一段历史")
         friend.memory.append_message("ai", "第一段回答")
-        first = friend.new_conversation()
+        first = self._archive_main()
         time.sleep(0.01)
         friend.memory.append_message("user", "第二段历史")
         friend.memory.append_message("ai", "第二段回答")
-        second = friend.new_conversation()
-        self.assertTrue(first["backup"] and Path(first["backup"]).is_file())
-        self.assertTrue(second["backup"] and Path(second["backup"]).is_file())
+        second = self._archive_main()
+        self.assertTrue(first["id"])
+        self.assertTrue(second["id"])
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertEqual(first["level"], 2)
+        self.assertEqual(second["level"], 2)
 
         status, listing = self._get_json("/api/history/sessions")
         self.assertEqual(status, 200)
@@ -500,97 +589,8 @@ class WebAPITestCase(unittest.TestCase):
         self.assertEqual(ctx.exception.code, 404)
         ctx.exception.close()
 
-    def test_history_session_delete_api_removes_only_archive_file(self):
-        friend = web_interface._friend
-        friend.memory.append_message("user", "要删除的历史")
-        friend.memory.append_message("ai", "要删除的回答")
-        created = friend.new_conversation()
-        archive_path = Path(created["backup"])
-        self.assertTrue(archive_path.is_file())
-        friend.memory.append_message("user", "当前会话继续保留")
-
-        status, listing = self._get_json("/api/history/sessions")
-        session_id = listing["sessions"][0]["id"]
-        status, data = self._post(
-            "/api/history/sessions/delete",
-            {"id": session_id},
-        )
-        self.assertEqual(status, 200)
-        self.assertTrue(data["success"])
-        self.assertEqual(data["deleted"]["id"], session_id)
-        self.assertEqual(data["total"], 0)
-        self.assertFalse(archive_path.exists())
-
-        status, listing = self._get_json("/api/history/sessions")
-        self.assertEqual(listing["total"], 0)
-        self.assertEqual(listing["sessions"], [])
-        # 只删除归档，当前会话不受影响。
-        self.assertEqual(
-            [item["content"] for item in friend.memory.get_recent_history(0)],
-            ["当前会话继续保留"],
-        )
-
-        status, data = self._post(
-            "/api/history/sessions/delete",
-            {"id": session_id},
-        )
-        self.assertEqual(status, 404)
-        self.assertFalse(data["success"])
-        status, data = self._post("/api/history/sessions/delete", {})
-        self.assertEqual(status, 400)
-        self.assertFalse(data["success"])
-
     def test_chat_rejects_empty_message(self):
         status, data = self._post("/api/chat", {"message": "   "})
-        self.assertEqual(status, 400)
-        self.assertFalse(data["success"])
-
-    def test_history_session_continue_api_restores_and_chats_on(self):
-        friend = web_interface._friend
-        friend.memory.append_message("user", "旧话题")
-        friend.memory.append_message("ai", "旧回答")
-        old = friend.new_conversation()
-        friend.memory.append_message("user", "当前话题")
-        status, listing = self._get_json("/api/history/sessions")
-        session_id = listing["sessions"][0]["id"]
-
-        status, data = self._post(
-            "/api/history/sessions/continue",
-            {"id": session_id},
-        )
-        self.assertEqual(status, 200)
-        self.assertTrue(data["success"])
-        self.assertEqual(data["restored_messages"], 2)
-        self.assertEqual(data["archived_messages"], 1)
-        self.assertEqual(data["source_id"], session_id)
-        self.assertFalse(Path(old["backup"]).exists())
-
-        status, history = self._get_json("/api/history?limit=50")
-        self.assertEqual(
-            [item["content"] for item in history["history"]],
-            ["旧话题", "旧回答"],
-        )
-        status, listing = self._get_json("/api/history/sessions")
-        self.assertEqual(listing["total"], 1)
-        self.assertEqual(listing["sessions"][0]["title"], "当前话题")
-
-        # 恢复后的历史会话就是当前主线，可以正常发送并沿用旧上下文。
-        status, answer = self._post("/api/chat", {"message": "继续聊"})
-        self.assertEqual(status, 200)
-        self.assertTrue(answer["success"])
-        status, history = self._get_json("/api/history?limit=50")
-        self.assertEqual(
-            [item["content"] for item in history["history"]],
-            ["旧话题", "旧回答", "继续聊", "回复：继续聊"],
-        )
-
-        status, data = self._post(
-            "/api/history/sessions/continue",
-            {"id": "main-not-exist"},
-        )
-        self.assertEqual(status, 404)
-        self.assertFalse(data["success"])
-        status, data = self._post("/api/history/sessions/continue", {})
         self.assertEqual(status, 400)
         self.assertFalse(data["success"])
 
@@ -721,6 +721,99 @@ class WebAPITestCase(unittest.TestCase):
         status, data = self._get_json("/api/chat/status")
         self.assertFalse(data["active"])
 
+    def test_main_session_persists_across_runtime_reset(self):
+        status, answer = self._post(
+            "/api/chat",
+            {"message": "主会话消息"},
+        )
+        self.assertEqual(status, 200, answer)
+        self.assertEqual(answer["session_id"], "main")
+        old_friend = web_interface._friend
+        self.assertEqual(
+            [
+                item["content"]
+                for item in old_friend.conversation_store.load_messages("main")
+            ],
+            ["主会话消息", "回复：主会话消息"],
+        )
+        old_session_id = old_friend.memory.get_session()["id"]
+        old_friend.close()
+
+        # 模拟服务重启：重新打开同一个数据目录，仍然只有同一条 main。
+        tmp = Path(self._test_tmp.name)
+        web_interface._friend = AIFriend(
+            memory_path=str(tmp / "memory.md"),
+            profile_path=str(tmp / "friend.json"),
+            branch_dir=str(tmp / "branches"),
+            workspace_dir=str(tmp / "work"),
+            knowledge_dir=str(tmp / "knowledge"),
+            rag_index_path=str(tmp / "rag_index.json"),
+            knowledge_catalog_path=str(tmp / "knowledge_catalog.json"),
+            llm_backend="none",
+            llm_use_env=False,
+        )
+        web_interface._friend.llm_adapter = StaticAdapter()
+
+        status, history = self._get_json("/api/history?limit=50")
+        self.assertEqual(status, 200)
+        self.assertEqual(history["session_id"], "main")
+        self.assertEqual(
+            [item["content"] for item in history["history"]],
+            ["主会话消息", "回复：主会话消息"],
+        )
+        self.assertEqual(history["session"]["level"], 1)
+        self.assertEqual(web_interface._friend.memory.get_session()["id"], old_session_id)
+        status, sessions = self._get_json("/api/sessions/deleted")
+        self.assertEqual(status, 200)
+        self.assertEqual(sessions["sessions"], [])
+
+    def test_removed_conversation_management_routes(self):
+        for path in ("/api/sessions", "/api/sessions/all", "/api/chat/sessions"):
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                self._get(path)
+            self.assertEqual(ctx.exception.code, 404, path)
+            ctx.exception.close()
+        for path in (
+            "/api/chat/sessions/new",
+            "/api/sessions/new",
+            "/api/sessions/delete",
+            "/api/history/sessions/delete",
+            "/api/history/sessions/continue",
+        ):
+            status, data = self._post(path, {})
+            self.assertEqual(status, 404, path)
+            self.assertFalse(data["success"], path)
+
+    def test_opening_chat_page_creates_main_only_when_missing(self):
+        friend = web_interface._friend
+        friend.memory.append_message("user", "旧主会话内容")
+        old_memory_id = friend.memory.get_session()["id"]
+        # 模拟数据库里完全没有主会话（首次打开）。
+        friend.conversation_store.hard_delete_session(
+            "main", require_deleted=False
+        )
+        self.assertIsNone(friend.conversation_store.get_session_row("main"))
+
+        status, _, body = self._get("/")
+        self.assertEqual(status, 200)
+        self.assertIn("AI 朋友", body.decode("utf-8"))
+        row = friend.conversation_store.get_session_row("main")
+        self.assertIsNotNone(row)
+        self.assertEqual(row["kind"], "live")
+        self.assertEqual(row["level"], 1)
+        self.assertNotEqual(friend.memory.get_session()["id"], old_memory_id)
+        self.assertEqual(friend.memory.get_recent_history(0), [])
+        created_id = friend.memory.get_session()["id"]
+
+        # 再次打开复用同一条主会话，不会重新创建。
+        status, _, _ = self._get("/")
+        self.assertEqual(status, 200)
+        self.assertEqual(friend.memory.get_session()["id"], created_id)
+        self.assertEqual(
+            [item["id"] for item in friend.conversation_store.list_sessions(kind="live")],
+            ["main"],
+        )
+
     def test_chat_stream_without_llm_returns_503(self):
         original = web_interface._friend.llm_adapter
         web_interface._friend.llm_adapter = None
@@ -736,21 +829,111 @@ class WebAPITestCase(unittest.TestCase):
         status, data = self._get_json("/api/rag/status")
         self.assertEqual(status, 200)
         self.assertFalse(data["status"]["rag_enabled"])
+        self.assertEqual(data["config"]["base_url"], "")
+        self.assertFalse(data["config"]["api_key_set"])
 
-        web_interface._settings.save(
-            "openai", "http://127.0.0.1:9999", "m1", "k"
-        )
         status, data = self._post(
             "/api/rag/config",
-            {"embedding_model": "embed-model", "rag_enabled": True},
+            {
+                "base_url": "http://127.0.0.1:9998/v1",
+                "embedding_model": "embed-model",
+                "rag_enabled": True,
+                "api_key": "embed-secret",
+            },
         )
         self.assertEqual(status, 200)
         self.assertTrue(data["success"])
         self.assertEqual(data["status"]["embedding_model"], "embed-model")
+        self.assertEqual(
+            data["status"]["embedding_base_url"],
+            "http://127.0.0.1:9998/v1",
+        )
         self.assertTrue(data["status"]["rag_enabled"])
         self.assertEqual(
-            web_interface._settings.public()["embedding_model"], "embed-model"
+            web_interface._rag_settings.public()["embedding_model"], "embed-model"
         )
+        self.assertTrue(web_interface._rag_settings.public()["api_key_set"])
+        self.assertEqual(
+            web_interface._rag_settings.public()["base_url"],
+            "http://127.0.0.1:9998/v1",
+        )
+        self.assertEqual(web_interface._settings.data, {})
+        self.assertNotIn("embed-secret", json.dumps(data, ensure_ascii=False))
+
+    def test_rag_config_requires_own_url_and_survives_llm_clear(self):
+        status, data = self._post(
+            "/api/rag/config",
+            {"embedding_model": "embed-model", "rag_enabled": True},
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("独立的 Embedding 接口地址", data["error"])
+        self.assertFalse(web_interface._rag_settings.data)
+
+        # LLM 可以指向完全不同的服务；知识库地址与密钥仍必须单独提供。
+        web_interface._settings.save(
+            "openai", "http://llm-only.invalid/v1", "m1", "llm-secret"
+        )
+        status, data = self._post(
+            "/api/rag/config",
+            {
+                "base_url": "http://embed-only.invalid:9000/v1",
+                "embedding_model": "embed-model",
+                "rag_enabled": True,
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertNotEqual(
+            web_interface._settings.public()["base_url"],
+            web_interface._rag_settings.public()["base_url"],
+        )
+        self.assertEqual(web_interface._rag_settings.get_api_key(), "")
+
+        # 再次保存同一地址但省略密钥时保留知识库自己的密钥。
+        status, data = self._post(
+            "/api/rag/config",
+            {
+                "base_url": "http://embed-only.invalid:9000/v1",
+                "embedding_model": "embed-model",
+                "rag_enabled": True,
+                "api_key": "rag-only-secret",
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(web_interface._rag_settings.get_api_key(), "rag-only-secret")
+        status, data = self._post(
+            "/api/rag/config",
+            {
+                "base_url": "http://embed-only.invalid:9000/v1",
+                "embedding_model": "embed-model",
+                "rag_enabled": True,
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(web_interface._rag_settings.get_api_key(), "rag-only-secret")
+        self.assertNotIn("rag-only-secret", json.dumps(data, ensure_ascii=False))
+
+        status, data = self._post("/api/llm/clear", {})
+        self.assertEqual(status, 200)
+        self.assertTrue(web_interface._friend.rag_enabled)
+        self.assertTrue(web_interface._rag_settings.public()["rag_enabled"])
+        self.assertEqual(
+            web_interface._friend.embedding_base_url,
+            "http://embed-only.invalid:9000/v1",
+        )
+        self.assertEqual(web_interface._friend.embedding_api_key, "rag-only-secret")
+
+        # 显式清除知识库密钥只影响知识库配置。
+        status, data = self._post(
+            "/api/rag/config",
+            {
+                "base_url": "http://embed-only.invalid:9000/v1",
+                "embedding_model": "embed-model",
+                "rag_enabled": True,
+                "clear_api_key": True,
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(web_interface._rag_settings.get_api_key(), "")
 
     def test_rag_add_and_rebuild_routes(self):
         with patch.object(
@@ -773,6 +956,97 @@ class WebAPITestCase(unittest.TestCase):
             status, data = self._post("/api/rag/rebuild", {})
         self.assertEqual(status, 200)
         self.assertTrue(data["success"])
+
+    def test_knowledge_page_and_navigation(self):
+        status, content_type, body = self._get("/knowledge")
+        self.assertEqual(status, 200)
+        self.assertEqual(content_type, "text/html")
+        text = body.decode("utf-8")
+        self.assertIn("知识库", text)
+        self.assertIn('id="knowledgeList"', text)
+        self.assertIn('id="detailView"', text)
+        self.assertIn('id="editorModal"', text)
+        self.assertIn("/api/rag/delete", text)
+        self.assertIn("逻辑删除", text)
+        self.assertIn("回收站", text)
+
+        _, _, chat_body = self._get("/")
+        settings_body = self._get("/settings")[2]
+        self.assertIn('href="/knowledge"', chat_body.decode("utf-8"))
+        settings_text = settings_body.decode("utf-8")
+        self.assertIn('href="/knowledge"', settings_text)
+        self.assertIn('id="embeddingBaseUrl"', settings_text)
+        self.assertIn('id="embeddingApiKey"', settings_text)
+        self.assertNotIn("使用当前 LLM 后端的", settings_text)
+
+    def test_knowledge_documents_crud_and_logical_delete(self):
+        tmp = Path(self._test_tmp.name)
+        status, data = self._post(
+            "/api/rag/add",
+            {"title": "部署说明", "content": "第一版：先备份，再发布。"},
+        )
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data["success"])
+        document = data["document"]
+        doc_id = document["id"]
+        self.assertEqual(document["title"], "部署说明")
+        path = tmp / "knowledge" / document["source"]
+        self.assertTrue(path.exists())
+        original_source = document["source"]
+
+        status, data = self._get_json("/api/rag/documents")
+        self.assertEqual(status, 200)
+        self.assertEqual(data["total"], 1)
+        self.assertEqual(data["documents"][0]["id"], doc_id)
+        self.assertNotIn("content", data["documents"][0])
+
+        status, data = self._get_json(f"/api/rag/document?id={quote(doc_id)}")
+        self.assertEqual(status, 200)
+        self.assertIn("第一版", data["document"]["content"])
+
+        status, data = self._post(
+            "/api/rag/update",
+            {"id": doc_id, "title": "发布流程", "content": "第二版：先备份，再灰度发布。"},
+        )
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data["success"])
+        self.assertEqual(data["document"]["title"], "发布流程")
+        self.assertEqual(data["document"]["source"], original_source)
+        self.assertIn("灰度发布", path.read_text(encoding="utf-8"))
+
+        status, data = self._post("/api/rag/delete", {"id": doc_id})
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data["success"])
+        self.assertTrue(data["logical_delete"])
+        self.assertTrue(data["document"]["deleted"])
+        self.assertTrue(data["document"]["deleted_at"])
+        self.assertTrue(path.exists())
+        self.assertIn("灰度发布", path.read_text(encoding="utf-8"))
+        catalog = json.loads((tmp / "knowledge_catalog.json").read_text(encoding="utf-8"))
+        self.assertTrue(catalog["documents"][doc_id]["deleted_at"])
+
+        status, data = self._get_json("/api/rag/documents")
+        self.assertEqual(data["total"], 0)
+        status, data = self._get_json("/api/rag/documents?status=deleted")
+        self.assertEqual(data["total"], 1)
+        self.assertTrue(data["documents"][0]["deleted"])
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._get_json(f"/api/rag/document?id={quote(doc_id)}")
+        self.assertEqual(ctx.exception.code, 404)
+        status, data = self._get_json(
+            f"/api/rag/document?id={quote(doc_id)}&include_deleted=1"
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(data["document"]["deleted"])
+        self.assertIn("灰度发布", data["document"]["content"])
+
+        status, data = self._post("/api/rag/restore", {"id": doc_id})
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data["success"])
+        self.assertFalse(data["document"]["deleted"])
+        self.assertTrue(path.exists())
+        status, data = self._get_json("/api/rag/documents")
+        self.assertEqual(data["total"], 1)
 
     def test_get_friend_profile(self):
         status, data = self._get_json("/api/friend")
@@ -1054,6 +1328,9 @@ class WebAPITestCase(unittest.TestCase):
         self.assertEqual(status, 200)
         messages = detail["detail"]["messages"]
         self.assertEqual([item["role"] for item in messages], ["user", "ai"])
+        status, history_payload = self._get_json("/api/history?limit=50")
+        self.assertEqual(history_payload["session"]["level"], 1)
+        archived = friend.conversation_store.archive_session("main")
 
         status, data = self._post(
             "/api/context/conversation",
@@ -1068,16 +1345,22 @@ class WebAPITestCase(unittest.TestCase):
         self.assertTrue(data["success"])
         self.assertEqual(data["result"]["updated"], 1)
         self.assertEqual(data["result"]["deleted"], 1)
+        self.assertEqual(data["result"]["level"], 1)
+        self.assertEqual(data["result"]["history_level"], 2)
+        self.assertEqual(data["result"]["shifted_sessions"], 1)
         history = friend.get_recent_history(10)
         self.assertEqual(len(history), 1)
         self.assertEqual(history[0]["content"], "改过的问题")
 
-        saved = json.loads(
-            (friend.memory.main_path).read_text(encoding="utf-8")
-        )
+        saved = {"messages": friend.conversation_store.load_messages("main")}
         self.assertEqual(
             [item["content"] for item in saved["messages"]],
             ["改过的问题"],
+        )
+        status, history_payload = self._get_json("/api/history?limit=50")
+        self.assertEqual(history_payload["session"]["level"], 1)
+        self.assertEqual(
+            friend.conversation_store.get_session_row(archived["id"])["level"], 3
         )
 
     def test_context_conversation_validation(self):
@@ -1134,6 +1417,13 @@ class WebAPITestCase(unittest.TestCase):
         self.assertIn('id="dayModal"', text)
         self.assertIn('id="addEventFromDayBtn"', text)
         self.assertIn('id="taskModal"', text)
+        self.assertIn('id="recycleTab"', text)
+        self.assertIn('id="recyclePanel"', text)
+        self.assertIn('id="deletedEventList"', text)
+        self.assertIn('id="deletedTaskList"', text)
+        self.assertIn("/api/calendar/events/purge", text)
+        self.assertIn("/api/tasks/purge", text)
+        self.assertNotIn("update_calendar_event", text)
 
     def test_calendar_api_crud(self):
         status, data = self._post(
@@ -1171,6 +1461,19 @@ class WebAPITestCase(unittest.TestCase):
 
         status, data = self._get_json("/api/calendar/events?month=2026-12")
         self.assertEqual(data["events"], [])
+        self.assertEqual(
+            [item["id"] for item in data["deleted_events"]], [event_id]
+        )
+        self.assertEqual(data["deleted_count"], 1)
+
+        # 已逻辑删除的事项可以在回收站里手动彻底删除。
+        status, data = self._post(
+            "/api/calendar/events/purge", {"id": event_id}
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(data["purged"])
+        status, data = self._get_json("/api/calendar/events?month=2026-12")
+        self.assertEqual(data["deleted_events"], [])
 
     def test_auto_turn_streams_and_publishes_event(self):
         import queue as queue_module
@@ -1733,6 +2036,218 @@ class WebAPITestCase(unittest.TestCase):
             (Path(self._test_tmp.name) / "mcp.json").read_text(encoding="utf-8")
         )
         self.assertFalse(saved["servers"][0]["enabled"])
+
+    def test_deleted_session_is_visible_and_purgeable_from_settings(self):
+        friend = web_interface._friend
+        friend.memory.append_message("user", "要查看的已删除会话")
+        friend.memory.append_message("ai", "已删除会话的回答")
+        archive_id = self._archive_main()["id"]
+        friend.conversation_store.soft_delete_session(archive_id)
+
+        status, deleted = self._get_json("/api/sessions/deleted")
+        self.assertEqual(status, 200)
+        self.assertEqual(deleted["total"], 1)
+        item = deleted["sessions"][0]
+        self.assertEqual(item["id"], archive_id)
+        self.assertEqual(item["title"], "要查看的已删除会话")
+        self.assertEqual(item["message_count"], 2)
+        self.assertTrue(item["deleted_at"])
+
+        # 已删除会话默认不可读；设置页带 include_deleted=1 可以查看原文。
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._get(f"/api/history/sessions/{archive_id}")
+        self.assertEqual(ctx.exception.code, 404)
+        ctx.exception.close()
+        status, detail = self._get_json(
+            f"/api/history/sessions/{archive_id}?include_deleted=1&include_hidden=1"
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(detail["session"]["deleted_at"])
+        self.assertEqual(
+            [m["content"] for m in detail["session"]["messages"]],
+            ["要查看的已删除会话", "已删除会话的回答"],
+        )
+
+        # 设置页里能手动彻底删除。
+        status, data = self._post(
+            "/api/sessions/purge", {"id": archive_id}
+        )
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data["purged"])
+        status, deleted = self._get_json("/api/sessions/deleted")
+        self.assertEqual(deleted["total"], 0)
+        self.assertEqual(deleted["sessions"], [])
+        self.assertEqual(friend.conversation_store.load_messages(archive_id), [])
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._get(f"/api/history/sessions/{archive_id}?include_deleted=1")
+        self.assertEqual(ctx.exception.code, 404)
+        ctx.exception.close()
+
+    def test_distill_summary_history_and_expandable_source_api(self):
+        friend = web_interface._friend
+        ids = []
+        for index in range(1, 7):
+            entry = friend.memory.append_message(
+                "user" if index % 2 else "ai",
+                f"第 {index} 条原消息",
+            )
+            ids.append(entry["id"])
+
+        result = json.loads(friend.tools.execute(
+            "distill",
+            {
+                "keep_latest": 2,
+                "instruction": "前四条对话的压缩摘要",
+                "content_count": 4,
+            },
+        ))
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["summary_recorded"])
+
+        # 主会话历史变成「压缩摘要 + 保留下来的尾部消息」，摘要带来源信息。
+        status, data = self._get_json("/api/history?limit=50")
+        self.assertEqual(status, 200)
+        history = data["history"]
+        self.assertEqual(
+            [entry["content"] for entry in history],
+            [
+                "前四条对话的压缩摘要",
+                "第 5 条原消息",
+                "第 6 条原消息",
+            ],
+        )
+        summary = history[0]
+        self.assertEqual(summary["kind"], "distill_summary")
+        self.assertEqual(summary["role"], "ai")
+        self.assertEqual(summary["distill"]["time"], result["time"])
+        self.assertEqual(summary["distill"]["source_count"], 4)
+        self.assertEqual(summary["distill"]["source_ids"], ids[:4])
+        self.assertEqual(
+            summary["distill"]["archived_session_id"],
+            result["archived_session_id"],
+        )
+
+        # 页面展开压缩摘要时，按 time 读取记录和原对话（不返回服务器文件路径）。
+        status, detail = self._get_json(f"/api/distill/{result['time']}")
+        self.assertEqual(status, 200)
+        self.assertTrue(detail["success"])
+        record = detail["record"]
+        self.assertNotIn("file", record)
+        self.assertEqual(record["提炼"], "前四条对话的压缩摘要")
+        self.assertEqual(record["summary_message_id"], summary["id"])
+        self.assertEqual(record["source_message_ids"], ids[:4])
+        self.assertEqual(record["source_count"], 4)
+        self.assertEqual(
+            record["archived_session_id"], result["archived_session_id"]
+        )
+        self.assertEqual(
+            [item["content"] for item in record["原内容"]],
+            [f"第 {index} 条原消息" for index in range(1, 5)],
+        )
+
+        # 不存在的压缩记录返回 404；非法引用不会读取目录外文件。
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._get("/api/distill/20990101-000000")
+        self.assertEqual(ctx.exception.code, 404)
+        ctx.exception.close()
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._get("/api/distill/..%2F..%2Fsecret")
+        self.assertIn(ctx.exception.code, (400, 404))
+        ctx.exception.close()
+
+        # 聊天页包含可展开的压缩摘要卡片、懒加载接口和折叠块底部「收起」。
+        status, _, body = self._get("/")
+        text = body.decode("utf-8")
+        for marker in (
+            "distill-card",
+            "createDistillCard",
+            "被压缩的原对话",
+            "/api/distill/",
+            "appendBottomCollapseControl",
+            "collapse-bottom-btn",
+        ):
+            self.assertIn(marker, text)
+
+    def test_calendar_and_tasks_logical_delete_with_recycle_bin(self):
+        # 日历：删除是逻辑删除，回收站可见并可彻底删除。
+        status, data = self._post(
+            "/api/calendar/events",
+            {"title": "回收站里的日历", "date": "2026-12-20"},
+        )
+        self.assertEqual(status, 200, data)
+        event_id = data["event"]["id"]
+        status, data = self._post(
+            "/api/calendar/events/delete", {"id": event_id}
+        )
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data["logical_delete"])
+        status, data = self._get_json("/api/calendar/events?month=2026-12")
+        self.assertEqual(data["events"], [])
+        self.assertEqual(
+            [item["id"] for item in data["deleted_events"]], [event_id]
+        )
+        self.assertEqual(data["deleted_count"], 1)
+
+        # 未逻辑删除的事项不允许彻底删除。
+        status, active = self._post(
+            "/api/calendar/events",
+            {"title": "还在正常列表里", "date": "2026-12-21"},
+        )
+        status, data = self._post(
+            "/api/calendar/events/purge", {"id": active["event"]["id"]}
+        )
+        self.assertEqual(status, 400)
+        self.assertFalse(data["success"])
+        status, data = self._post(
+            "/api/calendar/events/purge", {"id": event_id}
+        )
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data["purged"])
+        status, data = self._get_json("/api/calendar/events?month=2026-12")
+        self.assertEqual(data["deleted_events"], [])
+        self.assertEqual(data["deleted_count"], 0)
+        self.assertEqual(len(data["events"]), 1)
+
+        # 定时任务：同样逻辑删除 → 回收站列表 → 手动彻底删除。
+        status, data = self._post(
+            "/api/tasks",
+            {
+                "name": "回收站里的任务",
+                "prompt": "检查一下",
+                "schedule": "daily",
+                "time": "08:00",
+            },
+        )
+        self.assertEqual(status, 200, data)
+        task_id = data["task"]["id"]
+        self.assertEqual(len(data["tasks"]), 1)
+        self.assertEqual(data["deleted_tasks"], [])
+        status, data = self._post("/api/tasks/delete", {"id": task_id})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["tasks"], [])
+        self.assertEqual(
+            [item["id"] for item in data["deleted_tasks"]], [task_id]
+        )
+        self.assertEqual(data["status"]["deleted"], 1)
+
+        status, active_task = self._post(
+            "/api/tasks",
+            {
+                "name": "还启用的任务",
+                "prompt": "继续执行",
+                "schedule": "daily",
+                "time": "09:00",
+            },
+        )
+        status, data = self._post(
+            "/api/tasks/purge", {"id": active_task["task"]["id"]}
+        )
+        self.assertEqual(status, 400)
+        status, data = self._post("/api/tasks/purge", {"id": task_id})
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data["purged"])
+        self.assertEqual(data["deleted_tasks"], [])
+        self.assertEqual(len(data["tasks"]), 1)
 
 
 if __name__ == "__main__":

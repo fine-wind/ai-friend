@@ -13,6 +13,7 @@ LLM 后端、模型和密钥请在启动后的网页「设置」中配置，无�
 """
 
 import argparse
+import getpass
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -22,7 +23,9 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from code.web.web_interface import run_server  # noqa: E402
+from code.core.auth import hash_password  # noqa: E402
 from code.core.logging_utils import configure_logging, get_logger  # noqa: E402
+from code.models.llm_adapter import load_env_file  # noqa: E402
 
 
 def _log_timezone() -> None:
@@ -56,11 +59,40 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--host", default="127.0.0.1", help="监听地址（局域网访问用 0.0.0.0）")
     parser.add_argument("--port", type=_port, default=5000, help="监听端口")
     parser.add_argument("--open", dest="open_browser", action="store_true", help="启动后自动打开浏览器")
+    parser.add_argument(
+        "--hash-password",
+        action="store_true",
+        help="交互式生成登录密码哈希（用于 AIFRIEND_PASSWORD_HASH）后退出",
+    )
     return parser
+
+
+def _hash_password_interactive() -> int:
+    """交互式生成密码哈希；不接收命令行密码参数，避免密码留在 shell 历史里。"""
+    try:
+        password = getpass.getpass("请输入登录密码（输入时不显示）：")
+        confirm = getpass.getpass("请再次输入登录密码：")
+    except (EOFError, KeyboardInterrupt):
+        print("\n已取消", file=sys.stderr)
+        return 1
+    if not password:
+        print("密码不能为空", file=sys.stderr)
+        return 2
+    if password != confirm:
+        print("两次输入的密码不一致", file=sys.stderr)
+        return 2
+    encoded = hash_password(password)
+    # stdout 只输出可直接追加到 .env 的一行，提示写到 stderr。
+    print(f"AIFRIEND_PASSWORD_HASH='{encoded}'")
+    print("# 请把上面这行保存到部署环境的 .env 或环境变量中；不要保存明文密码。", file=sys.stderr)
+    return 0
 
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
+    if args.hash_password:
+        return _hash_password_interactive()
+    load_env_file(include_auth=True)
     configure_logging()
     _log_timezone()
     run_server(

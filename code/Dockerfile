@@ -27,7 +27,7 @@ RUN mkdir -p /app/config /app/data /work
 EXPOSE 5000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/api/health', timeout=3)"]
+    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/login', timeout=3)"]
 
 # 在容器内必须监听 0.0.0.0，端口映射才能生效
 CMD ["python", "-u", "code/main.py", "--host", "0.0.0.0", "--port", "5000"]

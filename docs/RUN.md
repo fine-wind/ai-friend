@@ -12,7 +12,7 @@ docker compose up -d --build
 
 - `config/`、`data/`、`work/` 挂载自宿主机，朋友设定、LLM 配置、记忆和工作空间文件在删除容器后仍然保留
 - 工作空间 `work/` 挂载到容器 `/work`；支线可以在这个目录内读写文件、执行命令
-- 配置、本次会话、提炼记录和日历（含记忆）用 JSON，小黑板正文和备份用纯文本，格式见 [配置与记忆](FRIEND-CONFIG.md)
+- 配置 JSON 放在 `config/`；对话记录、日历事项（含记忆）和定时任务保存在 SQLite `data/friend.db`，提炼记录用 JSON，小黑板正文和备份用纯文本，格式见 [配置与记忆](FRIEND-CONFIG.md) 与 [代码信息](CODE.md)
 - `code/` 以 bind mount 挂载，改完代码执行 `docker compose restart` 即可生效
 - MCP 的 stdio 服务器命令也在容器里执行，需要先在镜像 / 容器中安装对应运行环境（默认 `python:3.13-slim` 没有 Node.js / `npx`）；MCP 配置文件 `config/mcp.json` 随 `config/` 挂载自动持久化，也可以在设置页「MCP 工具」里填写
 - 一个容器只跑一个朋友。默认使用根目录的 `config/`、`data/`；再开一个朋友时换目录和端口：
@@ -34,7 +34,7 @@ docker compose up -d --build
 - 可选的 `.env` 存在时会自动注入容器（仅在没有已保存配置时生效）
 - 容器默认使用 `Asia/Shanghai` 时区；宿主机在其他时区时，在 `.env` 里设 `TZ=时区名`
   （例如 `TZ=Europe/Berlin`），然后重新 `docker compose up -d`
-- 启动时不会读取或自动迁移旧格式文件；之前留下的 `.bak` 确认不用后可以手动删除
+- 启动时会把旧版 `data/main.json`、`data/sessions/*.json`、`data/archive/*.json`、`data/calendar/*.json` 和 `data/tasks.json` 自动迁移进 `data/friend.db`，并把旧文件改名为 `*.migrated`（不会重复导入）；之前留下的 `.bak` 确认不用后可以手动删除
 
 ## 本机直接运行
 
@@ -43,6 +43,40 @@ python code/main.py
 ```
 
 默认只监听 `127.0.0.1:5000`，参数见 `python code/main.py --help`。
+
+## 登录保护
+
+默认不启用登录（启动日志会提示「登录：未启用」），适合只监听本机的场景。
+需要登录时，在 `.env` 或系统环境中配置（系统环境变量优先）：
+
+1. 生成密码哈希（交互输入，不接受命令行明文密码）：
+
+   ```powershell
+   python code/main.py --hash-password
+   ```
+
+2. 命令会输出类似下面的一行，把它追加到 `.env`，并设置用户名：
+
+   ```dotenv
+   AIFRIEND_USERNAME=admin
+   AIFRIEND_PASSWORD_HASH='scrypt$32768$8$1$...$...'
+   ```
+
+   哈希中的 `$` 在 `.env` 中要用单引号包住；如果使用系统环境变量或 Docker Compose 的
+   变量插值，也要注意是单引号或正确转义。修改后重启服务（Docker 执行
+   `docker compose up -d` / `docker compose restart`）。
+
+- 密码使用带随机盐的 scrypt 哈希校验；磁盘上只有你自己保存的密码哈希，服务不会把明文密码写入
+  `config/`、`data/` 或日志。`AIFRIEND_PASSWORD` 仅作为系统环境的兼容项：启动时读入内存立即
+  计算哈希，随后从服务进程环境移除（避免被工作空间命令或 MCP 子进程继承），不会持久化；
+  仍推荐 `AIFRIEND_PASSWORD_HASH`，不要为了方便把明文密码写进 `.env`。
+- 只设置 `AIFRIEND_PASSWORD_HASH` 或 `AIFRIEND_PASSWORD` 时，用户名默认 `admin`；只设置
+  `AIFRIEND_USERNAME` 或哈希格式错误会让启动直接失败，避免误以为已经开启登录。
+- 登录后使用 HttpOnly、SameSite=Lax 的会话 Cookie，默认 7 天有效；会话只存在服务进程内存中，
+  重启服务或点击「退出登录」后需要重新登录。连续输错密码会在当前客户端临时限流。
+- 通过 HTTPS 反向代理访问时建议设置 `AIFRIEND_COOKIE_SECURE=1`。客户端经代理的
+  `X-Forwarded-Proto: https` 访问时，服务也会自动给 Cookie 加 `Secure`。
+- 页面只有一个统一入口（`/` 及 `/planner`、`/settings`、`/knowledge`），手机和电脑同一套地址。
 
 ## 测试
 
@@ -63,6 +97,6 @@ Get-ChildItem code/tests/test_*.py | ForEach-Object { python -u $_.FullName }
 - `test_context_blocks.py` 覆盖「系统提示词 + 本次会话」的拼装与稳定性（记忆不再自动注入）
 - `test_blackboard.py` 覆盖小黑板存储；`test_tools.py` / `test_web.py` 覆盖小黑板工具与接口
 - `test_streaming.py` 覆盖异步分叉与结果回调，`test_scheduler.py` 覆盖定时任务与日历提醒推送
-- `test_history_archive.py` 覆盖历史会话归档读取、继续 / 删除 / 只读 API 与 `list_history_sessions` / `read_history_session` 工具；`test_new_conversation.py` 验证开启新会话不再自动总结或主动发消息
+- `test_history_archive.py` 覆盖 SQLite 历史会话存储、只读 API 与 `list_history_sessions` / `read_history_session` / `search_conversation_history` 工具；`test_main_session.py` 验证唯一主会话（首次打开才新建、重启复用、旧并行会话迁移）；`test_session_levels.py` 覆盖主会话层级 1 / 历史层级 2、`/new`、`distill` 与编辑带来的历史层级 +1、以及工具 / 接口的层级过滤；`test_calendar.py` / `test_scheduled_tasks.py` 覆盖 SQLite 日历 / 定时任务的逻辑删除与回收站彻底删除
 - `test_mcp.py` 用测试用的本地 stdio / Streamable HTTP 假服务器覆盖 MCP 握手、工具调用、配置脱敏与工具注册；`test_web.py` 覆盖 MCP 设置接口
 - Windows 上如果临时目录不可写，把 `TEMP` / `TMP` 指到项目内的可写目录再跑

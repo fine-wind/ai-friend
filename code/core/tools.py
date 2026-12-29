@@ -6,7 +6,7 @@
     - 时间工具（time）        get_current_time / wait
     - 记忆工具（memory）      search_memory / save_memory / delete_memory
     - 小黑板（blackboard）     read_blackboard / write_blackboard
-    - 知识库工具（knowledge） search_knowledge_base
+    - 知识库工具（knowledge） search / list / read / add / update / delete
     - 工作空间（workspace）   list_files / read_file / write_file / edit_file / run_command
     - 日历工具（calendar）    add / list / update / delete_calendar_event
     - 定时任务（tasks）       add / list / update / delete_scheduled_task
@@ -22,6 +22,7 @@
 import json
 import re
 import time
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -50,6 +51,7 @@ ASK_TOOL_NAME = "ask_user"
 DISTILL_TOOL_NAME = "distill"
 READ_DISTILL_TOOL_NAME = "read_distill"
 VIEW_IMAGE_TOOL_NAME = "view_image"
+DISTILL_SUMMARY_KIND = "distill_summary"
 
 DISTILL_DEFAULT_KEEP_LATEST = 4
 SEARCH_RESULT_CONTENT_LIMIT = 1000
@@ -166,6 +168,10 @@ class ToolRegistry:
             )
         if archive_store is not None:
             self.archive_store = archive_store
+        elif getattr(memory, "conversation_store", None) is not None:
+            self.archive_store = ArchiveStore(
+                conversation_store=memory.conversation_store
+            )
         else:
             main_path = getattr(memory, "main_path", None)
             directory = (
@@ -301,6 +307,13 @@ class ToolRegistry:
                             "type": "integer",
                             "description": "最多返回多少条结果，默认 5",
                         },
+                        "level": {
+                            "type": "integer",
+                            "description": (
+                                "可选，只搜索某一层级的对话记录：1=当前主会话，"
+                                "2=最近历史，数字越大越旧（记忆不受层级限制）"
+                            ),
+                        },
                     },
                     ["query"],
                 ),
@@ -355,7 +368,10 @@ class ToolRegistry:
             definitions.append(
                 _tool(
                     "search_knowledge_base",
-                    "在本地知识库中进行语义检索。当用户询问知识库、文档或资料中的内容时使用。",
+                    "在已启用向量检索的本地知识库中做语义检索，返回命中的文档 id、标题、"
+                    "来源、片段和相似度。结果里的 id 可传给 read_knowledge_document、"
+                    "update_knowledge_document 或 delete_knowledge_document；需要浏览尚未"
+                    "启用向量检索的知识库时用 list_knowledge_documents 或 read_knowledge_document。",
                     {
                         "query": {
                             "type": "string",
@@ -370,6 +386,105 @@ class ToolRegistry:
                 )
             )
             handlers["search_knowledge_base"] = self._search_knowledge_base
+            definitions.extend([
+                _tool(
+                    "list_knowledge_documents",
+                    "列出知识库中未删除的文档摘要，可按标题或正文中的关键词过滤。"
+                    "只返回 id、标题、文件名、更新时间、字数和预览，不返回全文；"
+                    "查看全文用 read_knowledge_document，修改或删除前先确认要操作的 id。",
+                    {
+                        "query": {
+                            "type": "string",
+                            "description": "可选，标题或正文中的关键词；留空列出全部",
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "description": "最多返回多少篇，默认 20，最大 100",
+                        },
+                        "offset": {
+                            "type": "integer",
+                            "description": "跳过前面多少篇，默认 0",
+                        },
+                    },
+                ),
+                _tool(
+                    "read_knowledge_document",
+                    "按文档 id 读取知识库中的完整正文（默认最多返回 20000 字，可分页）。"
+                    "修改正文前应先读取，以免覆盖丢失内容。被逻辑删除的文档无法读取，"
+                    "需要用户先在知识库页面恢复。",
+                    {
+                        "id": {
+                            "type": "string",
+                            "description": "知识文档 id（可从 search / list 工具结果获取）",
+                        },
+                        "offset": {
+                            "type": "integer",
+                            "description": "从正文第几个字符开始读取，默认 0",
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "description": "最多读取多少字，默认 20000，最大 50000",
+                        },
+                    },
+                    ["id"],
+                ),
+                _tool(
+                    "add_knowledge_document",
+                    "在知识库中新建一篇知识文档（保存为 Markdown 并自动更新向量索引）。"
+                    "适合用户明确要求把资料加入知识库时使用；不会覆盖同名文档，而是生成新文档和 id。",
+                    {
+                        "title": {
+                            "type": "string",
+                            "description": "知识标题；留空时自动生成",
+                        },
+                        "content": {
+                            "type": "string",
+                            "description": "要保存的完整知识正文，不能为空",
+                        },
+                    },
+                    ["content"],
+                ),
+                _tool(
+                    "update_knowledge_document",
+                    "按文档 id 修改知识库文档的标题和/或完整正文，并自动更新向量索引。"
+                    "content 是完整的新正文，会替换全文；请先用 read_knowledge_document 读取，"
+                    "只改局部时也要保留其他内容。只修改标题时不要传 content。"
+                    "文档 id 和底层文件名保持不变；已逻辑删除的文档需先由用户在页面恢复。",
+                    {
+                        "id": {
+                            "type": "string",
+                            "description": "要修改的知识文档 id",
+                        },
+                        "title": {
+                            "type": "string",
+                            "description": "可选，新的标题",
+                        },
+                        "content": {
+                            "type": "string",
+                            "description": "可选，完整的新正文（替换全文）",
+                        },
+                    },
+                    ["id"],
+                ),
+                _tool(
+                    "delete_knowledge_document",
+                    "对知识文档做逻辑删除（软删除）：只写入 deleted_at 标记，原文件保留，"
+                    "可由用户在知识库回收站恢复；删除后不会再被列出、检索或注入对话。"
+                    "请先用 search / list / read 确认准确的文档 id，不要猜测，也不要批量删除。",
+                    {
+                        "id": {
+                            "type": "string",
+                            "description": "要逻辑删除的知识文档 id",
+                        },
+                    },
+                    ["id"],
+                ),
+            ])
+            handlers["list_knowledge_documents"] = self._list_knowledge_documents
+            handlers["read_knowledge_document"] = self._read_knowledge_document
+            handlers["add_knowledge_document"] = self._add_knowledge_document
+            handlers["update_knowledge_document"] = self._update_knowledge_document
+            handlers["delete_knowledge_document"] = self._delete_knowledge_document
         return ToolGroup("knowledge", definitions, handlers)
 
     # ------------------------- 分组：工作空间 -------------------------
@@ -527,7 +642,8 @@ class ToolRegistry:
                     "notes（备注）可选，用来记录详细背景、经过、地点、准备事项等补充信息（最多 4000 字）。"
                     "remind_minutes 控制提前多少分钟推送到主线，0 表示不提醒。"
                     "type 区分事项类型：user 是与用户相关的事项（默认），friend 是 agent 自己的事项，"
-                    "也可以传其他自定义分类（例如 工作、学习）；memory 仅供记忆功能使用。",
+                    "也可以传其他自定义分类（例如 工作、学习）；memory 仅供记忆功能使用。"
+                    "日历工具只有新增和删除（逻辑删除），不提供修改；需要更正时请删除旧事项后重新新增。",
                     {
                         "title": {
                             "type": "string",
@@ -558,7 +674,7 @@ class ToolRegistry:
                 ),
                 _tool(
                     "list_calendar_events",
-                    "查看日历里的事项，可按日期范围或关键词筛选。",
+                    "查看日历里的事项（未删除的），可按日期范围或关键词筛选。",
                     {
                         "start": {
                             "type": "string",
@@ -583,41 +699,10 @@ class ToolRegistry:
                     },
                 ),
                 _tool(
-                    "update_calendar_event",
-                    "修改日历里已有的事项；只传需要修改的字段。"
-                    "title 是事项标题，notes 是备注（可记录详细背景、经过、地点、准备事项等）。",
-                    {
-                        "id": {
-                            "type": "string",
-                            "description": "事项 ID",
-                        },
-                        "title": {"type": "string", "description": "新标题（最多 50 字）"},
-                        "type": {
-                            "type": "string",
-                            "description": "新的事项类型：user 是与用户相关的，friend 是 agent 自己的，也可以传自定义分类",
-                        },
-                        "date": {
-                            "type": "string",
-                            "description": "新日期 YYYY-MM-DD",
-                        },
-                        "time": {
-                            "type": "string",
-                            "description": "新时间 HH:MM；传空字符串表示改为全天",
-                        },
-                        "notes": {
-                            "type": "string",
-                            "description": "新备注（最多 4000 字，可记录背景、经过、地点、准备事项等；传空字符串可清空）",
-                        },
-                        "remind_minutes": {
-                            "type": "integer",
-                            "description": "新提醒提前量（分钟），0 表示不提醒",
-                        },
-                    },
-                    ["id"],
-                ),
-                _tool(
                     "delete_calendar_event",
-                    "删除日历里的一个非记忆事项；删除记忆请用 delete_memory。",
+                    "逻辑删除日历里的一个非记忆事项：只写入 deleted_at，不再显示或提醒；"
+                    "已删除的事项可在日程页的回收站里查看，并由用户手动彻底删除。"
+                    "删除记忆请用 delete_memory。",
                     {
                         "id": {
                             "type": "string",
@@ -630,7 +715,6 @@ class ToolRegistry:
             handlers={
                 "add_calendar_event": self._add_calendar_event,
                 "list_calendar_events": self._list_calendar_events,
-                "update_calendar_event": self._update_calendar_event,
                 "delete_calendar_event": self._delete_calendar_event,
             },
         )
@@ -644,8 +728,9 @@ class ToolRegistry:
             definitions=[
                 _tool(
                     "add_scheduled_task",
-                    "创建一个定时任务，到点后让 AI 在独立上下文里执行任务内容。"
-                    "例如每天早上的天气提醒。",
+                    "新增一个定时任务，到点后让 AI 在独立上下文里执行任务内容。"
+                    "例如每天早上的天气提醒。定时任务工具只有新增、查询和删除（逻辑删除），"
+                    "不提供修改；需要调整时请删除旧任务后重新新增。",
                     {
                         "name": {
                             "type": "string",
@@ -693,48 +778,9 @@ class ToolRegistry:
                     "查看已创建的定时任务、下次执行时间和最近一次结果。",
                 ),
                 _tool(
-                    "update_scheduled_task",
-                    "修改定时任务；只传需要修改的字段。",
-                    {
-                        "id": {"type": "string", "description": "任务 ID"},
-                        "name": {"type": "string", "description": "新名称"},
-                        "prompt": {"type": "string", "description": "新任务内容"},
-                        "schedule": {
-                            "type": "string",
-                            "enum": ["daily", "weekly", "once", "interval"],
-                            "description": "新的重复方式",
-                        },
-                        "time": {
-                            "type": "string",
-                            "description": "新的执行时间 HH:MM",
-                        },
-                        "weekdays": {
-                            "type": "array",
-                            "items": {"type": "integer"},
-                            "description": "weekly 的星期列表，1=周一 … 7=周日",
-                        },
-                        "date": {
-                            "type": "string",
-                            "description": "once 的新日期 YYYY-MM-DD",
-                        },
-                        "interval_minutes": {
-                            "type": "integer",
-                            "description": "interval 的间隔分钟数",
-                        },
-                        "notify_chat": {
-                            "type": "boolean",
-                            "description": "执行后是否写入聊天",
-                        },
-                        "enabled": {
-                            "type": "boolean",
-                            "description": "是否启用",
-                        },
-                    },
-                    ["id"],
-                ),
-                _tool(
                     "delete_scheduled_task",
-                    "删除一个定时任务。",
+                    "逻辑删除一个定时任务：只写入 deleted_at，之后不再执行；"
+                    "已删除的任务可在日程页的回收站里查看，并由用户手动彻底删除。",
                     {
                         "id": {"type": "string", "description": "任务 ID"},
                     },
@@ -744,7 +790,6 @@ class ToolRegistry:
             handlers={
                 "add_scheduled_task": self._add_scheduled_task,
                 "list_scheduled_tasks": self._list_scheduled_tasks,
-                "update_scheduled_task": self._update_scheduled_task,
                 "delete_scheduled_task": self._delete_scheduled_task,
             },
         )
@@ -787,33 +832,50 @@ class ToolRegistry:
             },
         )
 
-    # ------------------------- 分组：历史会话（只读归档） -------------------------
+    # ------------------------- 分组：历史会话（SQLite，只读） -------------------------
     def _history_tools(self) -> ToolGroup:
         return ToolGroup(
             name="history",
             definitions=[
                 _tool(
                     "list_history_sessions",
-                    "列出已经归档的历史会话，按归档时间从新到旧排列；"
-                    "每条包含 id、标题、归档时间和消息数，不包含当前进行中的会话。"
-                    "需要查看某次历史会话的内容时，把对应的 id 传给 read_history_session。",
+                    "列出全部未删除的会话（唯一的主会话与历史会话统一存放），"
+                    "按最近活动时间从新到旧排列；每条包含 id、标题、层级 level、"
+                    "归档标记、时间和消息数。层级含义：1 = 当前主会话（正在聊的"
+                    "这一层）；2 = 最近一段历史（/new 刚归档的旧会话，或刚刚被"
+                    "distill 压缩出去的内容）；数字越大越旧。每次 /new、distill 或"
+                    "修改会话内容都会把全部历史会话下移一层（层级 +1）。"
+                    "传 query 时按关键词搜索这些会话的对话记录，只返回命中的会话，"
+                    "并附带命中次数与片段；传 level 时只返回该层级的会话（可先看"
+                    "结果里的 level_summary 了解各层级有多少会话）。"
+                    "已逻辑删除的会话不会返回。"
+                    "需要查看某次会话的完整内容时，把对应的 id 传给 read_history_session；"
+                    "需要逐条消息搜索时用 search_conversation_history。",
                     {
+                        "query": {
+                            "type": "string",
+                            "description": "可选，搜索关键词；多个关键词用空格或逗号分隔，需全部命中",
+                        },
                         "limit": {
                             "type": "integer",
                             "description": "最多返回多少条，默认 20，最多 100",
+                        },
+                        "level": {
+                            "type": "integer",
+                            "description": "可选，只返回这一层级的会话（1=主会话，2=最近历史，越大越旧）",
                         },
                     },
                 ),
                 _tool(
                     "read_history_session",
-                    "读取一次已归档的历史会话内容（只读）。先用 list_history_sessions 获取 id；"
+                    "读取一次未删除会话的内容（只读）。先用 list_history_sessions 获取 id；"
                     "返回按时间顺序的对话记录（role / content / timestamp，不含思考与工具过程），"
                     "可用 limit 和 offset 分页读取后续消息。"
                     "如果要找的是之前的提炼总结而不是完整对话，请用 read_distill。",
                     {
                         "id": {
                             "type": "string",
-                            "description": "历史会话 id（list_history_sessions 返回的 id，如 main-20261223-152644）",
+                            "description": "会话 id（list_history_sessions 返回的 id，如 main-20261223-152644 或 s-...）",
                         },
                         "limit": {
                             "type": "integer",
@@ -829,10 +891,41 @@ class ToolRegistry:
                     },
                     ["id"],
                 ),
+                _tool(
+                    "search_conversation_history",
+                    "按关键词搜索全部未删除会话的对话记录（SQLite），返回命中的消息片段，"
+                    "带 session_id、会话层级 level、角色、时间和会话标题；"
+                    "层级：1=当前主会话，2=最近历史，数字越大越旧。"
+                    "多个关键词用空格或逗号分隔，"
+                    "结果需包含全部关键词（不区分大小写）。单个片段过长会截断并标记 truncated；"
+                    "可用 level 只搜索某一层级的会话。"
+                    "结果受 limit / offset 分页限制，has_more 表示还有更多命中。"
+                    "只看会话摘要用 list_history_sessions(query=...)，读完整会话用 read_history_session。",
+                    {
+                        "query": {
+                            "type": "string",
+                            "description": "搜索关键词或短语",
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "description": "最多返回多少条命中消息，默认 10，最多 50",
+                        },
+                        "offset": {
+                            "type": "integer",
+                            "description": "跳过最前面多少条命中，默认 0；用于分页",
+                        },
+                        "level": {
+                            "type": "integer",
+                            "description": "可选，只搜索这一层级的会话",
+                        },
+                    },
+                    ["query"],
+                ),
             ],
             handlers={
                 "list_history_sessions": self._list_history_sessions,
                 "read_history_session": self._read_history_session,
+                "search_conversation_history": self._search_conversation_history,
             },
         )
 
@@ -843,11 +936,16 @@ class ToolRegistry:
             definitions=[
                 _tool(
                     DISTILL_TOOL_NAME,
-                    "把调用方已经生成好的提炼结果保存下来并开启新会话。"
+                    "把调用方已经生成好的提炼结果保存下来，压缩当前主会话。"
                     "用 keep_latest 指定最后面保留多少条消息（默认 4）；"
                     "前面的连续消息作为原内容，和 instruction 的提炼结果一起按时间存盘，"
-                    "然后开始新会话。新会话必须立即调用 read_distill 读取最近一次提炼结果，"
-                    "再继续回复。",
+                    "然后从主会话中移除已提炼的前缀，只保留最后 keep_latest 条。"
+                    "聊天始终在同一条主会话（main）中继续，不会新建会话；"
+                    "被压缩的前缀会作为新的历史会话保存到层级 2，所有旧历史层级 +1；"
+                    "主会话仍保持在层级 1。"
+                    "提炼结果还会作为一条压缩摘要消息写回主会话，记录它由哪些原消息压缩而成，"
+                    "页面上可以展开查看被压缩的原对话；被压缩的原消息不再逐条发给模型。"
+                    "压缩后必须立即调用 read_distill 读取最近一次提炼结果，再继续回复。",
                     {
                         "keep_latest": {
                             "type": "integer",
@@ -876,7 +974,8 @@ class ToolRegistry:
                     READ_DISTILL_TOOL_NAME,
                     "读取已保存的提炼记录。不传 time 读取最近一次提炼结果；"
                     "传 time（distill 返回的时间，如 20261216-110308）读取那一次；"
-                    "传 raw=true 读取那次提炼的原消息（原聊天记录）。",
+                    "传 raw=true 读取那次提炼的原消息（原聊天记录）。"
+                    "每条记录带它对应的历史层级 level。",
                     {
                         "time": {
                             "type": "string",
@@ -1058,6 +1157,7 @@ class ToolRegistry:
         except (TypeError, ValueError):
             limit = 5
         limit = max(1, min(limit, 20))
+        level = self._optional_level(arguments)
 
         results: List[Dict[str, Any]] = []
 
@@ -1079,17 +1179,27 @@ class ToolRegistry:
                 if len(results) > limit:
                     break
 
+        # 对话记录统一存放在 SQLite：在所有未删除会话（主会话 / 历史会话）里搜索，
+        # 不再只搜索当前会话最近 500 条；每条结果带会话层级 level。
         if len(results) <= limit:
-            history = self.memory.get_recent_history(limit=500)
-            for entry in reversed(history):
-                content = str(entry.get("content", ""))
-                if matches(content):
-                    snippet, truncated = truncate_search_content(content)
+            store = getattr(self.archive_store, "store", None)
+            if store is not None:
+                remaining = limit + 1 - len(results)
+                found = store.search_messages(
+                    terms, limit=remaining, level=level
+                )
+                for match in found.get("matches", []):
                     results.append({
-                        "source": f"chat:{entry.get('role', 'unknown')}",
-                        "content": snippet,
-                        "timestamp": entry.get("timestamp", ""),
-                        "truncated": truncated,
+                        "source": f"chat:{match.get('role') or 'unknown'}",
+                        "content": match.get("content", ""),
+                        "timestamp": match.get("timestamp", ""),
+                        "session_id": match.get("session_id", ""),
+                        "session_title": match.get("session_title", ""),
+                        "message_id": match.get("message_id", ""),
+                        "archived": bool(match.get("archived")),
+                        "level": match.get("level"),
+                        "kind": match.get("kind", ""),
+                        "truncated": bool(match.get("truncated")),
                     })
                     if len(results) > limit:
                         break
@@ -1137,7 +1247,11 @@ class ToolRegistry:
         if not memory_id:
             raise ValueError("id 不能为空")
         result = self.memory.delete_memory(memory_id)
-        result["note"] = "已从日历中永久删除这条记忆。"
+        result["logical_delete"] = True
+        result["note"] = (
+            "已从日历中逻辑删除这条记忆（写入 deleted_at）；"
+            "可在日程页的回收站查看，并由用户手动彻底删除。"
+        )
         return result
 
     # ------------------------- 工具实现：知识库 -------------------------
@@ -1153,8 +1267,145 @@ class ToolRegistry:
             top_k = 3
         top_k = max(1, min(top_k, 10))
 
+        if not getattr(self.rag, "enabled", True):
+            return {
+                "ok": False,
+                "error": (
+                    "向量检索未启用，请先让用户在设置页配置独立的 Embedding 接口、"
+                    "模型和密钥并启用知识库；现在仍可用 list_knowledge_documents 浏览文档。"
+                ),
+            }
         results = self.rag.search(query, top_k=top_k)
+        if not results and getattr(self.rag, "last_error", ""):
+            return {"ok": False, "error": self.rag.last_error, "results": []}
         return {"ok": True, "query": query, "results": results}
+
+    @staticmethod
+    def _knowledge_document_id(arguments: Dict[str, Any]) -> str:
+        value = arguments.get("id")
+        if value in (None, ""):
+            value = arguments.get("doc_id")
+        doc_id = str(value or "").strip()
+        if not doc_id:
+            raise ValueError("id 不能为空；请先用 search / list 工具找到知识文档 id")
+        return doc_id
+
+    @staticmethod
+    def _knowledge_index_warning(status: Dict[str, Any]) -> Dict[str, Any]:
+        error = str(status.get("last_error") or "")
+        return {"index_warning": error} if error else {}
+
+    def _list_knowledge_documents(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        if self.rag is None:
+            raise RuntimeError("知识库未启用")
+        query = str(arguments.get("query") or "").strip()
+        limit = max(1, min(self._int_argument(arguments, "limit", 20, minimum=1), 100))
+        offset = self._int_argument(arguments, "offset", 0, minimum=0)
+        documents = self.rag.list_documents(query=query)
+        total = len(documents)
+        selected = documents[offset:offset + limit]
+        result: Dict[str, Any] = {
+            "ok": True,
+            "query": query,
+            "total": total,
+            "returned": len(selected),
+            "documents": selected,
+        }
+        if selected:
+            result["note"] = (
+                "这里只有摘要。需要阅读全文时把 id 传给 read_knowledge_document；"
+                "修改前先读全文，删除只是逻辑删除（可恢复）。"
+            )
+        else:
+            result["note"] = "没有匹配的未删除知识文档。"
+        return result
+
+    def _read_knowledge_document(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        if self.rag is None:
+            raise RuntimeError("知识库未启用")
+        doc_id = self._knowledge_document_id(arguments)
+        offset = self._int_argument(arguments, "offset", 0, minimum=0)
+        limit = max(
+            1,
+            min(self._int_argument(arguments, "limit", 20000, minimum=1), 50000),
+        )
+        document = self.rag.get_document(doc_id)
+        content = str(document.pop("content", ""))
+        total = len(content)
+        piece = content[offset:offset + limit]
+        document.update({
+            "content": piece,
+            "offset": offset,
+            "total_chars": total,
+            "truncated": offset + len(piece) < total,
+        })
+        result: Dict[str, Any] = {"ok": True, "document": document}
+        if document["truncated"]:
+            result["note"] = (
+                f"正文共 {total} 字，本次从 {offset} 读到 {offset + len(piece)}；"
+                "需要后续内容时把 offset 调到该值继续读取。"
+            )
+        return result
+
+    def _add_knowledge_document(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        if self.rag is None:
+            raise RuntimeError("知识库未启用")
+        title = str(arguments.get("title") or "").strip()
+        content = str(arguments.get("content") or "")
+        status = self.rag.add_document(title, content)
+        document = status.get("document") or {}
+        result: Dict[str, Any] = {
+            "ok": True,
+            "document": document,
+            "documents": status.get("documents"),
+            "chunks": status.get("chunks"),
+        }
+        result.update(self._knowledge_index_warning(status))
+        return result
+
+    def _update_knowledge_document(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        if self.rag is None:
+            raise RuntimeError("知识库未启用")
+        doc_id = self._knowledge_document_id(arguments)
+        title = arguments.get("title") if "title" in arguments else None
+        content = arguments.get("content") if "content" in arguments else None
+        if title is None and content is None:
+            raise ValueError("至少需要提供 title 或 content")
+        status = self.rag.update_document(
+            doc_id,
+            title=None if title is None else str(title),
+            content=None if content is None else str(content),
+        )
+        document = status.get("document") or {}
+        result: Dict[str, Any] = {
+            "ok": True,
+            "document": document,
+            "documents": status.get("documents"),
+            "chunks": status.get("chunks"),
+        }
+        result.update(self._knowledge_index_warning(status))
+        return result
+
+    def _delete_knowledge_document(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        if self.rag is None:
+            raise RuntimeError("知识库未启用")
+        doc_id = self._knowledge_document_id(arguments)
+        status = self.rag.delete_document(doc_id)
+        document = status.get("document") or {}
+        result: Dict[str, Any] = {
+            "ok": True,
+            "deleted": True,
+            "logical_delete": True,
+            "document": document,
+            "documents": status.get("documents"),
+            "chunks": status.get("chunks"),
+            "note": "已完成逻辑删除：原文件仍保留，可在知识库页面的回收站恢复。",
+        }
+        if status.get("already_deleted"):
+            result["already_deleted"] = True
+            result["note"] = "该文档此前已逻辑删除，本次没有改变原文件。"
+        result.update(self._knowledge_index_warning(status))
+        return result
 
     # ------------------------- 工具实现：历史会话 -------------------------
     @staticmethod
@@ -1175,26 +1426,87 @@ class ToolRegistry:
             raise ValueError(f"{name} 不能小于 {minimum}")
         return value
 
+    @staticmethod
+    def _optional_level(arguments: Dict[str, Any]) -> Optional[int]:
+        raw = arguments.get("level")
+        if raw is None or raw == "":
+            return None
+        try:
+            value = int(raw)
+        except (TypeError, ValueError) as e:
+            raise ValueError("level 必须是整数") from e
+        if value < 1:
+            raise ValueError("level 不能小于 1")
+        return value
+
     def _list_history_sessions(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         limit = max(
             1,
             min(self._int_argument(arguments, "limit", 20, minimum=1), 100),
         )
-        sessions = self.archive_store.list_sessions()
+        level = self._optional_level(arguments)
+        current_level = (
+            self.archive_store.store.current_level()
+            if self.archive_store is not None
+            else 1
+        )
+        level_summary = (
+            self.archive_store.store.level_counts()
+            if self.archive_store is not None
+            else []
+        )
+        query = str(
+            arguments.get("query") or arguments.get("q") or ""
+        ).strip()
+        if query:
+            terms = split_search_terms(query)
+            if not terms:
+                raise ValueError("query 不能为空")
+            found = self.archive_store.store.search_sessions(
+                terms, limit=limit, level=level
+            )
+            sessions = found.get("sessions", [])
+            result: Dict[str, Any] = {
+                "ok": True,
+                "query": query,
+                "terms": terms,
+                "current_level": current_level,
+                "level_summary": level_summary,
+                "level": level,
+                "total": found.get("total", len(sessions)),
+                "total_matches": found.get("total_matches", 0),
+                "returned": len(sessions),
+                "sessions": sessions,
+            }
+            if sessions:
+                result["note"] = (
+                    "以上会话的对话记录命中了关键词（按最近命中时间排序）。"
+                    "需要阅读某次会话原文时，把它的 id 传给 read_history_session；"
+                    "需要逐条命中消息时用 search_conversation_history。"
+                )
+            else:
+                result["note"] = "没有会话的对话记录命中这些关键词。"
+            return result
+        sessions = self.archive_store.store.list_sessions(level=level)
         selected = sessions[:limit]
         result: Dict[str, Any] = {
             "ok": True,
+            "current_level": current_level,
+            "level_summary": level_summary,
+            "level": level,
             "total": len(sessions),
             "returned": len(selected),
             "sessions": selected,
         }
         if selected:
             result["note"] = (
-                "以上是已归档的历史会话摘要。需要阅读某次会话原文时，"
-                "把它的 id 传给 read_history_session。"
+                "以上是未删除会话的摘要（主会话是唯一可以继续聊天的会话，"
+                "其余为只读历史会话）；每条带会话层级 level。"
+                "需要阅读某次会话原文时，把它的 id 传给 read_history_session；"
+                "按关键词搜索对话记录用 search_conversation_history。"
             )
         else:
-            result["note"] = "还没有历史会话记录；开启新会话后，旧会话会自动归档到这里。"
+            result["note"] = "还没有会话记录。"
         return result
 
     def _read_history_session(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
@@ -1226,6 +1538,49 @@ class ToolRegistry:
             offset=offset,
             limit=limit,
         )
+
+    def _search_conversation_history(
+        self, arguments: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        query = str(
+            arguments.get("query") or arguments.get("q") or ""
+        ).strip()
+        terms = split_search_terms(query)
+        if not query or not terms:
+            raise ValueError("query 不能为空")
+        limit = max(
+            1,
+            min(self._int_argument(arguments, "limit", 10, minimum=1), 50),
+        )
+        offset = self._int_argument(arguments, "offset", 0, minimum=0)
+        level = self._optional_level(arguments)
+        current_level = self.archive_store.store.current_level()
+        found = self.archive_store.store.search_messages(
+            terms, limit=limit, offset=offset, level=level
+        )
+        result: Dict[str, Any] = {
+            "ok": True,
+            "query": query,
+            "terms": terms,
+            "current_level": current_level,
+            "level": level,
+            "total": found.get("total", 0),
+            "returned": found.get("returned", 0),
+            "offset": offset,
+            "limit": limit,
+            "has_more": bool(found.get("has_more")),
+            "matches": found.get("matches", []),
+        }
+        if result["matches"]:
+            result["note"] = (
+                "以上是命中的消息片段（只搜索未删除的会话）；每条带会话层级 level。"
+                "要读完整会话时把 session_id 传给 read_history_session；"
+                "has_more 为 true 时把 offset 设为 "
+                f"{offset + result['returned']} 继续搜索。"
+            )
+        else:
+            result["note"] = "没有匹配的对话记录。"
+        return result
 
     # ------------------------- 工具实现：对话提炼 -------------------------
     def _distill(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
@@ -1259,23 +1614,67 @@ class ToolRegistry:
             if content_count < 0:
                 raise ValueError("content_count 不能为负数")
 
-        # 保存原消息和提炼结果、保留 keep_latest 条、换新会话，三者放在同一把锁里。
+        # 保存原消息和提炼结果、把提炼出的前缀归档为历史第 2 层、旧历史下移
+        # 一层、主会话只保留 keep_latest 条——全部放在同一把锁里。
         with self.memory._lock:
             history = list(self.memory.get_recent_history(0))
             target = self.memory.resolve_distill_range(keep_latest)
             source_count = len(target["entries"])
             if content_count is None:
                 content_count = source_count
+            summary_id = str(uuid.uuid4())
             saved = self.distill_store.save(
                 instruction,
                 target["entries"],
+                level=2,
+                session_id=self.memory.session_id,
+                metadata={
+                    "summary_message_id": summary_id,
+                    "source_message_ids": list(target["ids"]),
+                    "source_count": source_count,
+                    "declared_content_count": content_count,
+                    "source_start": target["start"],
+                    "source_end": target["end"],
+                },
             )
             tail = history[target["end"] + 1:]
-            new_session = self.memory.start_new_session(tail)
+            level_info = self.memory.advance_levels(reason="distill")
+            archived = self.memory.conversation_store.archive_session(
+                "main",
+                messages=target["entries"],
+                level=2,
+            )
+            archived_session_id = (archived or {}).get("id") or ""
+            if archived_session_id:
+                self.distill_store.update_metadata(
+                    saved["time"],
+                    {"archived_session_id": archived_session_id},
+                )
+            # 压缩摘要写回主会话，放在保留下来的尾部消息之前，代表被替换掉的原消息。
+            # 元数据记录了它由哪几条原消息压缩而成；原消息文本保存在 distill 记录里。
+            summary_entry = {
+                "id": summary_id,
+                "timestamp": datetime.now().isoformat(),
+                "role": "ai",
+                "content": instruction,
+                "kind": DISTILL_SUMMARY_KIND,
+                "distill": {
+                    "time": saved["time"],
+                    "source_count": source_count,
+                    "content_count": content_count,
+                    "source_ids": list(target["ids"]),
+                    "archived_session_id": archived_session_id,
+                    "level": 2,
+                },
+            }
+            self.memory.replace_history([summary_entry, *tail])
+            current_session = self.memory.get_session()
         logger.info(
-            "提炼完成 -> time=%s new_session=%s sources=%d content=%d chars=%d",
+            "提炼完成 -> time=%s level=%s history_level=2 archived=%s summary=%s sources=%d content=%d chars=%d",
             saved["time"],
-            new_session.get("id", "")[:8],
+            level_info["level"],
+            (archived or {}).get("id"),
+            summary_id,
             source_count,
             content_count,
             len(instruction),
@@ -1288,9 +1687,18 @@ class ToolRegistry:
             "source_count": source_count,
             "content_count": content_count,
             "remaining_messages": len(tail),
-            "session": new_session,
+            "history_messages": len(tail) + 1,
+            "summary_recorded": True,
+            "level": level_info["level"],
+            "history_level": 2,
+            "archived_session_id": (archived or {}).get("id"),
+            "shifted_sessions": level_info["shifted_sessions"],
+            "session": current_session,
             "note": (
-                "提炼结果和原消息已按时间存盘，并已开启新会话。"
+                f"提炼结果和原消息已按时间存盘；提炼结果已作为一条压缩摘要消息写回主会话，"
+                f"记录了它由哪 {source_count} 条原消息压缩而成（页面上可展开查看原对话）。"
+                f"被压缩的前缀已归档为历史层级 2，旧历史层级 +1，"
+                f"主会话（层级 1）现在是这条压缩摘要加上保留下来的最后 {len(tail)} 条消息。"
                 "请立即调用 read_distill（不传 time）读取最近一次提炼结果，"
                 "再继续回复用户。"
             ),
@@ -1324,13 +1732,14 @@ class ToolRegistry:
             "is_latest": bool(record.get("is_latest")),
             "content": record["提炼"],
             "message_count": message_count,
+            "level": record.get("level"),
         }
+        if not raw:
+            result["note"] = "需要原聊天记录时再调用一次 read_distill，传 raw=true。"
         if raw:
             result["raw"] = original
             result["message_count"] = message_count
             result["note"] = "以上是这次提炼的原消息（原聊天记录）。"
-        else:
-            result["note"] = "需要原聊天记录时再调用一次 read_distill，传 raw=true。"
         return result
 
     # ------------------------- 工具实现：日历 -------------------------
@@ -1363,27 +1772,6 @@ class ToolRegistry:
         )
         return {"ok": True, "events": events, "count": len(events)}
 
-    def _update_calendar_event(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
-        if self.calendar is None:
-            raise RuntimeError("日历未启用")
-        event_id = str(arguments.get("id") or "").strip()
-        if not event_id:
-            raise ValueError("id 不能为空")
-        existing = self.calendar.get_event(event_id)
-        if existing is not None and existing.get("type") == "memory":
-            raise ValueError("记忆保存在日历里，请用 save_memory 或 delete_memory 工具维护")
-        fields = {
-            key: arguments[key]
-            for key in ("title", "date", "time", "notes", "remind_minutes")
-            if key in arguments
-        }
-        if "type" in arguments:
-            fields["event_type"] = arguments["type"]
-        if not fields:
-            raise ValueError("没有需要修改的字段")
-        event = self.calendar.update_event(event_id, **fields)
-        return {"ok": True, "event": event}
-
     def _delete_calendar_event(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         if self.calendar is None:
             raise RuntimeError("日历未启用")
@@ -1393,7 +1781,12 @@ class ToolRegistry:
         existing = self.calendar.get_event(event_id)
         if existing is not None and existing.get("type") == "memory":
             raise ValueError("删除记忆请使用 delete_memory 工具（按记忆 ID 删除）")
-        return self.calendar.delete_event(event_id)
+        result = self.calendar.delete_event(event_id)
+        result["note"] = (
+            "已逻辑删除：事项已写入 deleted_at，不再显示或提醒；"
+            "可在日程页的回收站查看，并由用户手动彻底删除。"
+        )
+        return result
 
     # ------------------------- 工具实现：定时任务 -------------------------
     def _add_scheduled_task(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
@@ -1426,35 +1819,18 @@ class ToolRegistry:
             "status": self.tasks.status(),
         }
 
-    def _update_scheduled_task(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
-        if self.tasks is None:
-            raise RuntimeError("定时任务未启用")
-        task_id = str(arguments.get("id") or "").strip()
-        if not task_id:
-            raise ValueError("id 不能为空")
-        fields = {
-            key: arguments[key]
-            for key in (
-                "name", "prompt", "schedule", "time", "weekdays",
-                "date", "interval_minutes", "notify_chat", "enabled",
-            )
-            if key in arguments
-        }
-        if not fields:
-            raise ValueError("没有需要修改的字段")
-        for key in ("notify_chat", "enabled"):
-            if key in fields:
-                fields[key] = self._as_bool(fields[key])
-        task = self.tasks.update_task(task_id, **fields)
-        return {"ok": True, "task": task}
-
     def _delete_scheduled_task(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         if self.tasks is None:
             raise RuntimeError("定时任务未启用")
         task_id = str(arguments.get("id") or "").strip()
         if not task_id:
             raise ValueError("id 不能为空")
-        return self.tasks.delete_task(task_id)
+        result = self.tasks.delete_task(task_id)
+        result["note"] = (
+            "已逻辑删除：任务不再执行；可在日程页的回收站查看，"
+            "并由用户手动彻底删除。"
+        )
+        return result
 
     # ------------------------- 工具实现：工作空间 -------------------------
     @staticmethod

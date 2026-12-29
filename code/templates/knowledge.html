@@ -1,0 +1,898 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>知识库 - AI 朋友</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+
+        [hidden] { display: none !important; }
+
+        html { min-height: 100%; }
+
+        body {
+            min-height: 100vh;
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: #2d3748;
+            padding: 24px 16px 52px;
+        }
+
+        button, input, textarea { font-family: inherit; }
+        button { cursor: pointer; }
+
+        .shell { max-width: 1180px; margin: 0 auto; }
+
+        .header {
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            gap: 16px;
+            color: white;
+            margin-bottom: 18px;
+            flex-wrap: wrap;
+        }
+
+        .header h1 { font-size: 1.55rem; font-weight: 650; letter-spacing: 0.01em; }
+        .header-sub { margin-top: 6px; color: rgba(255, 255, 255, 0.82); font-size: 0.86rem; line-height: 1.5; }
+
+        .overview {
+            background: rgba(255, 255, 255, 0.96);
+            border: 1px solid rgba(255, 255, 255, 0.7);
+            border-radius: 18px;
+            box-shadow: 0 10px 30px rgba(31, 41, 55, 0.14);
+            padding: 16px 18px;
+            margin-bottom: 16px;
+        }
+
+        .overview-top {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            flex-wrap: wrap;
+        }
+
+        .state-line { display: flex; align-items: center; gap: 8px; font-weight: 650; }
+        .dot { width: 9px; height: 9px; border-radius: 50%; background: #a0aec0; flex: 0 0 auto; }
+        .dot.on { background: #38a169; box-shadow: 0 0 0 4px rgba(56, 161, 105, 0.12); }
+        .dot.warn { background: #dd6b20; box-shadow: 0 0 0 4px rgba(221, 107, 32, 0.12); }
+
+        .stats { display: flex; flex-wrap: wrap; gap: 8px; }
+
+        .stat {
+            background: #f4f6fc;
+            border-radius: 10px;
+            padding: 6px 10px;
+            color: #4a5568;
+            font-size: 0.8rem;
+            max-width: 100%;
+            overflow-wrap: anywhere;
+        }
+
+        .stat strong { color: #2d3748; }
+        .overview-hint { margin-top: 10px; color: #718096; font-size: 0.8rem; line-height: 1.55; }
+        .overview-error {
+            margin-top: 10px;
+            color: #9b2c2c;
+            background: #fff5f5;
+            border: 1px solid #fed7d7;
+            border-radius: 10px;
+            padding: 9px 12px;
+            font-size: 0.82rem;
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
+        }
+
+        .layout {
+            display: grid;
+            grid-template-columns: minmax(280px, 360px) minmax(0, 1fr);
+            gap: 16px;
+            align-items: start;
+        }
+
+        .panel {
+            background: rgba(255, 255, 255, 0.97);
+            border: 1px solid rgba(255, 255, 255, 0.7);
+            border-radius: 18px;
+            box-shadow: 0 10px 30px rgba(31, 41, 55, 0.14);
+            overflow: hidden;
+            min-width: 0;
+        }
+
+        .library { display: flex; flex-direction: column; }
+
+        .panel-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            padding: 16px 16px 12px;
+        }
+
+        .panel-title { font-size: 1.02rem; font-weight: 650; }
+
+        .btn {
+            border: none;
+            border-radius: 10px;
+            padding: 9px 14px;
+            font-size: 0.88rem;
+            transition: transform 0.15s, opacity 0.15s;
+            white-space: nowrap;
+        }
+
+        .btn:hover { transform: translateY(-1px); }
+        .btn:disabled { opacity: 0.55; cursor: not-allowed; transform: none; }
+        .btn.primary { color: white; background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); }
+        .btn.secondary { color: #4c51bf; background: #edf0f9; }
+        .btn.danger { color: #c53030; background: #fff5f5; }
+        .btn.small { padding: 7px 11px; font-size: 0.82rem; border-radius: 9px; }
+
+        .tabs {
+            display: flex;
+            gap: 4px;
+            padding: 0 16px;
+            border-bottom: 1px solid #edf0f7;
+        }
+
+        .tab {
+            border: none;
+            border-bottom: 2px solid transparent;
+            background: transparent;
+            color: #718096;
+            padding: 9px 8px 10px;
+            font-size: 0.86rem;
+            margin-bottom: -1px;
+        }
+
+        .tab[aria-selected="true"] { color: #4c51bf; border-bottom-color: #667eea; font-weight: 650; }
+        .tab-count { margin-left: 3px; color: #a0aec0; font-weight: 400; }
+
+        .search-wrap { padding: 12px 16px 8px; }
+
+        .search-input, .field input, .field textarea {
+            width: 100%;
+            border: 1px solid #d6dbe8;
+            border-radius: 10px;
+            padding: 10px 12px;
+            font-size: 0.9rem;
+            background: white;
+            color: #2d3748;
+            outline: none;
+            transition: border-color 0.15s, box-shadow 0.15s;
+        }
+
+        .search-input:focus, .field input:focus, .field textarea:focus {
+            border-color: #667eea;
+            box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.15);
+        }
+
+        .doc-list { padding: 4px 10px 14px; max-height: 620px; overflow-y: auto; }
+
+        .list-empty { padding: 34px 18px; text-align: center; color: #a0aec0; font-size: 0.86rem; line-height: 1.7; }
+
+        .doc-item {
+            width: 100%;
+            display: block;
+            border: 1px solid transparent;
+            background: transparent;
+            border-radius: 12px;
+            padding: 12px 11px;
+            text-align: left;
+            margin-bottom: 2px;
+            transition: background 0.15s, border-color 0.15s;
+        }
+
+        .doc-item:hover { background: #f6f8ff; }
+        .doc-item.active { background: #eef1ff; border-color: #d6dcff; }
+        .doc-item.deleted .doc-item-title { color: #718096; }
+
+        .doc-item-title {
+            display: block;
+            color: #2d3748;
+            font-size: 0.92rem;
+            font-weight: 650;
+            line-height: 1.4;
+            overflow-wrap: anywhere;
+        }
+
+        .doc-item-preview {
+            display: -webkit-box;
+            -webkit-line-clamp: 2;
+            -webkit-box-orient: vertical;
+            overflow: hidden;
+            margin-top: 5px;
+            color: #718096;
+            font-size: 0.78rem;
+            line-height: 1.55;
+            overflow-wrap: anywhere;
+        }
+
+        .doc-item-meta { margin-top: 7px; color: #a0aec0; font-size: 0.72rem; display: flex; gap: 8px; flex-wrap: wrap; }
+        .deleted-tag {
+            display: inline-block;
+            color: #b7791f;
+            background: #fffaf0;
+            border: 1px solid #feebc8;
+            border-radius: 999px;
+            padding: 1px 7px;
+            font-size: 0.68rem;
+        }
+
+        .reader { min-height: 420px; }
+
+        .detail-empty {
+            min-height: 420px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            padding: 36px;
+            text-align: center;
+            color: #718096;
+            gap: 10px;
+        }
+
+        .detail-empty-icon { font-size: 2.3rem; line-height: 1; }
+        .detail-empty strong { color: #4a5568; font-size: 1.02rem; }
+        .detail-empty p { max-width: 420px; font-size: 0.84rem; line-height: 1.7; }
+
+        .detail { padding: 20px 22px 26px; }
+        .detail-head { display: flex; gap: 12px; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; }
+        .detail-title { font-size: 1.25rem; line-height: 1.45; font-weight: 650; overflow-wrap: anywhere; }
+        .detail-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+        .detail-meta { margin-top: 10px; display: flex; gap: 8px; flex-wrap: wrap; color: #718096; font-size: 0.76rem; }
+        .meta-pill { background: #f4f6fc; border-radius: 999px; padding: 4px 9px; overflow-wrap: anywhere; }
+
+        .delete-banner {
+            margin-top: 16px;
+            background: #fffaf0;
+            border: 1px solid #feebc8;
+            color: #975a16;
+            border-radius: 11px;
+            padding: 10px 12px;
+            font-size: 0.82rem;
+            line-height: 1.6;
+        }
+
+        .detail-content {
+            margin-top: 18px;
+            padding: 16px;
+            background: #fbfcff;
+            border: 1px solid #e6eaf5;
+            border-radius: 13px;
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
+            font-size: 0.92rem;
+            line-height: 1.78;
+            color: #2d3748;
+            max-height: 62vh;
+            overflow-y: auto;
+        }
+
+        .detail-loading { padding: 64px 24px; text-align: center; color: #718096; font-size: 0.88rem; }
+
+        .modal[hidden] { display: none !important; }
+
+        .modal {
+            position: fixed;
+            inset: 0;
+            z-index: 100;
+            display: grid;
+            place-items: center;
+            padding: 18px;
+        }
+
+        .modal-backdrop { position: absolute; inset: 0; background: rgba(20, 18, 50, 0.48); backdrop-filter: blur(3px); }
+
+        .modal-dialog {
+            position: relative;
+            width: min(780px, 100%);
+            max-height: calc(100vh - 36px);
+            overflow-y: auto;
+            background: white;
+            border-radius: 18px;
+            box-shadow: 0 24px 70px rgba(20, 18, 50, 0.32);
+            padding: 20px 22px 22px;
+        }
+
+        .modal-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+        .modal-title { font-size: 1.08rem; font-weight: 650; }
+        .icon-btn { border: none; border-radius: 9px; width: 32px; height: 32px; color: #718096; background: #f4f6fc; font-size: 1rem; }
+        .icon-btn:hover { background: #e8ecf9; }
+
+        .field { margin-bottom: 16px; }
+        .field label { display: block; font-size: 0.87rem; font-weight: 650; margin-bottom: 7px; }
+        .field textarea { min-height: 310px; resize: vertical; line-height: 1.7; }
+        .field-hint { margin-top: 6px; color: #718096; font-size: 0.78rem; line-height: 1.5; }
+
+        .modal-actions { display: flex; justify-content: flex-end; gap: 10px; flex-wrap: wrap; margin-top: 4px; }
+        .modal-status {
+            margin-bottom: 12px;
+            padding: 9px 12px;
+            border-radius: 10px;
+            font-size: 0.83rem;
+            line-height: 1.5;
+            white-space: pre-wrap;
+        }
+        .modal-status.error { color: #9b2c2c; background: #fff5f5; border: 1px solid #fed7d7; }
+        .modal-status.info { color: #2a69ac; background: #ebf8ff; border: 1px solid #bee3f8; }
+
+        .toast {
+            position: fixed;
+            left: 50%;
+            bottom: 24px;
+            transform: translate(-50%, 12px);
+            z-index: 200;
+            max-width: min(620px, calc(100vw - 32px));
+            padding: 11px 16px;
+            border-radius: 12px;
+            color: white;
+            background: rgba(38, 33, 83, 0.94);
+            box-shadow: 0 10px 28px rgba(20, 18, 50, 0.25);
+            font-size: 0.85rem;
+            line-height: 1.55;
+            opacity: 0;
+            pointer-events: none;
+            transition: opacity 0.2s, transform 0.2s;
+            overflow-wrap: anywhere;
+        }
+
+        .toast.show { opacity: 1; transform: translate(-50%, 0); }
+        .toast.warn { background: rgba(151, 90, 22, 0.96); }
+        .toast[hidden] { display: none; }
+
+        @media (max-width: 880px) {
+            .layout { grid-template-columns: minmax(0, 1fr); }
+            .doc-list { max-height: 330px; }
+            .detail-content { max-height: none; }
+            .reader { min-height: 260px; }
+            .detail-empty { min-height: 260px; }
+        }
+
+        @media (max-width: 520px) {
+            body { padding: 16px 10px 40px; }
+            .header h1 { font-size: 1.3rem; }
+            .overview { padding: 14px; }
+            .panel-head { padding: 14px 13px 10px; }
+            .tabs { padding: 0 12px; }
+            .search-wrap { padding: 10px 12px 6px; }
+            .detail { padding: 16px 14px 20px; }
+            .detail-content { padding: 13px; }
+            .modal-dialog { padding: 16px 14px 18px; }
+        }
+    </style>
+    <link rel="stylesheet" href="/site-nav.css">
+    <script src="/auth.js"></script>
+</head>
+<body>
+    <div class="shell">
+        <div class="header">
+            <div>
+                <h1>📚 知识库</h1>
+                <div class="header-sub">查看、编辑和管理伙伴可以检索的知识内容；删除为逻辑删除，原文件保留在回收站。</div>
+            </div>
+            <!-- @site-nav -->
+        </div>
+
+        <section class="overview" aria-label="知识库状态">
+            <div class="overview-top">
+                <div class="state-line">
+                    <span class="dot" id="overviewDot"></span>
+                    <span id="overviewState">正在读取知识库状态…</span>
+                </div>
+                <div class="stats">
+                    <span class="stat">文档 <strong id="overviewDocuments">-</strong></span>
+                    <span class="stat">回收站 <strong id="overviewDeleted">-</strong></span>
+                    <span class="stat">向量片段 <strong id="overviewChunks">-</strong></span>
+                    <span class="stat" id="overviewModelStat" hidden>模型 <strong id="overviewModel"></strong></span>
+                    <span class="stat" id="overviewUrlStat" hidden>接口 <strong id="overviewUrl"></strong></span>
+                </div>
+            </div>
+            <div class="overview-hint" id="overviewHint"></div>
+            <div class="overview-error" id="overviewError" hidden></div>
+        </section>
+
+        <div class="layout">
+            <section class="panel library" aria-label="知识文档列表">
+                <div class="panel-head">
+                    <div class="panel-title">知识文档</div>
+                    <button class="btn primary small" id="newDocBtn" type="button">＋ 新增文档</button>
+                </div>
+                <div class="tabs" role="tablist" aria-label="文档状态">
+                    <button class="tab" id="activeTab" type="button" role="tab"
+                            aria-selected="true" data-state="active">
+                        正常文档 <span class="tab-count" id="activeCount"></span>
+                    </button>
+                    <button class="tab" id="deletedTab" type="button" role="tab"
+                            aria-selected="false" data-state="deleted">
+                        回收站 <span class="tab-count" id="deletedCount"></span>
+                    </button>
+                </div>
+                <div class="search-wrap">
+                    <input class="search-input" id="knowledgeSearch" type="search"
+                           maxlength="200" placeholder="按标题或正文关键词筛选…"
+                           autocomplete="off" aria-label="按关键词筛选知识文档">
+                </div>
+                <div class="doc-list" id="knowledgeList" role="tabpanel" aria-live="polite">
+                    <div class="list-empty">正在读取知识文档…</div>
+                </div>
+            </section>
+
+            <section class="panel reader" id="readerPanel" aria-label="知识文档详情">
+                <div class="detail-empty" id="detailEmpty">
+                    <div class="detail-empty-icon">📄</div>
+                    <strong>选择一篇知识文档查看正文</strong>
+                    <p>左侧会显示知识库中保存的内容。伙伴可以通过工具检索、读取、新增、修改和逻辑删除文档；删除后的文档会进入回收站，仍可恢复。</p>
+                </div>
+                <div id="detailView" hidden></div>
+            </section>
+        </div>
+    </div>
+
+    <div class="modal" id="editorModal" hidden>
+        <div class="modal-backdrop" id="editorBackdrop"></div>
+        <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="editorTitle">
+            <div class="modal-head">
+                <div class="modal-title" id="editorTitle">新增知识文档</div>
+                <button class="icon-btn" id="editorCloseBtn" type="button" aria-label="关闭编辑窗口">✕</button>
+            </div>
+            <form id="editorForm">
+                <div class="field">
+                    <label for="docTitle">标题</label>
+                    <input id="docTitle" type="text" maxlength="120" placeholder="可选，例如 我的项目说明" autocomplete="off">
+                    <p class="field-hint">标题可以修改，文档 ID 和底层文件名不会改变。留空新增时会自动生成标题。</p>
+                </div>
+                <div class="field">
+                    <label for="docContent">正文</label>
+                    <textarea id="docContent" maxlength="100000" placeholder="粘贴或输入希望伙伴查询的知识内容…" spellcheck="false"></textarea>
+                    <p class="field-hint">正文以 Markdown 源文件保存并自动切片建立向量索引；编辑保存会替换完整正文。</p>
+                </div>
+                <div class="modal-status info" id="editorStatus" hidden></div>
+                <div class="modal-actions">
+                    <button class="btn secondary" id="editorCancelBtn" type="button">取消</button>
+                    <button class="btn primary" id="editorSaveBtn" type="submit">保存文档</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+    <script>
+        const overviewDot = document.getElementById('overviewDot');
+        const overviewState = document.getElementById('overviewState');
+        const overviewDocuments = document.getElementById('overviewDocuments');
+        const overviewDeleted = document.getElementById('overviewDeleted');
+        const overviewChunks = document.getElementById('overviewChunks');
+        const overviewModelStat = document.getElementById('overviewModelStat');
+        const overviewModel = document.getElementById('overviewModel');
+        const overviewUrlStat = document.getElementById('overviewUrlStat');
+        const overviewUrl = document.getElementById('overviewUrl');
+        const overviewHint = document.getElementById('overviewHint');
+        const overviewError = document.getElementById('overviewError');
+        const newDocBtn = document.getElementById('newDocBtn');
+        const activeTab = document.getElementById('activeTab');
+        const deletedTab = document.getElementById('deletedTab');
+        const activeCount = document.getElementById('activeCount');
+        const deletedCount = document.getElementById('deletedCount');
+        const knowledgeSearch = document.getElementById('knowledgeSearch');
+        const knowledgeList = document.getElementById('knowledgeList');
+        const detailEmpty = document.getElementById('detailEmpty');
+        const detailView = document.getElementById('detailView');
+
+        const editorModal = document.getElementById('editorModal');
+        const editorBackdrop = document.getElementById('editorBackdrop');
+        const editorTitle = document.getElementById('editorTitle');
+        const editorCloseBtn = document.getElementById('editorCloseBtn');
+        const editorCancelBtn = document.getElementById('editorCancelBtn');
+        const editorForm = document.getElementById('editorForm');
+        const editorStatus = document.getElementById('editorStatus');
+        const editorSaveBtn = document.getElementById('editorSaveBtn');
+        const docTitleInput = document.getElementById('docTitle');
+        const docContentInput = document.getElementById('docContent');
+        const toast = document.getElementById('toast');
+
+        let state = 'active';
+        let documents = [];
+        let documentsById = new Map();
+        let selectedId = '';
+        let selectedDocument = null;
+        let editingId = '';
+        let listRequestSerial = 0;
+        let detailRequestSerial = 0;
+        let searchTimer = null;
+        let toastTimer = null;
+        let toastHideTimer = null;
+        let busy = false;
+
+        function escapeHtml(value) {
+            return String(value ?? '').replace(/[&<>"']/g, character => ({
+                '&': '&amp;',
+                '<': '&lt;',
+                '>': '&gt;',
+                '"': '&quot;',
+                "'": '&#39;'
+            })[character]);
+        }
+
+        function formatTime(timestamp) {
+            if (!timestamp) return '';
+            const date = new Date(timestamp);
+            if (Number.isNaN(date.getTime())) return String(timestamp);
+            return date.toLocaleString('zh-CN', { hour12: false });
+        }
+
+        async function requestJson(url, options = {}) {
+            const response = await fetch(url, options);
+            let data = null;
+            try {
+                data = await response.json();
+            } catch (error) {
+                throw new Error(`服务器返回了无法解析的内容（HTTP ${response.status}）`);
+            }
+            if (!response.ok || !data || data.success === false) {
+                throw new Error((data && data.error) || `请求失败（HTTP ${response.status}）`);
+            }
+            return data;
+        }
+
+        function showToast(message, type = '') {
+            if (toastTimer) window.clearTimeout(toastTimer);
+            if (toastHideTimer) window.clearTimeout(toastHideTimer);
+            toastHideTimer = null;
+            toast.hidden = false;
+            toast.className = `toast${type ? ` ${type}` : ''}`;
+            toast.textContent = message;
+            window.requestAnimationFrame(() => toast.classList.add('show'));
+            toastTimer = window.setTimeout(() => {
+                toast.classList.remove('show');
+                toastHideTimer = window.setTimeout(() => {
+                    toast.hidden = true;
+                    toastHideTimer = null;
+                }, 220);
+            }, 3800);
+        }
+
+        function renderOverview(status = {}) {
+            const configured = Boolean(status.rag_enabled);
+            const active = Boolean(configured && status.enabled);
+            overviewDot.className = `dot${status.last_error ? ' warn' : (active ? ' on' : '')}`;
+            overviewState.textContent = status.last_error
+                ? (active ? '知识库已启用（索引异常）' : '知识库索引异常')
+                : (active ? '知识库已启用' : (configured ? '知识库配置待生效' : '知识库未启用'));
+            overviewDocuments.textContent = status.documents ?? 0;
+            overviewDeleted.textContent = status.deleted_documents ?? 0;
+            overviewChunks.textContent = status.chunks ?? 0;
+            activeCount.textContent = status.documents ?? 0;
+            deletedCount.textContent = status.deleted_documents ?? 0;
+            const model = status.embedding_model || '';
+            const baseUrl = status.embedding_base_url || '';
+            overviewModelStat.hidden = !model;
+            overviewModel.textContent = model;
+            overviewUrlStat.hidden = !baseUrl;
+            overviewUrl.textContent = baseUrl;
+            overviewError.hidden = !status.last_error;
+            overviewError.textContent = status.last_error ? `索引提示：${status.last_error}` : '';
+            if (active) {
+                overviewHint.textContent = '聊天时会自动检索未删除的文档，伙伴也可以调用知识库工具查询、修改或逻辑删除内容。';
+            } else if (configured) {
+                overviewHint.textContent = 'RAG 已勾选启用，但独立的 Embedding 配置尚未生效，请前往设置页检查接口地址、模型和密钥。当前仍可查看和编辑文档。';
+            } else {
+                overviewHint.textContent = '向量检索尚未启用；当前仍可查看、新增、编辑和逻辑删除文档。启用独立 Embedding 服务请前往设置页。';
+            }
+        }
+
+        function syncTabs() {
+            activeTab.setAttribute('aria-selected', String(state === 'active'));
+            deletedTab.setAttribute('aria-selected', String(state === 'deleted'));
+        }
+
+        function setDetailEmpty() {
+            selectedId = '';
+            selectedDocument = null;
+            detailView.hidden = true;
+            detailView.innerHTML = '';
+            detailEmpty.hidden = false;
+        }
+
+        function renderListMessage(message) {
+            knowledgeList.innerHTML = `<div class="list-empty">${escapeHtml(message)}</div>`;
+        }
+
+        function renderDocumentList() {
+            if (!documents.length) {
+                renderListMessage(
+                    knowledgeSearch.value.trim()
+                        ? '没有匹配当前关键词的文档。'
+                        : (state === 'deleted' ? '回收站是空的；逻辑删除的文档会保留在这里。' : '知识库还是空的，点击右上角「新增文档」加入第一条知识。')
+                );
+                return;
+            }
+            knowledgeList.innerHTML = documents.map(doc => {
+                const activeClass = doc.id === selectedId ? ' active' : '';
+                const deletedClass = doc.deleted ? ' deleted' : '';
+                const deletedTag = doc.deleted ? '<span class="deleted-tag">已逻辑删除</span>' : '';
+                const timeLabel = doc.deleted
+                    ? `删除于 ${formatTime(doc.deleted_at)}`
+                    : `更新于 ${formatTime(doc.updated_at)}`;
+                return `
+                    <button type="button" class="doc-item${activeClass}${deletedClass}" data-doc-id="${escapeHtml(doc.id)}">
+                        <span class="doc-item-title">${escapeHtml(doc.title || '未命名文档')}</span>
+                        <span class="doc-item-preview">${escapeHtml(doc.preview || '（空白正文）')}</span>
+                        <span class="doc-item-meta">${deletedTag}<span>${escapeHtml(timeLabel)}</span><span>${escapeHtml(doc.char_count ?? 0)} 字</span></span>
+                    </button>`;
+            }).join('');
+        }
+
+        function updateActiveHighlight() {
+            knowledgeList.querySelectorAll('.doc-item').forEach(item => {
+                item.classList.toggle('active', item.dataset.docId === selectedId);
+            });
+        }
+
+        async function loadDocuments({ keepDetail = true } = {}) {
+            const serial = ++listRequestSerial;
+            const params = new URLSearchParams({
+                status: state,
+                q: knowledgeSearch.value.trim()
+            });
+            renderListMessage('正在读取知识文档…');
+            try {
+                const data = await requestJson(`/api/rag/documents?${params.toString()}`);
+                if (serial !== listRequestSerial) return;
+                documents = Array.isArray(data.documents) ? data.documents : [];
+                documentsById = new Map(documents.map(doc => [doc.id, doc]));
+                renderDocumentList();
+                if (data.status) renderOverview(data.status);
+                if (!keepDetail) setDetailEmpty();
+            } catch (error) {
+                if (serial !== listRequestSerial) return;
+                renderListMessage(`读取知识文档失败：${error.message}`);
+                overviewError.hidden = false;
+                overviewError.textContent = `读取知识文档失败：${error.message}`;
+            }
+        }
+
+        function showEditorStatus(message, type = 'error') {
+            editorStatus.hidden = false;
+            editorStatus.className = `modal-status ${type}`;
+            editorStatus.textContent = message;
+        }
+
+        function clearEditorStatus() {
+            editorStatus.hidden = true;
+            editorStatus.textContent = '';
+        }
+
+        function openEditor(doc = null) {
+            editingId = doc ? doc.id : '';
+            editorTitle.textContent = doc ? '编辑知识文档' : '新增知识文档';
+            editorSaveBtn.textContent = doc ? '保存修改' : '保存文档';
+            docTitleInput.value = doc ? (doc.title || '') : '';
+            docContentInput.value = doc ? (doc.content || '') : '';
+            clearEditorStatus();
+            editorModal.hidden = false;
+            window.setTimeout(() => (doc ? docContentInput : docTitleInput).focus(), 30);
+        }
+
+        function closeEditor() {
+            if (busy) return;
+            editorModal.hidden = true;
+            editingId = '';
+            clearEditorStatus();
+        }
+
+        async function saveEditor(event) {
+            event.preventDefault();
+            if (busy) return;
+            const title = docTitleInput.value.trim();
+            const content = docContentInput.value.trim();
+            if (!content) {
+                showEditorStatus('知识正文不能为空。');
+                docContentInput.focus();
+                return;
+            }
+            if (editingId && !title) {
+                showEditorStatus('修改文档时标题不能为空。');
+                docTitleInput.focus();
+                return;
+            }
+
+            busy = true;
+            editorSaveBtn.disabled = true;
+            editorCancelBtn.disabled = true;
+            editorCloseBtn.disabled = true;
+            showEditorStatus(editingId ? '正在保存修改并更新向量索引…' : '正在保存文档并更新向量索引…', 'info');
+            try {
+                let data;
+                if (editingId) {
+                    data = await requestJson('/api/rag/update', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ id: editingId, title: title, content: content })
+                    });
+                } else {
+                    data = await requestJson('/api/rag/add', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ title: title, content: content })
+                    });
+                }
+                const savedId = data.document && data.document.id ? data.document.id : editingId;
+                busy = false;
+                editorModal.hidden = true;
+                editingId = '';
+                state = 'active';
+                syncTabs();
+                await loadDocuments({ keepDetail: true });
+                if (data.status) renderOverview(data.status);
+                if (savedId) await openDocument(savedId);
+                if (data.warning) {
+                    showToast(data.warning, 'warn');
+                } else {
+                    showToast(savedId && selectedDocument ? `已保存「${selectedDocument.title}」。` : '知识文档已保存。');
+                }
+            } catch (error) {
+                showEditorStatus(`保存失败：${error.message}`);
+            } finally {
+                busy = false;
+                editorSaveBtn.disabled = false;
+                editorCancelBtn.disabled = false;
+                editorCloseBtn.disabled = false;
+            }
+        }
+
+        function renderDetail(doc) {
+            const deleted = Boolean(doc.deleted);
+            const actions = deleted
+                ? '<button class="btn secondary small" data-action="restore" type="button">↩ 恢复文档</button>'
+                : '<button class="btn secondary small" data-action="edit" type="button">✎ 编辑</button>'
+                    + '<button class="btn danger small" data-action="delete" type="button">🗑 逻辑删除</button>';
+            const meta = [
+                `<span class="meta-pill">更新于 ${escapeHtml(formatTime(doc.updated_at))}</span>`,
+                `<span class="meta-pill">${escapeHtml(doc.char_count ?? 0)} 字</span>`,
+                `<span class="meta-pill">${escapeHtml(doc.chunk_count ?? 0)} 个片段</span>`,
+                `<span class="meta-pill">源文件：${escapeHtml(doc.source || '')}</span>`
+            ].join('');
+            const deletedBanner = deleted
+                ? `<div class="delete-banner">这篇文档已于 ${escapeHtml(formatTime(doc.deleted_at))} 被<strong>逻辑删除</strong>。原文件仍然保留，不参与检索或伙伴工具查询；点击「恢复文档」后会重新加入索引。</div>`
+                : '';
+            detailEmpty.hidden = true;
+            detailView.hidden = false;
+            detailView.innerHTML = `
+                <article class="detail">
+                    <div class="detail-head">
+                        <h2 class="detail-title">${escapeHtml(doc.title || '未命名文档')}</h2>
+                        <div class="detail-actions">${actions}</div>
+                    </div>
+                    <div class="detail-meta">${meta}</div>
+                    ${deletedBanner}
+                    <div class="detail-content">${escapeHtml(doc.content || '（空白正文）')}</div>
+                </article>`;
+        }
+
+        async function openDocument(docId) {
+            if (!docId) {
+                setDetailEmpty();
+                return;
+            }
+            const serial = ++detailRequestSerial;
+            selectedId = docId;
+            updateActiveHighlight();
+            detailEmpty.hidden = true;
+            detailView.hidden = false;
+            detailView.innerHTML = '<div class="detail-loading">正在读取文档正文…</div>';
+            const params = new URLSearchParams({ id: docId });
+            if (state === 'deleted') params.set('include_deleted', '1');
+            try {
+                const data = await requestJson(`/api/rag/document?${params.toString()}`);
+                if (serial !== detailRequestSerial || selectedId !== docId) return;
+                selectedDocument = data.document;
+                renderDetail(selectedDocument);
+                if (data.status) renderOverview(data.status);
+            } catch (error) {
+                if (serial !== detailRequestSerial || selectedId !== docId) return;
+                selectedDocument = null;
+                detailView.innerHTML = `<div class="detail-loading">读取文档失败：${escapeHtml(error.message)}</div>`;
+            }
+        }
+
+        async function deleteSelectedDocument() {
+            if (busy || !selectedDocument || selectedDocument.deleted) return;
+            const title = selectedDocument.title || '未命名文档';
+            const confirmed = window.confirm(
+                `确定逻辑删除「${title}」吗？\n\n删除后文档不再出现在知识库、检索结果和伙伴工具中，但原文件会保留，可在回收站恢复。`
+            );
+            if (!confirmed) return;
+            busy = true;
+            try {
+                const data = await requestJson('/api/rag/delete', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ id: selectedDocument.id })
+                });
+                if (data.status) renderOverview(data.status);
+                setDetailEmpty();
+                await loadDocuments({ keepDetail: true });
+                showToast(data.warning || `「${title}」已逻辑删除并移入回收站，原文件已保留。`, data.warning ? 'warn' : '');
+            } catch (error) {
+                showToast(`逻辑删除失败：${error.message}`, 'warn');
+            } finally {
+                busy = false;
+            }
+        }
+
+        async function restoreSelectedDocument() {
+            if (busy || !selectedDocument || !selectedDocument.deleted) return;
+            const title = selectedDocument.title || '未命名文档';
+            busy = true;
+            try {
+                const data = await requestJson('/api/rag/restore', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ id: selectedDocument.id })
+                });
+                if (data.status) renderOverview(data.status);
+                state = 'active';
+                syncTabs();
+                selectedDocument = null;
+                await loadDocuments({ keepDetail: true });
+                await openDocument(data.document && data.document.id ? data.document.id : selectedId);
+                showToast(data.warning || `「${title}」已恢复并重新加入知识库。`, data.warning ? 'warn' : '');
+            } catch (error) {
+                showToast(`恢复失败：${error.message}`, 'warn');
+            } finally {
+                busy = false;
+            }
+        }
+
+        async function handleDetailAction(event) {
+            const button = event.target.closest('[data-action]');
+            if (!button || !selectedDocument) return;
+            if (button.dataset.action === 'edit') {
+                if (selectedDocument.deleted) return;
+                openEditor(selectedDocument);
+            } else if (button.dataset.action === 'delete') {
+                await deleteSelectedDocument();
+            } else if (button.dataset.action === 'restore') {
+                await restoreSelectedDocument();
+            }
+        }
+
+        async function switchState(nextState) {
+            if (state === nextState) return;
+            state = nextState;
+            syncTabs();
+            setDetailEmpty();
+            await loadDocuments({ keepDetail: false });
+        }
+
+        newDocBtn.addEventListener('click', () => openEditor(null));
+        activeTab.addEventListener('click', () => switchState('active'));
+        deletedTab.addEventListener('click', () => switchState('deleted'));
+        knowledgeSearch.addEventListener('input', () => {
+            if (searchTimer) window.clearTimeout(searchTimer);
+            searchTimer = window.setTimeout(() => loadDocuments({ keepDetail: true }), 220);
+        });
+        knowledgeList.addEventListener('click', event => {
+            const item = event.target.closest('.doc-item');
+            if (!item) return;
+            openDocument(item.dataset.docId);
+        });
+        detailView.addEventListener('click', handleDetailAction);
+
+        editorForm.addEventListener('submit', saveEditor);
+        editorCloseBtn.addEventListener('click', closeEditor);
+        editorCancelBtn.addEventListener('click', closeEditor);
+        editorBackdrop.addEventListener('click', closeEditor);
+        document.addEventListener('keydown', event => {
+            if (event.key === 'Escape' && !editorModal.hidden) closeEditor();
+        });
+
+        syncTabs();
+        loadDocuments({ keepDetail: false });
+    </script>
+</body>
+</html>

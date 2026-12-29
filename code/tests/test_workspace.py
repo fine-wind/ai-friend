@@ -115,7 +115,8 @@ class WorkspaceTestCase(unittest.TestCase):
                 start_char=page["next_start_char"],
             )
             collected += page["content"]
-        self.assertEqual(collected, text)
+        # Windows 的文本写入会把 \n 转成 \r\n；比较时统一成 \n。
+        self.assertEqual(collected.replace("\r\n", "\n"), text)
 
         tail = self.workspace.read_file("p.txt", start_line=25)
         self.assertFalse(tail["truncated"])

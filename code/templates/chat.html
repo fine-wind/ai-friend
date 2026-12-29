@@ -44,285 +44,6 @@
             align-items: stretch;
         }
 
-        .sidebar {
-            flex: 0 0 272px;
-            width: 272px;
-            min-height: 0;
-            align-self: stretch;
-            display: flex;
-            flex-direction: column;
-            background: rgba(31, 26, 76, 0.34);
-            border-right: 1px solid rgba(255, 255, 255, 0.16);
-            backdrop-filter: blur(14px);
-            color: white;
-            z-index: 40;
-        }
-
-        .sidebar-head {
-            flex-shrink: 0;
-            display: flex;
-            align-items: flex-start;
-            justify-content: space-between;
-            gap: 8px;
-            padding: 17px 14px 10px 16px;
-        }
-
-        .sidebar-title {
-            font-size: 1rem;
-            font-weight: 600;
-            letter-spacing: 0.02em;
-        }
-
-        .sidebar-sub {
-            margin-top: 3px;
-            font-size: 0.72rem;
-            color: rgba(255, 255, 255, 0.65);
-        }
-
-        .sidebar-head-actions {
-            display: flex;
-            align-items: center;
-            gap: 4px;
-            flex-shrink: 0;
-        }
-
-        .sidebar-icon-btn {
-            width: 30px;
-            height: 30px;
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            border: 1px solid rgba(255, 255, 255, 0.18);
-            border-radius: 9px;
-            background: rgba(255, 255, 255, 0.1);
-            color: white;
-            font-size: 0.95rem;
-            line-height: 1;
-            cursor: pointer;
-            transition: background 0.15s ease;
-        }
-
-        .sidebar-icon-btn:hover:not(:disabled) {
-            background: rgba(255, 255, 255, 0.24);
-        }
-
-        .sidebar-icon-btn:disabled {
-            opacity: 0.5;
-            cursor: default;
-        }
-
-        .history-list {
-            flex: 1;
-            min-height: 0;
-            overflow-y: auto;
-            padding: 4px 10px 10px;
-            display: flex;
-            flex-direction: column;
-            gap: 4px;
-            scrollbar-width: thin;
-            scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
-        }
-
-        .history-item {
-            width: 100%;
-            flex-shrink: 0;
-            display: flex;
-            flex-direction: column;
-            gap: 4px;
-            padding: 9px 10px 9px 12px;
-            border: 1px solid transparent;
-            border-radius: 12px;
-            background: transparent;
-            color: inherit;
-            font-family: inherit;
-            text-align: left;
-            cursor: pointer;
-            transition: background 0.15s ease, border-color 0.15s ease;
-        }
-
-        .history-entry {
-            display: flex;
-            align-items: stretch;
-            gap: 2px;
-            width: 100%;
-            flex-shrink: 0;
-        }
-
-        .history-entry .history-item {
-            width: auto;
-            flex: 1;
-            min-width: 0;
-        }
-
-        .history-delete-btn {
-            flex: 0 0 28px;
-            align-self: center;
-            width: 28px;
-            height: 28px;
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            border: 1px solid transparent;
-            border-radius: 9px;
-            background: transparent;
-            color: rgba(255, 255, 255, 0.62);
-            font-family: inherit;
-            font-size: 0.78rem;
-            line-height: 1;
-            opacity: 0.55;
-            cursor: pointer;
-            transition: opacity 0.15s ease, background 0.15s ease, color 0.15s ease;
-        }
-
-        .history-entry:hover .history-delete-btn,
-        .history-entry:focus-within .history-delete-btn,
-        .history-item.is-active + .history-delete-btn {
-            opacity: 1;
-        }
-
-        .history-delete-btn:hover:not(:disabled) {
-            background: rgba(229, 62, 62, 0.34);
-            color: white;
-        }
-
-        .history-delete-btn:focus-visible {
-            outline: 2px solid rgba(255, 255, 255, 0.8);
-            outline-offset: -2px;
-        }
-
-        .history-delete-btn:disabled {
-            opacity: 0.35;
-            cursor: default;
-        }
-
-        @media (hover: none) {
-            .history-delete-btn {
-                opacity: 0.82;
-            }
-        }
-
-        .history-item:hover {
-            background: rgba(255, 255, 255, 0.11);
-        }
-
-        .history-item:focus-visible {
-            outline: 2px solid rgba(255, 255, 255, 0.8);
-            outline-offset: -2px;
-        }
-
-        .history-item.is-active {
-            background: rgba(255, 255, 255, 0.19);
-            border-color: rgba(255, 255, 255, 0.3);
-        }
-
-        .history-item-title {
-            font-size: 0.86rem;
-            line-height: 1.42;
-            font-weight: 500;
-            display: -webkit-box;
-            -webkit-line-clamp: 2;
-            -webkit-box-orient: vertical;
-            overflow: hidden;
-            overflow-wrap: anywhere;
-        }
-
-        .history-item-meta {
-            font-size: 0.69rem;
-            line-height: 1.35;
-            color: rgba(255, 255, 255, 0.62);
-        }
-
-        .history-item.is-current {
-            width: auto;
-            margin: 0 10px 8px;
-            flex-direction: row;
-            align-items: center;
-            justify-content: space-between;
-            gap: 8px;
-            background: rgba(255, 255, 255, 0.08);
-            border-color: rgba(255, 255, 255, 0.12);
-        }
-
-        .history-item.is-current .history-item-title {
-            display: block;
-            font-weight: 600;
-        }
-
-        .history-item.is-current.is-active {
-            background: rgba(255, 255, 255, 0.2);
-            border-color: rgba(255, 255, 255, 0.3);
-        }
-
-        .history-item.is-current .history-item-meta {
-            flex-shrink: 0;
-            font-size: 0.68rem;
-        }
-
-        .history-empty {
-            padding: 22px 12px;
-            text-align: center;
-            font-size: 0.8rem;
-            line-height: 1.65;
-            color: rgba(255, 255, 255, 0.66);
-        }
-
-        .history-empty.is-error {
-            color: #ffd7d7;
-        }
-
-        .history-toast {
-            flex-shrink: 0;
-            margin: 0 10px 8px;
-            padding: 8px 10px;
-            border-radius: 10px;
-            background: rgba(229, 62, 62, 0.32);
-            color: #fff5f5;
-            font-size: 0.75rem;
-            line-height: 1.5;
-            overflow-wrap: anywhere;
-        }
-
-        .history-toast[hidden] {
-            display: none;
-        }
-
-        .history-toast.is-success {
-            background: rgba(56, 161, 105, 0.38);
-            color: #f0fff4;
-        }
-
-        .sidebar-footer {
-            flex-shrink: 0;
-            display: flex;
-            flex-direction: column;
-            gap: 6px;
-            padding: 10px 10px 14px;
-            border-top: 1px solid rgba(255, 255, 255, 0.14);
-            background: rgba(18, 16, 42, 0.2);
-        }
-
-        .sidebar-footer a {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-            padding: 10px 12px;
-            border-radius: 12px;
-            background: rgba(255, 255, 255, 0.1);
-            color: white;
-            text-decoration: none;
-            font-size: 0.9rem;
-            font-weight: 500;
-            transition: background 0.15s ease;
-        }
-
-        .sidebar-footer a:hover {
-            background: rgba(255, 255, 255, 0.22);
-        }
-
-        .sidebar-backdrop {
-            display: none;
-        }
-
         .app-main {
             flex: 1;
             min-width: 0;
@@ -336,6 +57,23 @@
             align-items: center;
             gap: 8px;
             min-width: 0;
+        }
+
+        .session-level {
+            display: inline-flex;
+            align-items: center;
+            padding: 2px 9px;
+            border: 1px solid rgba(255, 255, 255, 0.22);
+            border-radius: 999px;
+            background: rgba(255, 255, 255, 0.12);
+            color: rgba(255, 255, 255, 0.9);
+            font-size: 0.72rem;
+            line-height: 1.4;
+            white-space: nowrap;
+        }
+
+        .session-level[hidden] {
+            display: none;
         }
 
         .header-icon-btn {
@@ -369,115 +107,6 @@
             outline-offset: 2px;
         }
 
-        .history-banner {
-            flex-shrink: 0;
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 12px;
-            margin: 12px 20px 0;
-            padding: 10px 12px 10px 14px;
-            border-radius: 14px;
-            background: rgba(255, 255, 255, 0.94);
-            color: #2d3748;
-            box-shadow: 0 6px 22px rgba(0, 0, 0, 0.13);
-        }
-
-        .history-banner[hidden] {
-            display: none;
-        }
-
-        .history-banner-main {
-            min-width: 0;
-        }
-
-        .history-banner-title {
-            font-size: 0.86rem;
-            font-weight: 600;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-        }
-
-        .history-banner-meta {
-            margin-top: 2px;
-            font-size: 0.72rem;
-            color: #718096;
-        }
-
-        .history-banner-btn {
-            flex-shrink: 0;
-            border: 1px solid rgba(92, 107, 192, 0.35);
-            border-radius: 999px;
-            background: #eef2ff;
-            color: #3b4a9e;
-            padding: 7px 12px;
-            font-family: inherit;
-            font-size: 0.76rem;
-            font-weight: 600;
-            cursor: pointer;
-        }
-
-        .history-banner-btn:hover {
-            background: #e0e7ff;
-        }
-
-        body.viewing-history .input-area,
-        body.viewing-history .queue-panel {
-            display: none;
-        }
-
-        @media (min-width: 901px) {
-            .app-shell.sidebar-collapsed .sidebar {
-                display: none;
-            }
-        }
-
-        @media (max-width: 900px) {
-            .sidebar {
-                position: fixed;
-                top: 0;
-                bottom: 0;
-                left: 0;
-                width: 280px;
-                max-width: 86vw;
-                background: rgba(46, 37, 92, 0.97);
-                box-shadow: 8px 0 32px rgba(0, 0, 0, 0.3);
-                transform: translateX(-105%);
-                transition: transform 0.22s ease;
-            }
-
-            .app-shell.sidebar-open .sidebar {
-                transform: translateX(0);
-            }
-
-            .sidebar-backdrop {
-                display: block;
-                position: fixed;
-                inset: 0;
-                z-index: 35;
-                background: rgba(12, 10, 34, 0.48);
-                opacity: 0;
-                pointer-events: none;
-                transition: opacity 0.2s ease;
-            }
-
-            .app-shell.sidebar-open .sidebar-backdrop {
-                opacity: 1;
-                pointer-events: auto;
-            }
-
-            .history-banner {
-                margin: 10px 12px 0;
-            }
-        }
-
-        @media (max-width: 560px) {
-            .history-banner {
-                flex-wrap: wrap;
-            }
-        }
-
         .header {
             position: sticky;
             top: 0;
@@ -506,26 +135,6 @@
             padding: 3px 7px;
             margin: -3px -7px;
             transition: opacity 0.15s ease;
-        }
-
-        .header-actions {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-        }
-
-        .settings-link {
-            color: white;
-            text-decoration: none;
-            background: rgba(255, 255, 255, 0.2);
-            border-radius: 20px;
-            padding: 6px 14px;
-            font-size: 0.9rem;
-            white-space: nowrap;
-        }
-
-        .settings-link:hover {
-            background: rgba(255, 255, 255, 0.32);
         }
 
         .setup-banner {
@@ -812,6 +421,299 @@
             flex-direction: column;
             gap: 8px;
             margin-top: 6px;
+        }
+
+        /* 所有折叠块展开后，底部也提供「收起」：长内容读到末尾可直接从下方收起。 */
+        .collapse-bottom-bar {
+            display: none;
+            margin-top: 6px;
+        }
+
+        details[open] > .collapse-bottom-bar {
+            display: flex;
+            justify-content: center;
+        }
+
+        .collapse-bottom-btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 4px;
+            width: 100%;
+            padding: 5px 10px;
+            border: 1px dashed rgba(92, 107, 192, 0.28);
+            border-radius: 8px;
+            background: rgba(92, 107, 192, 0.05);
+            color: #5a67d8;
+            font-family: inherit;
+            font-size: 0.74rem;
+            line-height: 1.5;
+            cursor: pointer;
+            transition: background 0.15s ease, border-color 0.15s ease;
+        }
+
+        .collapse-bottom-btn:hover {
+            background: rgba(92, 107, 192, 0.13);
+            border-color: rgba(92, 107, 192, 0.45);
+        }
+
+        .collapse-bottom-btn:focus-visible {
+            outline: 2px solid rgba(92, 107, 192, 0.65);
+            outline-offset: 1px;
+        }
+
+        /* 对话压缩摘要：代表被压缩的一组原消息，展开后按需读取原对话。 */
+        .distill-card {
+            flex-shrink: 0;
+            width: 100%;
+            max-width: 100%;
+            border: 1px solid rgba(118, 75, 162, 0.24);
+            border-radius: 18px;
+            background: linear-gradient(135deg, rgba(255, 255, 255, 0.98), rgba(246, 243, 255, 0.97));
+            color: #3c366b;
+            box-shadow: 0 3px 12px rgba(76, 55, 120, 0.11);
+            overflow: hidden;
+            animation: fadeIn 0.3s ease;
+        }
+
+        .distill-card > summary {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 3px 8px;
+            padding: 11px 15px;
+            list-style: none;
+            cursor: pointer;
+            user-select: none;
+            font-size: 0.86rem;
+            line-height: 1.55;
+        }
+
+        .distill-card > summary::-webkit-details-marker {
+            display: none;
+        }
+
+        .distill-card > summary::before {
+            content: '▸';
+            flex-shrink: 0;
+            opacity: 0.7;
+            color: #6b5b95;
+        }
+
+        .distill-card[open] > summary::before {
+            content: '▾';
+        }
+
+        .distill-card > summary:hover {
+            background: rgba(118, 75, 162, 0.05);
+        }
+
+        .distill-card > summary:focus-visible {
+            outline: 2px solid rgba(118, 75, 162, 0.55);
+            outline-offset: -2px;
+        }
+
+        .distill-label {
+            display: inline-flex;
+            align-items: center;
+            padding: 1px 9px;
+            border-radius: 999px;
+            background: #5a67d8;
+            color: #fff;
+            font-size: 0.74rem;
+            font-weight: 600;
+            letter-spacing: 0.02em;
+            white-space: nowrap;
+        }
+
+        .distill-count {
+            color: #6b5b95;
+            font-size: 0.78rem;
+            white-space: nowrap;
+        }
+
+        .distill-preview {
+            flex: 1 1 160px;
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            color: #4a5568;
+            opacity: 0.78;
+        }
+
+        .distill-hint {
+            margin-left: auto;
+            flex-shrink: 0;
+            color: #7b6aa3;
+            font-size: 0.72rem;
+            white-space: nowrap;
+        }
+
+        .distill-hint-open {
+            display: none;
+        }
+
+        .distill-card[open] > summary .distill-hint-open {
+            display: inline;
+        }
+
+        .distill-card[open] > summary .distill-hint-closed {
+            display: none;
+        }
+
+        .distill-card[open] > summary .distill-preview {
+            display: none;
+        }
+
+        .distill-card-body {
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            margin: 0 15px;
+            padding: 12px 0 12px;
+            border-top: 1px solid rgba(118, 75, 162, 0.16);
+        }
+
+        .distill-section-title {
+            color: #6b5b95;
+            font-size: 0.74rem;
+            font-weight: 700;
+            letter-spacing: 0.03em;
+        }
+
+        .distill-summary {
+            padding: 10px 12px;
+            border: 1px solid rgba(118, 75, 162, 0.13);
+            border-radius: 12px;
+            background: rgba(255, 255, 255, 0.8);
+            color: #2d3748;
+            font-size: 0.88rem;
+            line-height: 1.7;
+            word-break: break-word;
+            overflow-wrap: anywhere;
+        }
+
+        .distill-sources {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            min-width: 0;
+        }
+
+        .distill-source {
+            padding: 9px 11px;
+            border-left: 3px solid rgba(92, 107, 192, 0.34);
+            border-radius: 11px;
+            background: rgba(92, 107, 192, 0.06);
+            min-width: 0;
+        }
+
+        .distill-source-head {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 4px 7px;
+            color: #4a5568;
+            font-size: 0.73rem;
+            line-height: 1.5;
+        }
+
+        .distill-source-index {
+            color: #718096;
+        }
+
+        .distill-source-role {
+            color: #4c51bf;
+            font-weight: 600;
+        }
+
+        .distill-source-kind {
+            padding: 0 6px;
+            border-radius: 999px;
+            background: rgba(237, 137, 54, 0.14);
+            color: #b7791f;
+            font-size: 0.68rem;
+        }
+
+        .distill-source-time {
+            margin-left: auto;
+            color: #8a94b8;
+            font-size: 0.69rem;
+        }
+
+        .distill-source-content {
+            margin-top: 5px;
+            color: #2d3748;
+            font-size: 0.84rem;
+            line-height: 1.65;
+            white-space: pre-wrap;
+            word-break: break-word;
+            overflow-wrap: anywhere;
+            max-height: 300px;
+            overflow: auto;
+        }
+
+        .distill-source-content.md-body {
+            white-space: normal;
+        }
+
+        .distill-source-attachments {
+            margin-top: 4px;
+            color: #718096;
+            font-size: 0.74rem;
+            word-break: break-word;
+        }
+
+        .distill-sources-state {
+            padding: 4px 0;
+            color: #718096;
+            font-size: 0.78rem;
+            line-height: 1.6;
+        }
+
+        .distill-sources-state.error {
+            color: #c53030;
+        }
+
+        .distill-retry-btn {
+            margin-left: 6px;
+            padding: 3px 9px;
+            border: 1px solid rgba(92, 107, 192, 0.4);
+            border-radius: 999px;
+            background: rgba(255, 255, 255, 0.85);
+            color: #4c51bf;
+            font-family: inherit;
+            font-size: 0.74rem;
+            cursor: pointer;
+        }
+
+        .distill-retry-btn:hover {
+            background: #eef2ff;
+        }
+
+        .distill-card.nested {
+            border-radius: 12px;
+            background: rgba(255, 255, 255, 0.7);
+            box-shadow: none;
+        }
+
+        .distill-card.nested > summary {
+            padding: 8px 11px;
+            font-size: 0.8rem;
+        }
+
+        .distill-card.nested .distill-card-body {
+            margin: 0 11px;
+            padding: 9px 0 10px;
+        }
+
+        .distill-card > .collapse-bottom-bar {
+            margin: 0 15px 12px;
+        }
+
+        .distill-card.nested > .collapse-bottom-bar {
+            margin: 0 11px 10px;
         }
 
         .tool-item {
@@ -2084,49 +1986,22 @@
             background: rgba(0, 0, 0, 0.045);
             font-weight: 600;
         }
+
     </style>
+    <link rel="stylesheet" href="/site-nav.css">
+    <script src="/auth.js"></script>
 </head>
 <body>
     <div class="app-shell" id="appShell">
         <div class="header">
             <div class="header-left">
-                <h1 class="friend-title" id="newConversationBtn">🤖 <span id="friendName">AI 朋友</span></h1>
-                <button type="button" class="header-icon-btn" id="sidebarToggle"
-                        aria-label="收起历史会话列表" aria-expanded="true"
-                        aria-controls="historySidebar"
-                        title="收起历史会话列表">«</button>
-                <button type="button" class="header-icon-btn" id="newSessionBtn"
-                        title="点击开启新会话（会先备份旧会话）" aria-label="开启新会话">＋</button>
+                <h1 class="friend-title">🤖 <span id="friendName">AI 朋友</span></h1>
+                <span class="session-level" id="sessionLevel" hidden></span>
             </div>
+            <!-- @site-nav -->
         </div>
 
         <div class="app-body">
-            <aside class="sidebar" id="historySidebar" aria-label="历史会话">
-                <div class="sidebar-head">
-                    <div>
-                        <div class="sidebar-title">历史会话</div>
-                        <div class="sidebar-sub" id="historyCount">读取中…</div>
-                    </div>
-                    <div class="sidebar-head-actions">
-                        <button type="button" class="sidebar-icon-btn" id="historyRefreshBtn"
-                                title="刷新历史会话" aria-label="刷新历史会话">↻</button>
-                    </div>
-                </div>
-                <button type="button" class="history-item is-current is-active" id="currentSessionBtn"
-                        aria-current="true">
-                    <span class="history-item-title" id="currentSessionTitle">💬 当前会话</span>
-                    <span class="history-item-meta" id="currentSessionMeta">查看中</span>
-                </button>
-                <div class="history-list" id="historyList" aria-label="历史会话列表">
-                    <div class="history-empty">正在读取历史会话…</div>
-                </div>
-                <div class="history-toast" id="historyToast" role="status" hidden></div>
-                <div class="sidebar-footer">
-                    <a href="/planner">📅 日程</a>
-                    <a href="/settings">⚙ 设置</a>
-                </div>
-            </aside>
-            <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
             <div class="app-main">
 
                 <div class="setup-banner" id="setupBanner" hidden>
@@ -2134,13 +2009,6 @@
                 </div>
 
                 <div class="main">
-                    <div class="history-banner" id="historyBanner" hidden>
-                        <div class="history-banner-main">
-                            <div class="history-banner-title" id="historyBannerTitle">历史会话</div>
-                            <div class="history-banner-meta" id="historyBannerMeta"></div>
-                        </div>
-                        <button type="button" class="history-banner-btn" id="backToCurrentBtn">返回当前会话</button>
-                    </div>
                     <div class="chat-container" id="chatContainer">
                         <!-- 消息会在这里动态添加 -->
                     </div>
@@ -2259,23 +2127,9 @@
         const queueSaveBtn = document.getElementById('queueSaveBtn');
         const queueCancelEditBtn = document.getElementById('queueCancelEditBtn');
         const friendNameEl = document.getElementById('friendName');
+        const sessionLevelEl = document.getElementById('sessionLevel');
         const setupBanner = document.getElementById('setupBanner');
         const appShell = document.getElementById('appShell');
-        const historySidebar = document.getElementById('historySidebar');
-        const historyList = document.getElementById('historyList');
-        const historyCount = document.getElementById('historyCount');
-        const historyRefreshBtn = document.getElementById('historyRefreshBtn');
-        const newSessionBtn = document.getElementById('newSessionBtn');
-        const currentSessionBtn = document.getElementById('currentSessionBtn');
-        const currentSessionMeta = document.getElementById('currentSessionMeta');
-        const currentSessionTitleEl = document.getElementById('currentSessionTitle');
-        const historyToast = document.getElementById('historyToast');
-        const sidebarToggle = document.getElementById('sidebarToggle');
-        const sidebarBackdrop = document.getElementById('sidebarBackdrop');
-        const historyBanner = document.getElementById('historyBanner');
-        const historyBannerTitle = document.getElementById('historyBannerTitle');
-        const historyBannerMeta = document.getElementById('historyBannerMeta');
-        const backToCurrentBtn = document.getElementById('backToCurrentBtn');
         const contextMeter = document.getElementById('contextMeter');
         const contextRingBtn = document.getElementById('contextRingBtn');
         const contextRingFill = document.getElementById('contextRingFill');
@@ -2297,7 +2151,6 @@
         let contextUsage = null;
         let contextPinned = false;
         let sendKeyMode = 'ctrl+enter';
-        let newConversationInProgress = false;
         const pendingAsks = [];
         const SEND_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.01 21L23 12L2.01 3 2 10l15 2-15 2z"/></svg>';
         const STOP_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>';
@@ -2311,20 +2164,7 @@
         let attachments = []; // 待发送附件（含上传中的占位）
         let attachmentSeq = 0;
         let lastVisibleHistoryEntry = null;
-        let viewingHistory = null; // 正在只读查看的历史会话 { id, title, archived_at, message_count }
         let currentSessionTitle = '';
-        let historySessions = [];
-        let historySessionsTotal = 0;
-        let historySessionsRequestSeq = 0;
-        let historySessionLoadSeq = 0;
-        let historyContinueInProgress = false;
-        let historyToastTimer = null;
-        let sidebarCollapsed = false;
-        try {
-            sidebarCollapsed = window.localStorage.getItem('aiFriendSidebarCollapsed') === '1';
-        } catch (error) {
-            sidebarCollapsed = false;
-        }
 
         // 是否跟随回复自动滚到底部：用户往上翻时暂停，回到底部后恢复。
         const CHAT_BOTTOM_THRESHOLD = 48;
@@ -2405,24 +2245,28 @@
                 : `AI 朋友 · ${name}`;
         }
 
-        // 更新左侧当前会话的标题（由系统设定「是否动态更新会话标题」控制）
+        // 更新主会话标题（由系统设定「是否动态更新会话标题」控制）
         function updateCurrentSessionTitle(title) {
             const text = String(title || '').trim();
             currentSessionTitle = text;
-            if (currentSessionTitleEl) {
-                currentSessionTitleEl.textContent = text ? `💬 ${text}` : '💬 当前会话';
-            }
-            currentSessionBtn.title = text ? `当前会话：${text}` : '当前会话';
-            if (!viewingHistory) {
-                document.title = text
-                    ? `${text} · AI 朋友 · ${friendNameEl.textContent}`
-                    : `AI 朋友 · ${friendNameEl.textContent}`;
-            }
+            document.title = text
+                ? `${text} · AI 朋友 · ${friendNameEl.textContent}`
+                : `AI 朋友 · ${friendNameEl.textContent}`;
         }
 
         function applyCurrentSession(session) {
             if (!session || typeof session !== 'object') return;
             updateCurrentSessionTitle(session.title || '');
+            if (sessionLevelEl) {
+                const level = Number(session.level);
+                if (Number.isFinite(level) && level >= 1) {
+                    sessionLevelEl.textContent = `会话层级 ${level}`;
+                    sessionLevelEl.title = '主会话层级固定为 1；历史会话按 2、3、4……越旧越大（/new 或压缩后历史层级 +1）';
+                    sessionLevelEl.hidden = false;
+                } else {
+                    sessionLevelEl.hidden = true;
+                }
+            }
         }
 
         function applySendKeyMode(mode) {
@@ -2431,14 +2275,6 @@
         }
 
         function updateInputPlaceholder() {
-            if (viewingHistory) {
-                messageInput.placeholder = '正在查看历史会话（只读）';
-                return;
-            }
-            if (newConversationInProgress) {
-                messageInput.placeholder = '正在开启新会话…';
-                return;
-            }
             if (isAiTyping) {
                 messageInput.placeholder = stopRequested
                     ? '正在停止…'
@@ -2446,8 +2282,8 @@
                 return;
             }
             messageInput.placeholder = sendKeyMode === 'enter'
-                ? '输入消息… Enter 发送，Shift+Enter 换行'
-                : '输入消息… Ctrl+Enter 发送';
+                ? '输入消息… Enter 发送，Shift+Enter 换行（/new 开启新会话）'
+                : '输入消息… Ctrl+Enter 发送（/new 开启新会话）';
         }
 
         function hasDraftContent() {
@@ -2483,18 +2319,9 @@
         }
 
         function updateComposerState() {
-            if (viewingHistory || newConversationInProgress) {
-                messageInput.disabled = true;
-                attachBtn.disabled = true;
-            } else {
-                messageInput.disabled = false;
-                attachBtn.disabled = false;
-            }
+            messageInput.disabled = false;
+            attachBtn.disabled = false;
             updateSendButton();
-            if (viewingHistory || newConversationInProgress) {
-                sendBtn.disabled = true;
-                stopBtn.hidden = true;
-            }
         }
 
         // ---------- 附件：选择 / 粘贴 / 预览 / 上传 ----------
@@ -2903,7 +2730,6 @@
 
         async function drainQueuedMessages() {
             if (drainInProgress) return;
-            if (viewingHistory) return;
             if (isAiTyping || queuedEditing || !queuedMessage) return;
             drainInProgress = true;
             try {
@@ -3293,6 +3119,7 @@
                     scheduled_task: '定时任务',
                     calendar_reminder: '日历提醒',
                     auto_trigger: '自动触发',
+                    distill_summary: '压缩摘要',
                 };
                 const kindText = kindLabels[message.kind] || '';
                 const kind = [
@@ -3321,7 +3148,7 @@
             contextModalBody.innerHTML = `
                 <div class="context-field-hint">
                     下面是本次会话的全部记录（${messages.length} 条，含标记为「隐藏」的后台事件）。修改或删除后保存，
-                    会立即写入 data/main.json；删除的消息不会再进入上下文。
+                    会立即写入 SQLite 数据库；删除的消息不会再进入上下文。
                 </div>
                 <div id="contextMessageList">
                     ${html || '<div class="context-empty">还没有对话记录。</div>'}
@@ -3384,9 +3211,11 @@
             const cards = results.map((item, index) => `
                 <div class="context-tool">
                     <div class="context-tool-name">
-                        [${index + 1}] ${escapeHtml(item.source || '未知来源')}
+                        [${index + 1}] ${escapeHtml(item.title || item.source || '未知来源')}
                     </div>
                     <div class="context-field-hint">
+                        ${item.id ? `文档 ID ${escapeHtml(item.id)} · ` : ''}
+                        来源 ${escapeHtml(item.source || '未知来源')} ·
                         相似度 ${escapeHtml(String(item.score ?? '-'))}
                     </div>
                     <pre class="context-code">${escapeHtml(item.text || '')}</pre>
@@ -3405,9 +3234,10 @@
                 </div>
                 ${cards || '<div class="context-empty">还没有检索记录。启用 RAG 并完成一轮对话后，这里会显示最近命中的片段。</div>'}
                 <div class="context-field-hint">
-                    知识库内容请在
+                    <a href="/knowledge" target="_blank" rel="noopener">打开知识库页面</a>
+                    查看或编辑文档；Embedding 服务请在
                     <a href="/settings#ragBody" target="_blank" rel="noopener">设置页的 Embedding / RAG</a>
-                    中管理。
+                    单独配置。
                 </div>`;
         }
 
@@ -3753,6 +3583,42 @@
             }
         }
 
+        // 给聊天页的折叠块追加底部「收起」按钮。顶部 summary 仍可正常展开 / 收起，
+        // 底部的按钮让用户读完长内容后无需滚回顶部就能收起。
+        function appendBottomCollapseControl(details) {
+            const bar = document.createElement('div');
+            bar.className = 'collapse-bottom-bar';
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'collapse-bottom-btn';
+            button.textContent = '▴ 收起';
+            button.setAttribute('aria-label', '收起此块内容');
+            button.addEventListener('click', (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                const wasOpen = details.open;
+                details.open = false;
+                if (!wasOpen) return;
+                const top = details.querySelector(':scope > summary');
+                if (!top) return;
+                if (typeof top.focus === 'function') {
+                    try {
+                        top.focus({ preventScroll: true });
+                    } catch (error) {
+                        // 旧浏览器不支持 focus 参数时忽略
+                    }
+                }
+                requestAnimationFrame(() => {
+                    if (!details.open && typeof top.scrollIntoView === 'function') {
+                        top.scrollIntoView({ block: 'nearest' });
+                    }
+                });
+            });
+            bar.appendChild(button);
+            details.appendChild(bar);
+            return bar;
+        }
+
         function createTraceStep(container, className, labelText) {
             const details = document.createElement('details');
             details.className = `trace-step ${className}`;
@@ -3769,6 +3635,7 @@
             body.className = 'trace-step-body';
             details.appendChild(summary);
             details.appendChild(body);
+            appendBottomCollapseControl(details);
             container.appendChild(details);
             return {
                 details,
@@ -3940,6 +3807,7 @@
             body.className = 'tool-group-body';
             details.appendChild(summary);
             details.appendChild(body);
+            appendBottomCollapseControl(details);
             container.appendChild(details);
             const group = { details, summary, body, names: [], count: 0 };
             state.currentToolGroup = group;
@@ -4152,6 +4020,7 @@
             body.innerHTML = renderMarkdown(entry.content || '');
             details.appendChild(summary);
             details.appendChild(body);
+            appendBottomCollapseControl(details);
             return details;
         }
 
@@ -4159,6 +4028,338 @@
             const details = createInternalEvent(entry, true);
             chatContainer.appendChild(details);
             scrollChatToBottom();
+            return details;
+        }
+
+        // ---------- 对话压缩摘要：一条摘要代表被压缩的一组原消息 ----------
+        // 压缩时后端把摘要作为一条 kind=distill_summary 的消息写回主会话，
+        // distill 元数据记录了它由哪些原消息压缩而来。页面默认只显示摘要，
+        // 展开时按 distill.time 懒加载被压缩的原对话并逐条展示。
+        const distillRecordCache = new Map();
+        const DISTILL_SOURCE_DEPTH_LIMIT = 5;
+
+        function isDistillSummaryEntry(entry) {
+            return Boolean(
+                entry
+                && typeof entry === 'object'
+                && String(entry.kind || '') === 'distill_summary'
+            );
+        }
+
+        function normalizeDistillMeta(entry) {
+            const raw = entry && entry.distill && typeof entry.distill === 'object'
+                ? entry.distill
+                : {};
+            const sourceIds = Array.isArray(raw.source_ids)
+                ? raw.source_ids.map((item) => String(item || '')).filter(Boolean)
+                : [];
+            let sourceCount = Number(raw.source_count);
+            if (!Number.isFinite(sourceCount) || sourceCount < 0) {
+                sourceCount = sourceIds.length;
+            }
+            return {
+                time: String(raw.time || '').trim(),
+                sourceCount: Math.floor(sourceCount),
+                sourceIds,
+                archivedSessionId: String(raw.archived_session_id || '').trim(),
+            };
+        }
+
+        function compactDistillPreview(text) {
+            return String(text == null ? '' : text).replace(/\s+/g, ' ').trim();
+        }
+
+        function formatDistillSourceTime(timestamp) {
+            const raw = String(timestamp || '').trim();
+            if (!raw) return '';
+            const date = new Date(raw);
+            if (Number.isNaN(date.getTime())) return raw;
+            return date.toLocaleString('zh-CN', {
+                month: '2-digit',
+                day: '2-digit',
+                hour: '2-digit',
+                minute: '2-digit',
+            });
+        }
+
+        function fetchDistillRecord(time) {
+            const key = String(time || '').trim();
+            if (distillRecordCache.has(key)) {
+                return distillRecordCache.get(key);
+            }
+            const task = (async () => {
+                const response = await fetch(
+                    `/api/distill/${encodeURIComponent(key)}`
+                );
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok || !data.success) {
+                    throw new Error(data.error || `HTTP ${response.status}`);
+                }
+                if (!data.record || typeof data.record !== 'object') {
+                    throw new Error('压缩记录格式不正确');
+                }
+                return data.record;
+            })();
+            distillRecordCache.set(key, task);
+            task.catch(() => {
+                if (distillRecordCache.get(key) === task) {
+                    distillRecordCache.delete(key);
+                }
+            });
+            return task;
+        }
+
+        function setDistillSourcesMessage(container, text, options = {}) {
+            container.innerHTML = '';
+            const line = document.createElement('div');
+            line.className = `distill-sources-state${options.error ? ' error' : ''}`;
+            line.textContent = text;
+            if (options.retry && typeof options.onRetry === 'function') {
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'distill-retry-btn';
+                button.textContent = '重试';
+                button.addEventListener('click', () => options.onRetry());
+                line.appendChild(button);
+            }
+            container.appendChild(line);
+        }
+
+        function createDistillOriginalItem(item, index, options = {}) {
+            if (!item || typeof item !== 'object') return null;
+            if (isDistillSummaryEntry(item)) {
+                // 多次压缩时，较早的压缩摘要本身也可能被再次压缩：嵌套展示，
+                // 展开内层摘要时继续用它的 distill.time 懒加载更早的原对话。
+                return createDistillCard(item, {
+                    nested: true,
+                    depth: (Number(options.depth) || 0) + 1,
+                    seenTimes: options.seenTimes,
+                });
+            }
+            const role = String(item.role || 'user');
+            const roleLabels = {
+                user: '用户',
+                ai: 'AI',
+                assistant: 'AI',
+                system: '系统',
+                tool: '工具',
+            };
+            const kindLabels = {
+                branch_result: '分支结果',
+                scheduled_task: '定时任务',
+                calendar_reminder: '日历提醒',
+                auto_trigger: '自动触发',
+            };
+            const wrap = document.createElement('div');
+            wrap.className = 'distill-source';
+
+            const head = document.createElement('div');
+            head.className = 'distill-source-head';
+            const indexEl = document.createElement('span');
+            indexEl.className = 'distill-source-index';
+            indexEl.textContent = `原文 ${index + 1}`;
+            head.appendChild(indexEl);
+            const roleEl = document.createElement('span');
+            roleEl.className = 'distill-source-role';
+            roleEl.textContent = roleLabels[role] || role || '消息';
+            head.appendChild(roleEl);
+            const kind = String(item.kind || '');
+            if (kind) {
+                const kindEl = document.createElement('span');
+                kindEl.className = 'distill-source-kind';
+                kindEl.textContent = kindLabels[kind] || kind;
+                head.appendChild(kindEl);
+            }
+            if (item.hidden && !kind) {
+                const hiddenEl = document.createElement('span');
+                hiddenEl.className = 'distill-source-kind';
+                hiddenEl.textContent = '后台消息';
+                head.appendChild(hiddenEl);
+            }
+            const timeText = formatDistillSourceTime(item.timestamp);
+            if (timeText) {
+                const timeEl = document.createElement('span');
+                timeEl.className = 'distill-source-time';
+                timeEl.textContent = timeText;
+                head.appendChild(timeEl);
+            }
+            wrap.appendChild(head);
+
+            const content = String(item.content == null ? '' : item.content);
+            if (content) {
+                const contentEl = document.createElement('div');
+                contentEl.className = `distill-source-content${role === 'ai' || role === 'assistant' ? ' md-body' : ''}`;
+                if (role === 'ai' || role === 'assistant') {
+                    contentEl.innerHTML = renderMarkdown(content);
+                } else {
+                    contentEl.textContent = content;
+                }
+                wrap.appendChild(contentEl);
+            }
+            const attachments = Array.isArray(item.attachments) ? item.attachments : [];
+            if (attachments.length) {
+                const names = attachments.map((attachment) => {
+                    if (attachment && typeof attachment === 'object') {
+                        return String(attachment.name || attachment.filename || '附件');
+                    }
+                    return '附件';
+                });
+                const attachmentEl = document.createElement('div');
+                attachmentEl.className = 'distill-source-attachments';
+                attachmentEl.textContent = `附件：${names.join('、')}`;
+                wrap.appendChild(attachmentEl);
+            } else if (!content) {
+                const emptyEl = document.createElement('div');
+                emptyEl.className = 'distill-source-content';
+                emptyEl.textContent = '（这条消息没有正文）';
+                wrap.appendChild(emptyEl);
+            }
+            return wrap;
+        }
+
+        async function loadDistillOriginals(details) {
+            if (!details || details._distillLoaded || details._distillLoading) return;
+            const box = details._distillSourcesEl;
+            if (!box) return;
+            const meta = details._distillMeta || {};
+            if (details._distillDisabled) {
+                setDistillSourcesMessage(
+                    box,
+                    details._distillCyclic
+                        ? '这条压缩摘要引用了自身，无法继续展开。'
+                        : '压缩层级过深，无法继续展开更早的原对话。'
+                );
+                return;
+            }
+            if (!meta.time) {
+                setDistillSourcesMessage(
+                    box,
+                    '这条压缩摘要没有关联的提炼记录编号，无法读取原对话。',
+                    { error: true }
+                );
+                return;
+            }
+            details._distillLoading = true;
+            setDistillSourcesMessage(box, '正在加载被压缩的原对话…');
+            try {
+                const record = await fetchDistillRecord(meta.time);
+                if (!details.isConnected) return;
+                const originals = Array.isArray(record['原内容']) ? record['原内容'] : [];
+                box.innerHTML = '';
+                if (details._distillSourceTitle) {
+                    details._distillSourceTitle.textContent =
+                        `被压缩的原对话（${originals.length} 条）`;
+                }
+                if (!originals.length) {
+                    setDistillSourcesMessage(box, '这份压缩记录里没有保存原对话。');
+                } else {
+                    originals.forEach((item, index) => {
+                        const node = createDistillOriginalItem(item, index, {
+                            depth: details._distillDepth,
+                            seenTimes: details._distillSeenTimes,
+                        });
+                        if (node) box.appendChild(node);
+                    });
+                }
+                details._distillLoaded = true;
+            } catch (error) {
+                if (!details.isConnected) return;
+                setDistillSourcesMessage(
+                    box,
+                    `加载原对话失败：${error && error.message ? error.message : error}`,
+                    {
+                        error: true,
+                        retry: true,
+                        onRetry: () => {
+                            void loadDistillOriginals(details);
+                        },
+                    }
+                );
+            } finally {
+                details._distillLoading = false;
+            }
+        }
+
+        function createDistillCard(entry, options = {}) {
+            const meta = normalizeDistillMeta(entry);
+            const nested = Boolean(options.nested);
+            const depth = Number.isFinite(Number(options.depth)) ? Number(options.depth) : 0;
+            const seenTimes = new Set(
+                options.seenTimes instanceof Set ? options.seenTimes : []
+            );
+            const cyclic = Boolean(meta.time) && seenTimes.has(meta.time);
+            if (meta.time) seenTimes.add(meta.time);
+            const disabled = cyclic || depth >= DISTILL_SOURCE_DEPTH_LIMIT;
+
+            const details = document.createElement('details');
+            details.className = nested ? 'distill-card nested' : 'distill-card';
+            details.dataset.kind = 'distill_summary';
+            if (meta.time) details.dataset.distillTime = meta.time;
+
+            const summary = document.createElement('summary');
+            const label = document.createElement('span');
+            label.className = 'distill-label';
+            label.textContent = '压缩摘要';
+            const count = document.createElement('span');
+            count.className = 'distill-count';
+            count.textContent = meta.sourceCount > 0
+                ? `由 ${meta.sourceCount} 条对话压缩而成`
+                : '由之前的对话压缩而成';
+            const preview = document.createElement('span');
+            preview.className = 'distill-preview';
+            preview.textContent = compactDistillPreview(entry.content) || '（无摘要内容）';
+            const hint = document.createElement('span');
+            hint.className = 'distill-hint';
+            const hintClosed = document.createElement('span');
+            hintClosed.className = 'distill-hint-closed';
+            hintClosed.textContent = '点击展开原文';
+            const hintOpen = document.createElement('span');
+            hintOpen.className = 'distill-hint-open';
+            hintOpen.textContent = '点击收起';
+            hint.appendChild(hintClosed);
+            hint.appendChild(hintOpen);
+            summary.appendChild(label);
+            summary.appendChild(count);
+            summary.appendChild(preview);
+            summary.appendChild(hint);
+
+            const body = document.createElement('div');
+            body.className = 'distill-card-body';
+            const summaryTitle = document.createElement('div');
+            summaryTitle.className = 'distill-section-title';
+            summaryTitle.textContent = '压缩摘要';
+            const summaryContent = document.createElement('div');
+            summaryContent.className = 'distill-summary md-body';
+            summaryContent.innerHTML = renderMarkdown(String(entry.content || ''));
+            const sourceTitle = document.createElement('div');
+            sourceTitle.className = 'distill-section-title distill-source-title';
+            sourceTitle.textContent = meta.sourceCount > 0
+                ? `被压缩的原对话（${meta.sourceCount} 条）`
+                : '被压缩的原对话';
+            const sources = document.createElement('div');
+            sources.className = 'distill-sources';
+            body.appendChild(summaryTitle);
+            body.appendChild(summaryContent);
+            body.appendChild(sourceTitle);
+            body.appendChild(sources);
+
+            details.appendChild(summary);
+            details.appendChild(body);
+            appendBottomCollapseControl(details);
+
+            details._distillMeta = meta;
+            details._distillSourceTitle = sourceTitle;
+            details._distillSourcesEl = sources;
+            details._distillDepth = depth;
+            details._distillSeenTimes = seenTimes;
+            details._distillDisabled = disabled;
+            details._distillCyclic = cyclic;
+            details._distillLoaded = false;
+            details._distillLoading = false;
+            details.addEventListener('toggle', () => {
+                if (!details.open) return;
+                void loadDistillOriginals(details);
+            });
             return details;
         }
 
@@ -4381,6 +4582,13 @@
                     return;
                 }
 
+                if (isDistillSummaryEntry(msg)) {
+                    chatContainer.appendChild(createDistillCard(msg));
+                    scrollChatToBottom();
+                    if (!readOnly) lastVisibleHistoryEntry = msg;
+                    return;
+                }
+
                 if (msg.hidden) {
                     const kind = String(msg.kind || '');
                     // 旧版本的固定触发话术只在模型历史里保留，页面不再展示
@@ -4492,319 +4700,6 @@
             } else {
                 maybeShowRetryHint();
             }
-        }
-
-        // ---------- 左侧历史会话列表（直接读取 data/archive/ 的文件） ----------
-        function formatHistoryDate(value, withYear = true) {
-            if (!value) return '未知时间';
-            const date = new Date(value);
-            if (Number.isNaN(date.getTime())) return String(value);
-            const pad = (number) => String(number).padStart(2, '0');
-            const monthDay = `${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-            const time = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
-            return withYear
-                ? `${date.getFullYear()}-${monthDay} ${time}`
-                : `${monthDay} ${time}`;
-        }
-
-        function showHistoryToast(message, isError = true) {
-            if (!historyToast) return;
-            historyToast.textContent = message;
-            historyToast.classList.toggle('is-success', !isError);
-            historyToast.hidden = false;
-            if (historyToastTimer) clearTimeout(historyToastTimer);
-            historyToastTimer = setTimeout(() => {
-                historyToast.hidden = true;
-                historyToastTimer = null;
-            }, 4000);
-        }
-
-        function updateHistoryActiveItem() {
-            historyList.querySelectorAll('.history-item').forEach((item) => {
-                const active = Boolean(
-                    viewingHistory && item.dataset.sessionId === viewingHistory.id
-                );
-                item.classList.toggle('is-active', active);
-                item.setAttribute('aria-current', active ? 'true' : 'false');
-            });
-        }
-
-        function updateHistoryViewChrome() {
-            const viewing = viewingHistory;
-            const isViewing = Boolean(viewing);
-            document.body.classList.toggle('viewing-history', isViewing);
-            historyBanner.hidden = !isViewing;
-            currentSessionBtn.classList.toggle('is-active', !isViewing);
-            currentSessionBtn.setAttribute('aria-current', isViewing ? 'false' : 'true');
-            currentSessionMeta.textContent = isViewing ? '点击返回' : '查看中';
-            if (isViewing) {
-                historyBannerTitle.textContent = viewing.title || viewing.id || '历史会话';
-                const meta = [];
-                if (viewing.archived_at) meta.push(formatHistoryDate(viewing.archived_at));
-                if (viewing.message_count != null) meta.push(`${viewing.message_count} 条消息`);
-                meta.push('只读');
-                historyBannerMeta.textContent = meta.join(' · ');
-                document.title = `历史会话 · ${viewing.title || '只读查看'}`;
-            } else {
-                document.title = currentSessionTitle
-                    ? `${currentSessionTitle} · AI 朋友 · ${friendNameEl.textContent}`
-                    : `AI 朋友 · ${friendNameEl.textContent}`;
-            }
-            updateHistoryActiveItem();
-            updateComposerState();
-        }
-
-        function renderHistorySessions(sessions, total) {
-            historySessions = Array.isArray(sessions) ? sessions : [];
-            const totalCount = Number.isFinite(Number(total))
-                ? Number(total)
-                : historySessions.length;
-            historySessionsTotal = totalCount;
-            historyCount.textContent = totalCount > 0
-                ? `${totalCount} 个历史会话`
-                : '暂无历史会话';
-            historyList.innerHTML = '';
-            if (!historySessions.length) {
-                const empty = document.createElement('div');
-                empty.className = 'history-empty';
-                empty.textContent = '暂无历史会话。开启新会话后，旧会话会自动归档到这里。';
-                historyList.appendChild(empty);
-                return;
-            }
-            historySessions.forEach((session) => {
-                if (!session || !session.id) return;
-                const entry = document.createElement('div');
-                entry.className = 'history-entry';
-                const item = document.createElement('button');
-                item.type = 'button';
-                item.className = 'history-item';
-                item.dataset.sessionId = String(session.id);
-                item.title = session.title || '历史会话';
-                const titleEl = document.createElement('span');
-                titleEl.className = 'history-item-title';
-                titleEl.textContent = session.title || '未命名会话';
-                const metaEl = document.createElement('span');
-                metaEl.className = 'history-item-meta';
-                const count = Number(session.message_count);
-                metaEl.textContent = `${formatHistoryDate(session.archived_at, false)} · ${Number.isFinite(count) ? count : 0} 条`;
-                item.appendChild(titleEl);
-                item.appendChild(metaEl);
-                item.addEventListener('click', () => {
-                    void openHistorySession(String(session.id));
-                });
-                const deleteBtn = document.createElement('button');
-                deleteBtn.type = 'button';
-                deleteBtn.className = 'history-delete-btn';
-                deleteBtn.textContent = '✕';
-                deleteBtn.title = '删除历史会话';
-                deleteBtn.setAttribute('aria-label', `删除历史会话：${session.title || session.id}`);
-                deleteBtn.addEventListener('click', (event) => {
-                    event.stopPropagation();
-                    void deleteHistorySession(String(session.id), deleteBtn);
-                });
-                entry.appendChild(item);
-                entry.appendChild(deleteBtn);
-                historyList.appendChild(entry);
-            });
-            updateHistoryActiveItem();
-        }
-
-        async function loadHistorySessions() {
-            const requestSeq = ++historySessionsRequestSeq;
-            historyRefreshBtn.disabled = true;
-            try {
-                const response = await fetch('/api/history/sessions?limit=300', {
-                    cache: 'no-store',
-                });
-                const data = await response.json().catch(() => ({}));
-                if (!response.ok || !data.success) {
-                    throw new Error(data.error || `HTTP ${response.status}`);
-                }
-                if (requestSeq !== historySessionsRequestSeq) return;
-                renderHistorySessions(data.sessions, data.total);
-            } catch (error) {
-                if (requestSeq !== historySessionsRequestSeq) return;
-                console.error('加载历史会话列表失败:', error);
-                if (historySessions.length) {
-                    showHistoryToast(`刷新历史会话失败：${error.message}`);
-                } else {
-                    historyList.innerHTML = '';
-                    const empty = document.createElement('div');
-                    empty.className = 'history-empty is-error';
-                    empty.textContent = `加载历史会话失败：${error.message}`;
-                    historyList.appendChild(empty);
-                    historyCount.textContent = '读取失败';
-                }
-            } finally {
-                if (requestSeq === historySessionsRequestSeq) {
-                    historyRefreshBtn.disabled = false;
-                }
-            }
-        }
-
-        async function deleteHistorySession(sessionId, triggerButton = null) {
-            if (!sessionId) return;
-            if (isAiTyping || newConversationInProgress) {
-                showHistoryToast('正在回复中，请稍候再删除历史会话');
-                return;
-            }
-            const target = historySessions.find(
-                (item) => String(item.id) === String(sessionId)
-            );
-            const label = target && target.title ? target.title : sessionId;
-            if (!window.confirm(`确定删除历史会话「${label}」吗？\n删除后无法恢复。`)) {
-                return;
-            }
-            if (triggerButton) triggerButton.disabled = true;
-            try {
-                const response = await fetch('/api/history/sessions/delete', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ id: sessionId }),
-                });
-                const data = await response.json().catch(() => ({}));
-                if (!response.ok || !data.success) {
-                    throw new Error(data.error || `HTTP ${response.status}`);
-                }
-            } catch (error) {
-                if (triggerButton) triggerButton.disabled = false;
-                console.error('删除历史会话失败:', error);
-                showHistoryToast(`删除历史会话失败：${error.message}`);
-                return;
-            }
-            const deletingActive = Boolean(
-                viewingHistory && String(viewingHistory.id) === String(sessionId)
-            );
-            historySessions = historySessions.filter(
-                (item) => String(item.id) !== String(sessionId)
-            );
-            historySessionsTotal = Math.max(0, historySessionsTotal - 1);
-            renderHistorySessions(historySessions, historySessionsTotal);
-            if (deletingActive) {
-                await showCurrentConversation();
-            } else {
-                void loadHistorySessions();
-            }
-            showHistoryToast('历史会话已删除', false);
-        }
-
-        async function openHistorySession(sessionId) {
-            if (!sessionId) return;
-            if (isAiTyping || newConversationInProgress || historyContinueInProgress) {
-                showHistoryToast('正在回复中，请稍候再切换历史会话');
-                return;
-            }
-            closeSidebarOnMobile();
-            historyContinueInProgress = true;
-            try {
-                const response = await fetch('/api/history/sessions/continue', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ id: sessionId }),
-                });
-                const payload = await response.json().catch(() => ({}));
-                if (!response.ok || !payload.success) {
-                    throw new Error(payload.error || `HTTP ${response.status}`);
-                }
-                viewingHistory = null;
-                historySessionLoadSeq += 1;
-                updateHistoryViewChrome();
-                chatContainer.innerHTML = '';
-                lastVisibleHistoryEntry = null;
-                await initChat();
-                loadContextUsage();
-                await loadHistorySessions();
-                showHistoryToast(
-                    payload.message || '已切换到历史会话，可以继续对话',
-                    false
-                );
-                messageInput.focus();
-            } catch (error) {
-                console.error('继续历史会话失败:', error);
-                showHistoryToast(`继续历史会话失败：${error.message}`);
-            } finally {
-                historyContinueInProgress = false;
-            }
-        }
-
-        async function showCurrentConversation() {
-            closeSidebarOnMobile();
-            if (!viewingHistory) {
-                scrollChatToBottom(true);
-                return;
-            }
-            viewingHistory = null;
-            historySessionLoadSeq += 1;
-            historyToast.hidden = true;
-            updateHistoryViewChrome();
-            chatContainer.innerHTML = '';
-            lastVisibleHistoryEntry = null;
-            await initChat();
-            void drainQueuedMessages();
-            void loadHistorySessions();
-        }
-
-        function isMobileSidebarLayout() {
-            return window.matchMedia('(max-width: 900px)').matches;
-        }
-
-        function updateSidebarToggleState() {
-            const mobile = isMobileSidebarLayout();
-            const expanded = mobile
-                ? appShell.classList.contains('sidebar-open')
-                : !sidebarCollapsed;
-            sidebarToggle.setAttribute('aria-expanded', expanded ? 'true' : 'false');
-            let label;
-            if (mobile) {
-                label = expanded ? '收起历史会话列表' : '打开历史会话列表';
-                sidebarToggle.textContent = expanded ? '✕' : '☰';
-            } else {
-                label = expanded ? '收起历史会话列表' : '展开历史会话列表';
-                sidebarToggle.textContent = expanded ? '«' : '»';
-            }
-            sidebarToggle.setAttribute('aria-label', label);
-            sidebarToggle.title = label;
-        }
-
-        function applySidebarCollapsed() {
-            appShell.classList.toggle('sidebar-collapsed', sidebarCollapsed);
-            updateSidebarToggleState();
-        }
-
-        function toggleSidebar() {
-            if (isMobileSidebarLayout()) {
-                if (appShell.classList.contains('sidebar-open')) {
-                    closeSidebar();
-                } else {
-                    openSidebar();
-                    void loadHistorySessions();
-                }
-                return;
-            }
-            sidebarCollapsed = !sidebarCollapsed;
-            try {
-                window.localStorage.setItem(
-                    'aiFriendSidebarCollapsed',
-                    sidebarCollapsed ? '1' : '0'
-                );
-            } catch (error) {
-                // 隐私模式等场景禁用 localStorage 时，仅本次页面内生效。
-            }
-            applySidebarCollapsed();
-        }
-
-        function openSidebar() {
-            appShell.classList.add('sidebar-open');
-            updateSidebarToggleState();
-        }
-
-        function closeSidebar() {
-            appShell.classList.remove('sidebar-open');
-            updateSidebarToggleState();
-        }
-
-        function closeSidebarOnMobile() {
-            if (appShell.classList.contains('sidebar-open')) closeSidebar();
         }
 
         // 加载朋友资料
@@ -5223,6 +5118,9 @@
             if (event.type === 'done') {
                 hideTyping();
                 if (event.history_changed) ctx.historyChanged = true;
+                if (event.new_conversation) {
+                    ctx.newConversationNotice = event.notice || '已开启新会话：旧会话已归档到历史层级 2，所有历史层级 +1。';
+                }
                 if (event.context_usage) {
                     updateContextMeter(event.context_usage);
                 }
@@ -5373,7 +5271,7 @@
                 await fetch('/api/chat/stop', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: '{}',
+                    body: JSON.stringify({}),
                     signal: stopAbort.signal,
                 });
             } catch (error) {
@@ -5439,10 +5337,15 @@
                     activeTurn = null;
                     updateComposerState();
                     finishQueueUiAfterTurn();
-                    messageInput.focus();
+                            messageInput.focus();
                     if (ctx.historyChanged) {
                         ctx.historyChanged = false;
                         await reloadChatHistory();
+                        if (ctx.newConversationNotice) {
+                            renderMessage('system', ctx.newConversationNotice);
+                            ctx.newConversationNotice = '';
+                            scrollChatToBottom(true);
+                        }
                     }
                 }
                 return attached;
@@ -5467,7 +5370,9 @@
                     const response = await fetch('/api/chat/retry', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify(messageId ? { message_id: messageId } : {}),
+                        body: JSON.stringify(
+                            messageId ? { message_id: messageId } : {}
+                        ),
                         signal: abortController.signal,
                     });
                     if (!response.ok) {
@@ -5506,10 +5411,15 @@
                     activeTurn = null;
                     updateComposerState();
                     finishQueueUiAfterTurn();
-                    messageInput.focus();
+                            messageInput.focus();
                     if (ctx.historyChanged) {
                         ctx.historyChanged = false;
                         await reloadChatHistory();
+                        if (ctx.newConversationNotice) {
+                            renderMessage('system', ctx.newConversationNotice);
+                            ctx.newConversationNotice = '';
+                            scrollChatToBottom(true);
+                        }
                     }
                 }
             })();
@@ -5524,7 +5434,6 @@
                 ? payload.attachments
                 : [];
             if (isAiTyping) return false;
-            if (viewingHistory) return false;
 
             disablePendingAsks();
             invalidateRetryButtons();
@@ -5593,10 +5502,15 @@
                     activeTurn = null;
                     updateComposerState();
                     finishQueueUiAfterTurn();
-                    messageInput.focus();
+                            messageInput.focus();
                     if (ctx.historyChanged) {
                         ctx.historyChanged = false;
                         await reloadChatHistory();
+                        if (ctx.newConversationNotice) {
+                            renderMessage('system', ctx.newConversationNotice);
+                            ctx.newConversationNotice = '';
+                            scrollChatToBottom(true);
+                        }
                     }
                 }
             })();
@@ -5606,7 +5520,6 @@
 
         // 发送消息：回复进行中直接发送会先停止旧轮次，再把新消息作为插话发出
         async function sendMessage() {
-            if (viewingHistory) return;
             if (isAiTyping && !hasDraftContent()) {
                 await stopActiveTurn();
                 return;
@@ -5627,6 +5540,11 @@
             updateComposerState();
             const payload = { text, attachments: prepared };
 
+            // /new 是主动开启新会话的命令：正在回复时也先停止旧回复再执行。
+            if (text.toLowerCase() === '/new' && isAiTyping) {
+                await stopActiveTurn();
+            }
+
             // 回复进行中：先把消息放进待发送，不打断当前回复；
             // 点击待发送的「发送」才会停止旧回复并立即插话。
             if (isAiTyping || queuedEditing) {
@@ -5639,51 +5557,6 @@
                 return;
             }
             await sendTextMessage(payload);
-        }
-
-        // 点击 ＋：后端先备份旧会话，再开启一个等待操作者输入的新会话
-        async function startNewConversation() {
-            if (newConversationInProgress) return;
-            if (isAiTyping) {
-                renderMessage('system', '正在回复中，请稍候再开启新会话');
-                return;
-            }
-            newConversationInProgress = true;
-            const previousTitle = newSessionBtn.title;
-            newSessionBtn.classList.add('is-busy');
-            newSessionBtn.setAttribute('aria-busy', 'true');
-            newSessionBtn.title = '正在备份旧会话…';
-            disablePendingAsks();
-            updateComposerState();
-            try {
-                const response = await fetch('/api/chat/new', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: '{}'
-                });
-                const data = await response.json().catch(() => ({}));
-                if (!response.ok || !data.success) {
-                    throw new Error(data.error || `HTTP ${response.status}`);
-                }
-                viewingHistory = null;
-                historySessionLoadSeq += 1;
-                updateHistoryViewChrome();
-                chatContainer.innerHTML = '';
-                // 新会话保持空白并等待操作者自己发送第一条消息，不自动续接轮次。
-                await loadHistory();
-                loadContextUsage();
-                renderMessage('system', data.message || '新对话已开始。');
-            } catch (error) {
-                renderMessage('system', `开启新会话失败：${error.message}`);
-            } finally {
-                newConversationInProgress = false;
-                newSessionBtn.classList.remove('is-busy');
-                newSessionBtn.removeAttribute('aria-busy');
-                newSessionBtn.title = previousTitle;
-                updateComposerState();
-                messageInput.focus();
-                void loadHistorySessions();
-            }
         }
 
         // 输入框高度：默认一行，随换行增高（最高 150px）
@@ -5709,36 +5582,6 @@
             }
             void sendMessage();
         });
-        newSessionBtn.addEventListener('click', () => {
-            void startNewConversation();
-        });
-        historyRefreshBtn.addEventListener('click', () => {
-            void loadHistorySessions();
-        });
-        currentSessionBtn.addEventListener('click', () => {
-            void showCurrentConversation();
-        });
-        backToCurrentBtn.addEventListener('click', () => {
-            void showCurrentConversation();
-        });
-        sidebarToggle.addEventListener('click', () => {
-            toggleSidebar();
-        });
-        sidebarBackdrop.addEventListener('click', () => {
-            closeSidebar();
-        });
-        document.addEventListener('keydown', (event) => {
-            if (event.key === 'Escape' && appShell.classList.contains('sidebar-open')) {
-                closeSidebar();
-            }
-        });
-        window.addEventListener('resize', () => {
-            if (!isMobileSidebarLayout()) appShell.classList.remove('sidebar-open');
-            updateSidebarToggleState();
-        });
-        window.addEventListener('focus', () => {
-            if (!isAiTyping) void loadHistorySessions();
-        });
         messageInput.addEventListener('keydown', function(e) {
             if (e.isComposing) return;
             if (e.key !== 'Enter') return;
@@ -5760,34 +5603,15 @@
         let eventSource = null;
 
         async function reloadChatHistory(activeTurnId = null) {
-            if (viewingHistory) {
-                void loadHistorySessions();
-                return;
-            }
             chatContainer.innerHTML = '';
             await loadHistory(activeTurnId);
             if (!activeTurnId && !isAiTyping) {
                 maybeShowRetryHint();
             }
-            void loadHistorySessions();
         }
 
         function handlePushEvent(event) {
             if (!event || !event.type) return;
-            if (viewingHistory) {
-                // 正在只读查看历史会话时，不让当前会话的后台事件改动画布；
-                // 只刷新左侧归档列表，返回当前会话时会重新加载最新消息。
-                if (
-                    event.type === 'turn_started'
-                    || event.type === 'branch_done'
-                    || event.type === 'scheduled_task'
-                    || event.type === 'calendar_reminder'
-                    || event.type === 'calendar_ack'
-                ) {
-                    void loadHistorySessions();
-                }
-                return;
-            }
             if (isAiTyping) {
                 // 正在回复时先让当前轮次收尾，稍后再处理这条后台事件
                 const retries = Number(event.__retries || 0);
@@ -5840,8 +5664,6 @@
         checkHealth();
         loadFriend();
         loadContextUsage();
-        applySidebarCollapsed();
-        loadHistorySessions();
         initChat();
         connectEventStream();
     </script>

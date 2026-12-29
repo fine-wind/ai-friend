@@ -103,6 +103,36 @@ class DistillStoreTestCase(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.save("   ", self.messages)
 
+    def test_metadata_records_provenance_and_can_be_updated(self):
+        saved = self.store.save(
+            "提炼结果",
+            self.messages,
+            when="20261216-110308",
+            metadata={
+                "summary_message_id": "summary-1",
+                "source_message_ids": ["m1", "m2"],
+                "source_count": 2,
+            },
+        )
+        data = json.loads(
+            (self.directory / "20261216-110308.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(data["summary_message_id"], "summary-1")
+        self.assertEqual(data["source_message_ids"], ["m1", "m2"])
+
+        # 归档会话 id 在归档完成后补写，不改动总结和原消息。
+        updated = self.store.update_metadata(
+            saved["time"], {"archived_session_id": "main-20261216-110308"}
+        )
+        self.assertEqual(updated["archived_session_id"], "main-20261216-110308")
+        self.assertEqual(updated["提炼"], "提炼结果")
+        self.assertEqual(updated["原内容"], self.messages)
+        self.assertEqual(updated["summary_message_id"], "summary-1")
+        self.assertTrue(updated["is_latest"])
+
+        with self.assertRaises(ValueError):
+            self.store.update_metadata(saved["time"], {"提炼": "不许覆盖"})
+
 
 if __name__ == "__main__":
     unittest.main()

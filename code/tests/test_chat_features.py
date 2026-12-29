@@ -18,6 +18,7 @@ if str(ROOT) not in sys.path:
 from code.core.ai_friend import AIFriend
 from code.core.cancellation import CancelToken
 from code.core.llm_settings import LLMSettingsStore
+from code.core.rag_settings import RAGSettingsStore
 from code.models.llm_adapter import LLMAdapter
 from code.web import web_interface
 
@@ -272,6 +273,7 @@ class ChatFeatureWebTestCase(unittest.TestCase):
             llm_use_env=False,
         )
         web_interface._settings = LLMSettingsStore(str(tmp / "llm.json"))
+        web_interface._rag_settings = RAGSettingsStore(str(tmp / "rag.json"))
 
     def tearDown(self):
         with web_interface._turn_lock:
@@ -281,6 +283,7 @@ class ChatFeatureWebTestCase(unittest.TestCase):
             web_interface._scheduler = None
         web_interface._friend = None
         web_interface._settings = None
+        web_interface._rag_settings = None
         self._tmp.cleanup()
 
     def _post(self, path, payload=None, raw=None, headers=None, timeout=10):

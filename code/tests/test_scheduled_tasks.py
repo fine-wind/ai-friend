@@ -1,5 +1,6 @@
 """定时任务存储测试。"""
 
+import json
 import sys
 import tempfile
 import unittest
@@ -202,10 +203,71 @@ class ScheduledTaskStoreTestCase(unittest.TestCase):
             self.store.add_task("名称", "内容", "interval", interval_minutes=0)
 
         task = self._add_daily()
-        self.store.delete_task(task["id"])
+        result = self.store.delete_task(task["id"])
+        self.assertTrue(result["logical_delete"])
+        self.assertTrue(result["deleted_at"])
         self.assertEqual(self.store.list_tasks(), [])
         with self.assertRaises(ScheduledTaskError):
             self.store.delete_task(task["id"])
+        # 逻辑删除后仍在数据库里，只有用户手动彻底删除才会移除。
+        deleted = self.store.list_deleted_tasks()
+        self.assertEqual([item["id"] for item in deleted], [task["id"]])
+        self.assertTrue(deleted[0]["deleted_at"])
+        reloaded = ScheduledTaskStore(str(self.path))
+        self.assertEqual(reloaded.list_tasks(), [])
+        self.assertEqual(
+            [item["id"] for item in reloaded.list_deleted_tasks()],
+            [task["id"]],
+        )
+        purged = self.store.purge_task(task["id"])
+        self.assertTrue(purged["purged"])
+        self.assertEqual(self.store.list_deleted_tasks(), [])
+        with self.assertRaises(ScheduledTaskError):
+            self.store.purge_task(task["id"])
+
+    def test_purge_rejects_active_task(self):
+        task = self._add_daily()
+        with self.assertRaises(ScheduledTaskError):
+            self.store.purge_task(task["id"])
+        self.assertEqual(len(self.store.list_tasks()), 1)
+
+    def test_deleted_task_is_not_due(self):
+        task = self.store.add_task(
+            name="到点任务",
+            prompt="执行",
+            schedule="interval",
+            interval_minutes=1,
+            now=self.now,
+        )
+        self.assertEqual(self.store.due_tasks(self.now + timedelta(minutes=5))[0]["id"], task["id"])
+        self.store.delete_task(task["id"])
+        self.assertEqual(self.store.due_tasks(self.now + timedelta(minutes=5)), [])
+
+    def test_legacy_tasks_json_migration(self):
+        legacy_dir = Path(self._tmp.name) / "legacy-tasks"
+        legacy_dir.mkdir()
+        legacy = legacy_dir / "tasks.json"
+        legacy.write_text(
+            json.dumps({
+                "version": "1.0",
+                "tasks": [{
+                    "id": "legacy-task",
+                    "name": "旧任务",
+                    "prompt": "旧内容",
+                    "schedule": "daily",
+                    "time": "09:00",
+                    "notify_chat": True,
+                    "enabled": True,
+                }],
+            }, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        store = ScheduledTaskStore(str(legacy))
+        self.assertEqual([t["id"] for t in store.list_tasks()], ["legacy-task"])
+        self.assertTrue((legacy_dir / "tasks.json.migrated").exists())
+        self.assertFalse(legacy.exists())
+        reloaded = ScheduledTaskStore(str(legacy))
+        self.assertEqual([t["id"] for t in reloaded.list_tasks()], ["legacy-task"])
 
     def test_compute_next_run_helpers(self):
         now = datetime(2026, 12, 14, 15, 0, 0)

@@ -14,7 +14,7 @@ messages = [
 | 段 | 内容 | 角色 | 来源 |
 | --- | --- | --- | --- |
 | 系统提示词 | 身份设定 | system | `config/friend.json` 的 `system_prompt` |
-| 本次会话 | 当前会话的消息（含隐藏的后台事件） | user / assistant | `data/main.json` |
+| 本次会话 | 当前会话的消息（含隐藏的后台事件） | user / assistant | SQLite `sessions` / `messages`（`data/friend.db`） |
 
 规则：
 
@@ -22,44 +22,35 @@ messages = [
 - **只有一条 system**：放规则。长期记忆不再自动注入 messages（主线和分叉都不放进 system，也不作为 user 消息附带），需要时由模型调用 `search_memory` 工具检索；这样也避免记忆内容被当成规则或用户输入。
 - **后台任务输出不是 system 消息**：分叉完成后的输出是 `delegate_task` 的工具结果，保存为 `role=tool` 的后台消息（带对应的 `tool_call_id`），拼请求时在它前面补出配对的 assistant `tool_calls`，保证工具结果协议合法。定时任务结果和日历提醒不是工具，作为 user 角色的后台数据保存，拼请求时包成 `<background_event kind="...">…</background_event>`。这样 system 始终只放规则，后台输出也不会获得比用户输入更高的指令优先级。
 - **不再追加固定触发话术**：新的后台事件完成时只写入结果本身，随后直接续接一轮主线（不新增 user 消息、不追加 `（后台事件）……回复用户` 之类的固定话术）；模型根据最后一条后台事件 / 工具结果继续生成回复。旧会话里遗留的 `auto_trigger` 消息仍可留在模型历史中，但页面不再展示。
-- **稳定性**：没有改系统提示词时，这条前缀消息逐字节不变，方便复用前缀缓存。所以时间、情绪、记忆、RAG 检索结果都不进入它。
+- **稳定性**：没有改系统提示词时，这条前缀消息逐字节不变，方便复用前缀缓存。所以时间、记忆、RAG 检索结果都不进入它。
 - **知识库检索结果**附在本次会话最后一条用户消息后面（`[知识库检索结果] …`），不会改动前缀。
-- **情绪**只保存在内存状态里供页面展示，不进入上下文；不再写入记忆文件。
+- **知识库是软删除**：`data/knowledge_catalog.json` 保存稳定 ID 和 `deleted_at`；删除只写标记，原文件保留。所有列表/读取/修改/索引/检索都排除已删除文档，只有知识库页面的回收站可以查看和恢复。
 - `config/memory.json` 的 `blackboard_max_chars` 控制小黑板内容最大长度（默认 4000 字，范围 100-20000）；主线和分叉都不会自动注入记忆。
 - 消息里有 `hidden=true` 的程序内部事件：分叉结果（`role=tool`）、定时任务结果（user 后台数据），以及旧版本残留的自动轮次触发词。它们会进入模型上下文；`GET /api/history` 默认过滤，聊天页请求 `include_hidden=1` 后，分叉结果按 `tool_call_id` 汇入原工具折叠块，定时任务结果按后台消息展示；旧 `auto_trigger` 不在页面显示。
-- **提炼（distill）**：消息 ID 只在程序内部使用，不进入模型请求或回复正文。`distill` 中，主线模型自己生成总结正文，通过 `instruction` 传入，并用 `content_count` 说明覆盖了多少条原消息；工具用 `keep_latest` 指定主线历史最后面保留多少条消息（默认 4），把前面的连续消息作为原内容，和提炼结果一起按时间保存到 `data/distill/<时间>.json`，然后开启新会话（保留最后 `keep_latest` 条消息）。随后主线必须调用 `read_distill` 读取最近一次提炼结果；需要某一次时传 `time`，需要原聊天记录时再传 `raw=true`。
+- **提炼（distill）**：消息 ID 只在程序内部使用，不进入模型请求或回复正文。`distill` 中，主线模型自己生成总结正文，通过 `instruction` 传入，并用 `content_count` 说明覆盖了多少条原消息；工具用 `keep_latest` 指定主线历史最后面保留多少条消息（默认 4），把前面的连续消息作为原内容，和提炼结果一起按时间保存到 `data/distill/<时间>.json`，把被压缩的前缀归档为**历史层级 2**，旧历史层级全部 +1，主会话（层级恒为 1）只保留最后 `keep_latest` 条消息——不会新建会话。随后主线必须调用 `read_distill` 读取最近一次提炼结果；需要某一次时传 `time`，需要原聊天记录时再传 `raw=true`。
 
-## 本次会话
+## 本次会话（唯一主会话 + 会话层级）
 
-`data/main.json` 只保存**本次会话**：
+- **只有一条主会话**：聊天始终使用 SQLite `data/friend.db` 里的 `main`（`kind=live`）。聊天页没有 ＋ 按钮、没有会话列表；`/api/sessions/new`、`/api/sessions/delete`、`/api/history/sessions/continue` 等接口已移除。`main` 只在第一次打开（数据库里还没有主会话）时由 `ConversationStore.ensure_main_session()` 创建，之后每次打开（包括重启）都复用同一条主会话及其全部消息。旧主会话被逻辑删除后，再次打开才会新建空白 `main`，旧主会话改名为 `deleted-main-<时间>` 留在回收站。
+- 全部会话（主会话 `main` 与只读历史归档 `main-...` / `s-...`）都存在 SQLite `sessions` + `messages` 表里：`sessions` 存会话元数据与 `started_at` / `archived_at` / `deleted_at` / `level`，`messages` 逐条保存消息（`data` 列是完整消息 JSON）。旧版 `main.json` / `sessions/*.json` / `archive/*.json` 首次启动自动迁移并改名为 `*.migrated`。
+- **旧并行会话迁移**：新版本首次启动时，除 `main` 以外的旧 `live` 会话（`s-...`）自动转为 `kind=archive` 的历史会话（`archived_at` 取最后更新时间），消息一条不丢；它们不能再继续聊天，但可被历史会话工具检索。
+- **会话层级 `level`**：`sessions.level` 列。主会话**恒为 1**（当前正在聊的永远是第一层）；历史会话按新旧排列为 2、3、4……（2 = 最近一段历史，数字越大越旧）。旧库首次升级时，其余历史会话按 `archived_at / updated_at` 从新到旧依次分配 2、3、4……。发生「其他动作」（`/new`、`distill` 压缩、手工修改 / 删除会话消息 `POST /api/context/conversation`）时，`ConversationStore.advance_levels(reason)` 把**全部历史会话**（含回收站）层级 +1（2→3、3→4……），主会话仍保持 1。`GET /api/history`、`get_current_session()` 等返回的 `session` 带 `level`，工具结果也带 `level`、`current_level` 与 `level_summary`。
+- **`/new` 命令**：在聊天输入框发送 `/new`（或调用 `POST /api/chat/new`）会主动开启新会话：当前主会话的全部消息复制为一条 `kind=archive` 的历史会话（层级 2），所有旧历史层级 +1；`main` 仍是同一行但清空消息、换新的 `memory_session_id` 与 `started_at`、层级重置为 1。正在回复时会先取消旧轮次。聊天流返回 `done`（`history_changed=true`、`new_conversation=true`、`history_level=2`），页面刷新到空白新会话并显示提示。`/new` 不是普通消息，不会写入聊天记录。
+- 系统设定 `config/system.json` 的 `dynamic_session_title`（默认开启）控制 `session.title`：开启时 `GET /api/history`、聊天流 `done` 事件等返回的 `session` 会附带根据第一条真实用户消息生成的 `title`，浏览器标签标题随之更新；关闭时 `session` 不带 `title`。会话标题不写入模型上下文。
 
-```json
-{
-  "version": "2.0",
-  "session": {"id": "...", "started_at": "..."},
-  "updated_at": "...",
-  "messages": []
-}
-```
+### 历史会话与回收站（只读）
 
-- 点击聊天页名称右侧的 ＋ 按钮会开启新会话（点击朋友名称本身不触发）：先把主线聊天记录归档到 `data/archive/`，立即清空本次会话并换一个新的 `session.id`。**开启新会话不再自动调用模型总结**，也不会自动写入记忆或小黑板；`save_memory` / `write_blackboard` 只由模型在正常对话或主动调用 `distill` 时执行。备份失败时不会清空旧会话。新会话建立后不会主动写入消息或启动模型回复，聊天页保持空白，第一条消息由操作者自己发送；`distill` 的内部新会话同样不主动发消息。
-- 聊天输入框里的 `/new` 不再有特殊含义，会作为普通消息交给模型。
-- 当前会话只会在模型主动调用 `distill` 时被提炼：提炼结果与原消息存入 `data/distill/`，然后换新会话；点击 ＋ 开启新会话只做归档。
-- 系统设定 `config/system.json` 的 `dynamic_session_title`（设置页「系统设定」的内部开关，默认开启）控制当前会话标题：开启时 `GET /api/history`、聊天流 `done` 事件等返回的 `session` 会附带根据第一条真实用户消息生成的 `title`，聊天页左侧当前会话和浏览器标签标题随之更新；关闭时 `session` 不带 `title`，聊天页显示「当前会话」。会话标题不写入模型上下文，也不影响历史归档按内容生成的标题。
-
-### 历史会话（归档，可继续对话）
-
-- 开启新会话时，旧会话的完整消息写入 `data/archive/main-<YYYYMMDD-HHMMSS>.json`（含 `archived_at` 与 `messages`；同一秒重复归档自动追加 `-1`、`-2`）。自动流程不会改写已有归档；聊天页手动删除或继续会话时会移除对应归档文件；`data/distill/` 的提炼记录与归档是两套独立的数据。
-- 聊天页左侧（**页面头部下方**）列出归档文件（`GET /api/history/sessions`），每条显示由第一条真实用户消息生成的标题、归档时间和消息数。点击一条历史会话会调用 `POST /api/history/sessions/continue`：先把当前会话归档（有消息时），再把选中的归档完整消息载入 `main.json` 并移出归档列表，聊天页随后把它作为「当前会话」正常显示与输入，可以直接继续对话。`GET /api/history/sessions/<id>` 仍提供只读详情接口。朋友名称右侧的收起按钮可切换会话列表（桌面端用 localStorage 记住状态），旁边的 ＋ 按钮开启新会话；窄屏（≤900px）下侧栏收进 ☰ 抽屉。
-- 每条历史会话右侧有删除按钮，确认后调用 `POST /api/history/sessions/delete`，只删除对应的 `data/archive/` 归档文件；当前会话和 `data/distill/` 的提炼记录不受影响。
-- 模型工具（主线和分叉都可用）：`list_history_sessions` 按归档时间从新到旧列出摘要；`read_history_session` 按 `id` 读取简洁转录（`role` / `content` / `timestamp`，不含思考与工具过程），支持 `limit`（默认 30，最多 100）与 `offset` 分页。`read_distill` 仍只读取 `data/distill/` 的提炼记录，不负责完整归档会话。
-- 左侧列表底部的「日程」「设置」入口固定显示，不随列表滚动。
+- 聊天页已移除左侧会话列表与「历史会话」只读查看条。各页面顶部统一使用同一组主导航：「聊天」「日程」「知识库」「设置」（启用登录时还有「退出登录」），当前页高亮；不再额外放置返回聊天、Embedding 配置、已删除会话等重复入口。
+- 历史会话只读接口保留：`GET /api/history/sessions` 列出未删除归档会话摘要（每条带 `level`），`GET /api/history/sessions/<id>` 读取完整消息（`?include_hidden=1` / `?include_deleted=1`）。当前没有通过网页继续 / 载入历史会话的入口。
+- 设置页「已删除会话」卡片：`GET /api/sessions/deleted` 列出全部逻辑删除的会话（标题、删除时间、消息数、预览、层级），点「查看消息」通过 `GET /api/history/sessions/<id>?include_deleted=1` 读取原文；点「彻底删除」调用 `POST /api/sessions/purge` 真正删除该会话及消息（只能删除已逻辑删除的会话），无法恢复。
+- 模型工具（主线和分叉都可用，看不到已逻辑删除的会话）：`list_history_sessions` 列出未删除会话摘要（含 `archived`、`level`，支持 `query` 关键词搜索与 `level` 过滤，结果带 `current_level` 与 `level_summary` 各层级会话数）；`read_history_session` 按 `id` 读取任意未删除会话的简洁转录，支持 `limit` / `offset` 分页，返回会话的 `level`；`search_conversation_history` 逐条搜索并分页，支持 `level` 过滤，命中带 `level`。`search_memory` 的对话命中带 `level`，也可选 `level` 过滤。`read_distill` 返回该条提炼记录对应的历史层级。
+- 搜索层级结构的推荐流程：先 `list_history_sessions()` 看 `level_summary` → 用 `list_history_sessions(level=N, query="关键词")` 找该层的会话 → `read_history_session(id=...)` 读全文；逐条搜索用 `search_conversation_history(query=..., level=N)`。
 
 ### 对话提炼（distill）
 
-`distill` 把主线历史前面的一段连续消息提炼成总结，并开启新会话：
+`distill` 把主线历史前面的一段连续消息提炼成总结，压缩主会话，把被压缩的前缀归档到历史层级 2 并把所有旧历史层级 +1：
 
-- `keep_latest` 指定最后留多少条消息不提炼（默认 4）；这些消息进入新会话，前面的连续消息作为原内容。
+- `keep_latest` 指定最后留多少条消息不提炼（默认 4）；这些消息留在主会话里，前面的连续消息作为原内容。
 - 提炼结果与原内容保存到 `data/distill/<YYYYMMDD-HHMMSS>.json`，同一秒重复时追加 `-1`、`-2`：
 
 ```json
@@ -72,10 +63,11 @@ messages = [
 }
 ```
 
-- 保存后立即换一个新的 `session.id`；新会话只保留 `keep_latest` 条消息，总结本身不写进 `main.json`。
+- 保存后在同一把锁内：`advance_levels()` 把旧历史层级 +1，把被压缩的前缀 `archive_session(..., level=2)` 成新的历史会话（`archived_session_id`），再把主会话消息替换为最后 `keep_latest` 条；`session_id` 始终是 `main`，`memory_session_id` 不变，不新建会话。总结本身不写进会话消息表。提炼记录里 `level` 为对应的历史层级 2。
+- 工具返回 `level`（主会话 1）、`history_level`（2）、`archived_session_id`、`shifted_sessions` 与 `session`（含 `level`）；`read_distill` 的结果带记录的 `level`。
 - 工具返回保存时间（如 `20261216-110308`），模型随后必须调用 `read_distill`（不传参数）读取最近一次提炼结果，再继续回复。
 - `read_distill` 的三个用法：不传 `time` 读最近一次结果；传 `time` 读某一次结果；再传 `raw=true` 读那次提炼的原聊天记录。指定时间不存在时返回错误和可用时间。
-- 提炼是在模型工具循环中同步执行的；当前这一轮请求仍保留原有工具循环上下文，下一次请求和下一轮对话使用新会话的消息。
+- 提炼是在模型工具循环中同步执行的；当前这一轮请求仍保留原有工具循环上下文，下一次请求和下一轮对话使用压缩后的主会话消息（同一 `main`，主会话层级仍为 1）。
 
 ## 聊天页的主线步骤展示
 
@@ -91,9 +83,9 @@ messages = [
 
 - **主线回复不折叠**，始终直接显示；折叠的是思考（单独的 `<details>`）和工具部分。
 - 连续的 `tool_call` / `tool_result` 放进同一个 `<details class="tool-group">`，标题类似「工具调用 · 分叉（delegate_task）」/「工具调用 · 提炼（distill）」，默认折叠；展开后能看到工具参数和工具返回结果。
-- 分叉完成的输出就是 `delegate_task` 的工具返回结果：以 `role=tool`、`kind=branch_result`、带原 `tool_call_id` 的隐藏消息写进 `data/main.json`。页面按 `tool_call_id` 把这段输出填进对应的工具调用项；当次同步的「已受理」回执不进入 steps，也不显示为工具结果。旧数据里按 `task_id` 关联的分支结果也会替换原来的「已受理」回执。
+- 分叉完成的输出就是 `delegate_task` 的工具返回结果：以 `role=tool`、`kind=branch_result`、带原 `tool_call_id` 的隐藏消息写进 SQLite 的当前会话消息。页面按 `tool_call_id` 把这段输出填进对应的工具调用项；当次同步的「已受理」回执不进入 steps，也不显示为工具结果。旧数据里按 `task_id` 关联的分支结果也会替换原来的「已受理」回执。
 - 后台非工具事件（定时任务结果、日历提醒）按后台消息展示；旧版本的自动轮次触发词不再展示。
-- 思考来自模型的 `reasoning_content` / `reasoning` 字段，也兼容 `content` 数组里的 thinking 分片；思考、工具调用和工具结果的原文都保留在 `data/main.json`，刷新页面后仍能展开查看。
+- 思考来自模型的 `reasoning_content` / `reasoning` 字段，也兼容 `content` 数组里的 thinking 分片；思考、工具调用和工具结果的原文都保留在 SQLite 的会话消息里，刷新页面后仍能展开查看。
 - 思考内容不删除、不分页截断：展开区域显示完整原文并自动换行，不使用横向滚动。折叠标题「思考 ·」后在单行内按段预览，一段放不下时从最左侧开始显示下一段。
 - `tool_start` 实时追加工具调用；工具的正式结果由后台写回历史，页面在 `branch_done` / `turn_started` 后刷新历史时补进对应工具组。`ask_user` 的问题和选项直接可见，`ask_user` 工具调用本身放在工具折叠块里。
 - `steps` 只用于页面展示，不会作为消息发给模型；AI 消息的 `content` 仍是模型回复正文，供本次会话上下文使用。
@@ -104,7 +96,7 @@ messages = [
 
 ## 主线与支线（异步）
 
-- **只有一条主线**：用户消息在请求开始时立即写入 `data/main.json`，AI 回复在完成后写入；回复在后台线程执行，页面刷新/断开不会中止，可用 `/api/chat/status` + `/api/chat/resume` 续接。
+- **只有一条主线**：用户消息在请求开始时立即写入 SQLite，AI 回复在完成后写入；回复在后台线程执行，页面刷新/断开不会中止，可用 `/api/chat/status` + `/api/chat/resume` 续接。
 - **主线可以直接使用全部工具**：查时间、检索记忆 / 知识库、读写工作空间文件、执行命令、日历和定时任务等都不必再经过分叉；只有需要异步执行、长时间运行或把完整任务交给分支时才调用 `delegate_task`。
 - **只有主线能触发支线**：主线调用 `delegate_task`，把完整任务描述交给分叉。支线的工具列表里没有 `delegate_task`、`ask_user`、`distill`、`read_distill`（只读的历史会话工具 `list_history_sessions` / `read_history_session` 主线和分叉都可用）；误调用会收到只能在主线使用的错误。
 - **分叉是异步的**：`delegate_task` 立刻返回 `{"ok": true, "accepted": true, "task_id": ...}`，主线先告诉用户「已经在处理了」，**不等待**分支结果，也不该为同一件事重复调用。
@@ -131,7 +123,7 @@ messages = [
 
 ## 记忆
 
-- **记忆 = 记录下来的事项**：长期记忆直接保存在这个 agent 自己的日历 `data/calendar/` 里，事项类型为 `memory`，按记录日期保存；`save_memory` / `search_memory` 直接读写日历，不再读写 `data/memory.md`。`save_memory` 默认记在今天，也可传 `date` 指定日期。标题放内容预览，超长内容放备注；记忆事项不提醒。`search_memory` 会把查询按空格/逗号等拆成多个关键词并要求全部命中；单条内容超过 1000 字时截断并标记 `truncated=true`，结果被 `limit` 截掉时标记 `has_more=true`。
+- **记忆 = 记录下来的事项**：长期记忆直接保存在这个 agent 自己的日历（SQLite `calendar_events` 表）里，事项类型为 `memory`，按记录日期保存；`save_memory` / `search_memory` 直接读写日历，不再读写 `data/memory.md`。`save_memory` 默认记在今天，也可传 `date` 指定日期。标题放内容预览，超长内容放备注；记忆事项不提醒。`search_memory` 会把查询按空格/逗号等拆成多个关键词并要求全部命中；单条内容超过 1000 字时截断并标记 `truncated=true`，结果被 `limit` 截掉时标记 `has_more=true`。`search_memory` 除记忆外还会通过 SQLite 搜索**全部未删除会话**的对话记录，结果带 `session_id` / `session_title` / `archived`。
 - **记忆用这个 agent 自己的日历存储和删除**：写入只追加，重复内容跳过但不会自动取代或删除旧条目。工具 `delete_memory` 按记忆 ID 从这个 agent 自己的日历里删除 `type=memory` 的事项；它的描述提示模型：这个日历归 agent 所有，用来记录它自己的信息和周遭的信息，记忆统一用日历存储，保存用 `save_memory`，删除前先用 `search_memory` 确认 ID。普通日历工具仍不能修改或删除记忆事项。用户也可以在日历页点击记忆事项删除（`/api/calendar/events/delete`，另保留 `/api/calendar/memories/delete` 作为删除记忆的别名）。
 - 主线和分叉都不会自动把记忆块注入模型请求，模型需要时调用 `search_memory` 工具检索。
 - 记忆块预览直接显示全部记忆记录，不再按百分比截断。
@@ -209,20 +201,21 @@ AI 朋友可以作为 MCP 客户端连接外部服务器，把对方的 tools �
 ### 日历
 
 - 这是这个 agent 自己的日历，不是朋友专属的日程表：日历归 agent 所有，用来记录 agent 自己的信息、正在做的事和它周遭的信息，只是借用「日历」的概念按日期存储；也可以记录与用户相关的事项
-- 事项按日期所在月份拆分保存在 `data/calendar/YYYY-MM.json`，字段：标题、类型（`type`：`user` 与用户相关的事项 / `friend` agent 自己的事项（沿用旧类型值）/ `memory` 记忆事项，或其他自定义分类文本）、日期（`YYYY-MM-DD`）、可选时间（`HH:MM`）、备注、`remind_minutes`、`reminded_at`、`acknowledged_at`；旧数据没有 `type` 时按 `user` 处理，记忆事项不提醒
-- 写入某个事项时只重写它所在月份的分片；单个自然月最多 `2000` 条，取消跨月的全局上限；旧版 `data/calendar.json` 首次启动自动迁移并重命名为 `data/calendar.json.migrated`
-- 日历页按月展示并说明这是 agent 自己的日历，默认选中今天；点击日期先选中该日，再点一次选中的日期：当天有事项时先弹出当天事项列表（标题右侧显示条数和「添加事项」按钮），没有事项时直接新建；点事项编辑，支持修改和删除；表单可选事项类型（用户 / Agent 自己 / 记忆），也可以在「其他分类」输入框里填写自定义分类，填写后会取代上面的选择；日历与本月列表用颜色和标签区分用户 / Agent 自己 / 记忆 / 自定义分类，右上角过滤和标签显示 agent 名称与用户名称（来自 `config/friend.json` 的 `name` / `user_name`），并可按类型筛选（自定义分类会自动加入筛选选项）；记忆事项和普通事项一样显示在日历与本月列表里，点击后可在日历中删除
-- 分叉和定时任务可以用工具操作日历：`add_calendar_event`、`list_calendar_events`、`update_calendar_event`、`delete_calendar_event`
+- 事项保存在 SQLite `calendar_events` 表，字段：标题、类型（`type`：`user` 与用户相关的事项 / `friend` agent 自己的事项（沿用旧类型值）/ `memory` 记忆事项，或其他自定义分类文本）、日期（`YYYY-MM-DD`）、可选时间（`HH:MM`）、备注、`remind_minutes`、`reminded_at`、`acknowledged_at`、`deleted_at`；旧数据没有 `type` 时按 `user` 处理，记忆事项不提醒。旧版 `data/calendar/YYYY-MM.json` 与 `data/calendar.json` 首次启动自动迁移并改名为 `*.migrated`
+- 单个自然月最多 `2000` 条（只统计未删除）；删除（页面或工具）只写 `deleted_at`（逻辑删除），不再显示或提醒；只有日程页的「回收站」可以看到已删除事项并手动「彻底删除」（`POST /api/calendar/events/purge`），彻底删除后无法恢复
+- 日历页按月展示并说明这是 agent 自己的日历，默认选中今天；**点击任意日期一次**即可：当天有事项时弹出当天事项列表（标题右侧显示条数和「添加事项」按钮），没有事项时直接新建；点事项编辑，支持修改和逻辑删除；表单可选事项类型（用户 / Agent 自己 / 记忆），也可以在「其他分类」输入框里填写自定义分类，填写后会取代上面的选择；日历与本月列表用颜色和标签区分用户 / Agent 自己 / 记忆 / 自定义分类，过滤和标签显示 agent 名称与用户名称（来自 `config/friend.json` 的 `name` / `user_name`），并可按类型筛选（自定义分类会自动加入筛选选项）；记忆事项和普通事项一样显示在日历与本月列表里，点击后可在日历中逻辑删除，在回收站彻底删除
+- 分叉和定时任务可以用工具操作日历：`add_calendar_event`、`list_calendar_events`、`delete_calendar_event`（逻辑删除）。**不再提供 `update_calendar_event`**：工具只有新增 / 查询 / 删除，没有修改
 - 工具保存事项时会明确提示：`title` 是必填的事项标题，`notes` 是可选备注，可写详细背景、经过、地点、准备事项等补充信息
-- 关联接口：`GET /api/calendar/events`（`events` 含记忆事项，另返回当月的 `memories` 视图）、`POST /api/calendar/events`、`POST /api/calendar/events/update`、`POST /api/calendar/events/delete`、`POST /api/calendar/memories/delete`（删除记忆的别名）、`POST /api/calendar/reminder/ack`
+- 关联接口：`GET /api/calendar/events`（`events` 含记忆事项，另返回当月的 `memories` 视图与回收站用的 `deleted_events` / `deleted_count`）、`POST /api/calendar/events`、`POST /api/calendar/events/update`（页面编辑）、`POST /api/calendar/events/delete`（逻辑删除）、`POST /api/calendar/events/purge`（页面回收站彻底删除）、`POST /api/calendar/memories/delete`（删除记忆的别名）、`POST /api/calendar/reminder/ack`
 
 ### 定时任务
 
-- 任务保存在 `data/tasks.json`，支持 `daily` / `weekly` / `once` / `interval` 四种重复方式
+- 任务保存在 SQLite `scheduled_tasks` 表，支持 `daily` / `weekly` / `once` / `interval` 四种重复方式；旧 `data/tasks.json` 首次启动自动迁移并改名为 `tasks.json.migrated`
 - 每个任务保存 `next_run_at`，Web 服务启动后由后台调度器每 15 秒检查一次，到期任务在独立上下文里执行
 - 执行结果保存在 `last_result` / `last_error` 和最近 20 条 `runs` 里；`notify_chat=true` 时推送到主线
-- 创建任务可以通过分叉调用 `add_scheduled_task` 等工具
-- 关联接口：`GET /api/tasks`、`GET /api/tasks/detail`、`POST /api/tasks`、`POST /api/tasks/update`、`POST /api/tasks/delete`、`POST /api/tasks/run`
+- 创建任务可以通过分叉调用 `add_scheduled_task`、`list_scheduled_tasks`、`delete_scheduled_task`；**没有修改工具**（工具只有新增 / 查询 / 删除），需要调整时删除后重新新增；页面仍可编辑 / 启停任务
+- 删除只写 `deleted_at`（逻辑删除），不再执行、不再出现在任务列表；日程页「回收站」读取 `deleted_tasks`，用户可 `POST /api/tasks/purge` 彻底删除
+- 关联接口：`GET /api/tasks`（含 `deleted_tasks`）、`GET /api/tasks/detail`、`POST /api/tasks`、`POST /api/tasks/update`（页面编辑）、`POST /api/tasks/delete`（逻辑删除）、`POST /api/tasks/purge`（彻底删除）、`POST /api/tasks/run`
 
 ## 等待工具
 
@@ -236,7 +229,7 @@ AI 朋友可以作为 MCP 客户端连接外部服务器，把对方的 tools �
 - **轮数上限**：主线工具调用不设固定轮数，模型不再调用工具时结束；单个支线最多 6 轮 LLM 调用（`MAX_BRANCH_ROUNDS`），避免后台任务无限运行。
 - **串行对话**：服务用一把全局锁串行处理对话请求，定时任务执行也使用同一把锁；后台分叉本身不占锁，只有写回主线结果时才排队。
 - **自动轮次**：后台事件触发的轮次会等当前轮次结束后再开始，最多等 5 分钟；等待期间新消息优先。
-- **原子写入**：`friend.json`、`memory.json`、`llm.json`、`main.json`、`calendar/YYYY-MM.json`、`tasks.json`、提炼记录、小黑板 txt / 元信息 / 备份、工作空间文件、分叉记录都先写 `.tmp` 再替换；`memory.md` 已停用。
+- **原子写入**：配置 JSON（`friend.json`、`memory.json`、`llm.json`、`rag.json`）、知识文档/目录/索引、提炼记录、小黑板 txt / 元信息 / 备份、工作空间文件、分叉记录都先写 `.tmp` 再替换；对话记录、日历、定时任务使用 SQLite 事务（`data/friend.db`）；`memory.md` 已停用。
 - **日志**：默认 `INFO`，记录模型请求前后、工具调用前后、支线、提炼、后台推送等关键节点；`AIFRIEND_LOG_LEVEL=DEBUG` 可查看请求体摘要，长文本会截断，不打印 API Key。
 
 ## 已知限制
@@ -244,10 +237,11 @@ AI 朋友可以作为 MCP 客户端连接外部服务器，把对方的 tools �
 - 分叉没有独立的超时/取消按钮；服务重启时进行中的分叉会丢结果。
 - 分叉只回传最终文本，工具调用明细、证据和中间产物不会进入主线。
 - 设置页没有鉴权，默认只监听 `127.0.0.1`；支线拥有除 `delegate_task` / `ask_user` / `distill` / `read_distill` 外的全部工具，知识库或外部内容里的提示注入可能诱导 `save_memory` 等操作。
-- 支线可以调用 `save_memory` 往这个 agent 自己的日历里追加记忆，也可以调用 `delete_memory` 删除记忆，所以「不污染主线历史」只对 `main.json` 成立；普通日历工具仍不能修改或删除记忆事项。
+- 知识库同样没有分用户权限：主线和分叉都可以调用知识库工具新增、修改或逻辑删除内容，`/knowledge` 页面也没有鉴权。删除始终只写逻辑标记且可通过回收站恢复，但不要让不可信内容诱导伙伴覆盖或删除重要知识文档。
+- 支线可以调用 `save_memory` 往这个 agent 自己的日历里追加记忆，也可以调用 `delete_memory` 逻辑删除记忆（用户在回收站彻底删除），所以「不污染主线历史」只对会话记录成立；普通日历工具仍不能修改或删除记忆事项。
 - `ask_user` 只在主线可用；支线里需要用户回答时，只能把问题写进结果，由主线转达。
-- `distill` 的 `instruction` 由调用方生成，参数不合法或选区为空时不保存记录也不开新会话；它只能提炼当前会话顶层的前缀消息。新会话不会自动带回提炼结果，需要主线按流程调用 `read_distill` 读取。
+- `distill` 的 `instruction` 由调用方生成，参数不合法或选区为空时不保存记录、不压缩主会话、不改层级；它只能提炼当前会话顶层的前缀消息。压缩后提炼结果不会自动注入消息，需要主线按流程调用 `read_distill` 读取。
 - 进行中的轮次和 SSE 事件只保存在内存里，服务重启后会丢失，无法续接。
 - 定时任务和日历提醒只在 Web 服务运行期间检查；停机期间错过的提醒不会补推（超出 1 小时的直接跳过）。
-- 聊天页的实时推送依赖浏览器的 EventSource；页面关掉时事件不会补发，下次打开会从 `main.json` 看到结果。
+- 聊天页的实时推送依赖浏览器的 EventSource；页面关掉时事件不会补发，下次打开会从 SQLite 的会话记录看到结果。
 - 示例里的「查天气」需要模型自己找到数据来源（例如通过网络命令或知识库）；项目没有内置天气 API。

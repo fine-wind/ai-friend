@@ -29,6 +29,16 @@ DEFAULT_DISTILL_DIR = PROJECT_ROOT / "data" / "distill"
 
 _SAFE_REF_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _TIME_NAME_RE = re.compile(r"^(\d{8}-\d{6})(?:-(\d+))?$")
+_RESERVED_FIELDS = {"提炼", "原内容", "提炼的结果", "提炼的原始消息"}
+_PROVENANCE_FIELDS = (
+    "summary_message_id",
+    "source_message_ids",
+    "source_count",
+    "declared_content_count",
+    "source_start",
+    "source_end",
+    "archived_session_id",
+)
 
 logger = get_logger("distill_store")
 
@@ -60,8 +70,16 @@ class DistillStore:
         original: Any,
         *,
         when: Optional[str] = None,
+        level: Optional[int] = None,
+        session_id: str = "",
+        metadata: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """保存一份提炼记录；``when`` 主要供测试指定文件名。"""
+        """保存一份提炼记录；``when`` 主要供测试指定文件名。
+
+        ``metadata`` 用来记录这次压缩的来源（摘要消息 id、被压缩的原消息 id、
+        归档会话 id 等）。不传时文件仍只有 ``提炼`` / ``原内容`` 两个字段，
+        保持旧记录和旧调用方的格式不变。
+        """
         text = str(summary or "").strip()
         if not text:
             raise ValueError("提炼结果不能为空")
@@ -80,6 +98,16 @@ class DistillStore:
             "提炼": text,
             "原内容": copy.deepcopy(original),
         }
+        if level is not None:
+            payload["level"] = max(1, int(level))
+        if session_id:
+            payload["session_id"] = str(session_id)
+        if metadata:
+            for key, value in metadata.items():
+                if key in _RESERVED_FIELDS:
+                    raise ValueError(f"提炼记录字段不能覆盖：{key}")
+                if value is not None:
+                    payload[key] = copy.deepcopy(value)
         write_json(path, payload, mode=0o600)
         logger.info(
             "提炼记录已保存 -> time=%s messages=%d",
@@ -89,7 +117,26 @@ class DistillStore:
         return {
             "time": path.stem,
             "file": str(path),
+            "level": int(level) if level is not None else None,
         }
+
+    def update_metadata(self, ref: str, updates: Dict[str, Any]) -> Dict[str, Any]:
+        """给已有提炼记录补充元数据（如归档会话 id），不改动总结和原消息。"""
+        path = self._resolve_ref(ref)
+        data = read_json(path)
+        if not isinstance(data, dict):
+            raise ValueError(f"提炼记录损坏或格式不正确：{path.name}")
+        for key, value in (updates or {}).items():
+            if key in _RESERVED_FIELDS:
+                raise ValueError(f"提炼记录字段不能覆盖：{key}")
+            if value is None:
+                data.pop(key, None)
+            else:
+                data[key] = copy.deepcopy(value)
+        write_json(path, data, mode=0o600)
+        paths = self._record_paths()
+        latest = bool(paths) and path == paths[-1]
+        return self._read_path(path, latest)
 
     # ------------------------- 读取 -------------------------
     def _record_paths(self) -> List[Path]:
@@ -161,13 +208,25 @@ class DistillStore:
             original = data.get("原内容")
         else:
             original = data.get("提炼的原始消息", [])
-        return {
+        record = {
             "time": path.stem,
             "file": str(path),
             "提炼": summary.strip(),
             "原内容": original,
             "is_latest": latest,
         }
+        try:
+            record["level"] = int(data.get("level")) if data.get("level") is not None else None
+        except (TypeError, ValueError):
+            record["level"] = None
+        if data.get("session_id"):
+            record["session_id"] = str(data.get("session_id"))
+        # 压缩来源：摘要消息 ← 被压缩的原消息 / 对应的归档会话。
+        # 旧记录没有这些字段，读取时省略，保持兼容。
+        for key in _PROVENANCE_FIELDS:
+            if key in data:
+                record[key] = copy.deepcopy(data[key])
+        return record
 
     def read(self, when: Optional[str] = None) -> Dict[str, Any]:
         """读取最近一次（``when`` 为空）或指定时间的提炼记录。"""

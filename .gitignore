@@ -5,10 +5,15 @@ __pycache__/
 .venv/
 venv/
 *.bak
-# config/
-# work/
-# data/
 .test-tmp/
 .openidea/
 # 浏览器数据
 /chromium/data/
+# 运行时数据与本地配置（不入库）
+/data/
+/work/
+/config/
+# 临时/恢复目录
+/.acl-recovery/
+/.dsh-tmp/
+/code/adbk/

@@ -19,6 +19,11 @@ services:
       TZ: ${TZ:-Asia/Shanghai}
       AIFRIEND_WORKSPACE: ${AIFRIEND_WORKSPACE:-/work}
       AIFRIEND_LOG_LEVEL: ${AIFRIEND_LOG_LEVEL:-INFO}
+      # 登录配置：可在宿主 shell 或 .env 中设置；密码优先使用哈希（单引号包住 $）
+      AIFRIEND_USERNAME: ${AIFRIEND_USERNAME:-}
+      AIFRIEND_PASSWORD_HASH: ${AIFRIEND_PASSWORD_HASH:-}
+      AIFRIEND_PASSWORD: ${AIFRIEND_PASSWORD:-}
+      AIFRIEND_COOKIE_SECURE: ${AIFRIEND_COOKIE_SECURE:-}
 
     # 代码共享；每个朋友使用自己的配置与数据目录
     # 默认使用仓库根目录的 config/、data/；FRIEND_DIR=friends/alice 时改用
@@ -29,8 +34,8 @@ services:
       - ./docker-compose.yml:/app/docker-compose.yml
       - "./${FRIEND_DIR:-.}/config:/app/config"
       - "./${FRIEND_DIR:-.}/data:/app/data"
-#      - "./${FRIEND_DIR:-.}/work:/work"
-      - "D:/workspaces:/work"
+      - "./${FRIEND_DIR:-.}/work:/work"
+      - "D:/workspaces:/workspaces"
 
     # .env 可选，仅在没有已保存配置时生效；不存在时自动忽略
     env_file:
@@ -58,3 +63,28 @@ services:
       NEKO_MEMBER_MULTIUSER_USER_PASSWORD: "neko"
       NEKO_MEMBER_MULTIUSER_ADMIN_PASSWORD: "admin"
       NEKO_WEBRTC_EPR: "52000-52010"
+
+  # ============================================================
+  # 本地 RAG 一键起服务：docker compose up -d --build
+  # 三个服务：qdrant(向量库) / embed(容器内向量化，CPU) / app(FastAPI + 网页)
+  #   文本向量化 -> 容器内的 embed 服务（CPU 跑，不占显卡，模型已烧进镜像）；
+  #   生成答案   -> **宿主机上的 llama.cpp**（OpenAI 兼容接口，默认端口 9931）。
+  # 所有可变量都来自同目录 .env（没有 .env 时用下面的默认值，也能起来）
+  # ============================================================
+
+  # ---------- 1. 向量库：存切好的文本块向量，数据持久化到 volume ----------
+  qdrant:
+    image: qdrant/qdrant:latest
+    ports:
+      - "6333:6333" # HTTP API & Dashboard
+      - "6334:6334" # gRPC
+    volumes:
+      - qdrant_data:/qdrant/storage
+    environment:
+      QDRANT__SERVICE__API_KEY: a46e84b4626d9acc84cca7920759fea58a90da97ea0591b07357efef0f40264a
+    restart: unless-stopped
+
+
+
+volumes:
+  qdrant_data:

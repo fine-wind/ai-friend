@@ -4,14 +4,20 @@ Web 交互界面 - 提供网页聊天、SSE 流式对话与设置页面
 只使用 Python 标准库实现，无需安装 Flask 等第三方依赖。
 接口：
     GET  /                     聊天页面
+    GET  /login                登录页面（配置了登录环境变量时）
     GET  /settings             设置页面
     GET  /planner              日历、定时任务与小黑板页面
+    GET  /knowledge            知识库查看、编辑与回收站页面
+    GET  /api/auth/session     当前登录状态
+    POST /api/auth/login       登录（用户名、密码）
+    POST /api/auth/logout      退出登录并注销服务端会话
     GET  /api/health           健康检查
     GET  /api/history          对话历史（?limit=50；?include_hidden=1 时包含后台事件）
-    GET  /api/history/sessions 历史会话列表（读取 data/archive/ 的归档文件）
-    GET  /api/history/sessions/<id> 某个历史会话的完整消息（只读）
-    POST /api/history/sessions/delete 删除一个历史会话（只删除归档文件）
-    POST /api/history/sessions/continue 把历史会话切换为当前会话并继续对话
+    GET  /api/history/sessions 历史会话（归档）列表（读取 SQLite，不含已逻辑删除）
+    GET  /api/history/sessions/<id> 某个会话的完整消息（只读）
+    GET  /api/distill/<time>   一次对话压缩的摘要、原消息与来源记录
+    GET  /api/sessions/deleted 设置页「已删除会话」列表
+    POST /api/sessions/purge 用户手动彻底删除一条已逻辑删除的会话
     GET  /api/chat/status      当前是否有回复在进行
     GET  /api/chat/resume      续接正在进行的 SSE 回复（刷新页面后使用）
     GET  /api/events           全局事件推送（分叉完成、日历提醒、自动轮次）
@@ -24,21 +30,26 @@ Web 交互界面 - 提供网页聊天、SSE 流式对话与设置页面
     GET  /api/tasks/detail     单个定时任务及运行历史（?id=）
     GET  /api/blackboard       读取 planner 页面上的小黑板
     GET  /api/llm/config       当前 LLM 配置（不含密钥）
+    GET  /api/rag/config       当前独立的 Embedding 配置（不含密钥）
     GET  /api/rag/status       RAG 索引状态
-    POST /api/chat             非流式聊天（兼容接口）
-    POST /api/chat/stream      SSE 流式聊天 {"message": "..."}
-    POST /api/chat/new         点击朋友名称开启新会话：备份旧会话并重开，等待操作者发送消息
+    GET  /api/rag/documents    知识文档列表（?q=&status=active|deleted|all）
+    GET  /api/rag/document     单篇知识文档（?id=&include_deleted=1）
+    POST /api/chat             非流式聊天（兼容接口，始终主会话）
+    POST /api/chat/stream      SSE 流式聊天 {"message": "..."}（始终主会话）
+    POST /api/chat/new         主动开启新会话（等价于发送 /new）：归档旧主会话、历史层级 +1、重置空白主会话
     POST /api/friend           保存朋友名称与系统提示词 {"name","system_prompt"}
     POST /api/memory/settings  保存记忆设置（小黑板内容长度）
     POST /api/context/conversation  修改 / 删除主线消息 {"updates","deletes"}
     POST /api/calendar/events  新建日历事项
     POST /api/calendar/events/update  修改日历事项
-    POST /api/calendar/events/delete  删除日历事项
+    POST /api/calendar/events/delete  逻辑删除日历事项
+    POST /api/calendar/events/purge   彻底删除一条已逻辑删除的日历事项
     POST /api/calendar/memories/delete  删除日历中的一条记忆（记忆只能在这里删除）
     POST /api/calendar/reminder/ack   用户确认已看到提醒 {"id"}
     POST /api/tasks            新建定时任务
     POST /api/tasks/update     修改定时任务
-    POST /api/tasks/delete     删除定时任务
+    POST /api/tasks/delete     逻辑删除定时任务
+    POST /api/tasks/purge      彻底删除一条已逻辑删除的定时任务
     POST /api/tasks/run        立即执行定时任务
     POST /api/blackboard       保存 / 清空小黑板 {"content": "..."}
     POST /api/llm/models       获取模型列表 {"backend","base_url","api_key"}
@@ -47,6 +58,9 @@ Web 交互界面 - 提供网页聊天、SSE 流式对话与设置页面
     POST /api/rag/config       保存 Embedding / RAG 配置
     POST /api/rag/rebuild      重建知识库索引
     POST /api/rag/add          添加知识文档
+    POST /api/rag/update       修改知识标题或完整正文
+    POST /api/rag/delete       逻辑删除知识文档（保留原文件）
+    POST /api/rag/restore      恢复被逻辑删除的知识文档
     POST /api/rag/search       手动检索知识库
 """
 
@@ -54,6 +68,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import queue
 import sys
 import threading
@@ -63,10 +78,11 @@ import uuid
 import webbrowser
 from datetime import datetime
 from http import HTTPStatus
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, Optional
-from urllib.parse import parse_qs, quote, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
@@ -76,6 +92,11 @@ from code.core.ai_friend import AIFriend  # noqa: E402
 from code.core.attachments import (  # noqa: E402
     MAX_ATTACHMENT_BYTES,
     MAX_ATTACHMENTS_PER_MESSAGE,
+)
+from code.core.auth import (  # noqa: E402
+    AuthConfigError,
+    AuthManager,
+    SESSION_COOKIE_NAME,
 )
 from code.core.cancellation import CancelToken  # noqa: E402
 from code.core.friend_profile import SEND_KEY_OPTIONS  # noqa: E402
@@ -91,18 +112,30 @@ from code.core.logging_utils import (  # noqa: E402
     get_logger,
     preview,
 )
+from code.core.rag_settings import RAGSettingsStore  # noqa: E402
 from code.core.scheduler import TaskScheduler  # noqa: E402
 from code.models.llm_adapter import (  # noqa: E402
     DEFAULT_LMSTUDIO_URL,
     DEFAULT_OLLAMA_URL,
     list_models,
+    load_env_file,
 )
 
 logger = get_logger("web")
 
 TEMPLATE_DIR = PROJECT_ROOT / "code" / "templates"
+STATIC_DIR = PROJECT_ROOT / "code" / "web" / "static"
+SITE_NAV_MARKER = "<!-- @site-nav -->"
+SITE_NAV_TEMPLATE = TEMPLATE_DIR / "_site_nav.html"
+SITE_NAV_ACTIVE = {
+    "chat.html": "chat",
+    "planner.html": "planner",
+    "knowledge.html": "knowledge",
+    "settings.html": "settings",
+}
 MAX_BODY_BYTES = 1024 * 1024       # 1 MB
 MAX_UPLOAD_BODY_BYTES = MAX_ATTACHMENT_BYTES + 64 * 1024
+MAX_LOGIN_BODY_BYTES = 16 * 1024
 MAX_MESSAGE_LENGTH = 4000
 MAX_PROMPT_LENGTH = 20000
 MAX_NAME_LENGTH = 80
@@ -114,19 +147,50 @@ BACKEND_DEFAULTS = {
 
 _friend: Optional[AIFriend] = None
 _friend_lock = threading.Lock()
-_chat_lock = threading.Lock()  # 串行化对话，避免并发写坏会话和日历
+_chat_lock = threading.Lock()  # 主会话写入 / 设置 / 归档的串行锁
 _settings: Optional[LLMSettingsStore] = None
+_rag_settings: Optional[RAGSettingsStore] = None
 _turn_lock = threading.Lock()
 _current_turn: Optional["ChatTurn"] = None
+MAIN_SESSION_ID = "main"
 _scheduler: Optional[TaskScheduler] = None
 _scheduler_lock = threading.Lock()
+# 未给 HTTPServer 注入 auth_manager 时保持原行为（不启用登录）。
+_AUTH_DISABLED = AuthManager(None)
+# 已下线的独立 PWA 入口（旧的主屏幕图标可能仍指向这些地址）。
+_LEGACY_PWA_ENTRY_PATHS = frozenset({
+    "/app", "/app/", "/app/index.html",
+    "/pwa", "/pwa/", "/pwa/index.html",
+})
+
+
+def _safe_next_url(value: Optional[str]) -> str:
+    """只允许登录后跳回本站路径，防止开放重定向。"""
+    if not value or not isinstance(value, str):
+        return "/"
+    if any(ord(ch) < 32 for ch in value):
+        return "/"
+    if not value.startswith("/") or value.startswith("//") or "\\" in value:
+        return "/"
+    parsed = urlparse(value)
+    if parsed.scheme or parsed.netloc:
+        return "/"
+    decoded_path = unquote(parsed.path)
+    if decoded_path.startswith("//") or "\\" in decoded_path:
+        return "/"
+    if any(ord(ch) < 32 for ch in decoded_path):
+        return "/"
+    if decoded_path in ("/login", "/api/auth/login", "/api/auth/logout"):
+        return "/"
+    return value
 
 
 class ChatTurn:
     """一次正在进行的对话轮次；事件缓存起来，供 SSE 重放/续接"""
 
-    def __init__(self, turn_id: str) -> None:
+    def __init__(self, turn_id: str, session_id: str = MAIN_SESSION_ID) -> None:
         self.id = turn_id
+        self.session_id = session_id
         self.events: list[Dict[str, Any]] = []
         self.done = False
         self.condition = threading.Condition()
@@ -137,6 +201,51 @@ class ChatTurn:
 
     def cancel(self) -> None:
         self.cancel_token.cancel()
+
+
+class ChatSession:
+    """一个可独立对话的会话运行时。
+
+    主会话沿用历史全局变量兼容旧接口；额外会话各自持有独立的 AIFriend
+    （不同 main 记录文件）和轮次，因此可以同时生成回复。
+    """
+
+    def __init__(
+        self,
+        session_id: str,
+        friend: Optional[AIFriend],
+        chat_lock: Optional[threading.Lock] = None,
+        primary: bool = False,
+    ) -> None:
+        self.id = session_id
+        self._friend = friend
+        self.primary = primary
+        self.chat_lock = chat_lock or threading.Lock()
+        self.turn_lock = _turn_lock if primary else threading.Lock()
+        self.turn: Optional[ChatTurn] = None
+
+    @property
+    def friend(self) -> AIFriend:
+        if self.primary:
+            return get_friend()
+        assert self._friend is not None
+        return self._friend
+
+    def current_turn(self) -> Optional[ChatTurn]:
+        with self.turn_lock:
+            return _current_turn if self.primary else self.turn
+
+    def is_active(self) -> bool:
+        turn = self.current_turn()
+        return turn is not None and not turn.done
+
+
+_primary_session = ChatSession(
+    MAIN_SESSION_ID,
+    None,
+    chat_lock=_chat_lock,
+    primary=True,
+)
 
 
 class EventBus:
@@ -185,8 +294,9 @@ def _auto_turn(
     friend: AIFriend,
     message: str = "",
     trigger_id: Optional[str] = None,
+    session_id: str = MAIN_SESSION_ID,
 ) -> None:
-    """为后台事件 / 工具结果开一轮自动主线：等当前轮次结束后再开始。
+    """为后台事件 / 工具结果开一轮自动主线：等本会话当前轮次结束后再开始。
 
     ``message`` 为空表示续接：后台事件或工具结果已经在主线历史里，不需要
     再伪造一条 user 消息；保留非空参数仅兼容旧调用和测试。
@@ -195,8 +305,11 @@ def _auto_turn(
     continuation = not text
     deadline = time.monotonic() + AUTO_TURN_MAX_WAIT
     while time.monotonic() < deadline:
-        with _turn_lock:
-            current = _current_turn
+        runtime = _get_session_runtime(session_id)
+        if runtime is None:
+            logger.warning("自动轮次对应的会话已不存在：%s", session_id)
+            return
+        current = runtime.current_turn()
         if current is not None and not current.done:
             with current.condition:
                 current.condition.wait(timeout=0.5)
@@ -209,14 +322,21 @@ def _auto_turn(
             continuation=continuation,
             background_turn=True,
             trigger_id=trigger_id,
+            session_id=runtime.id,
         )
         if turn is not None:
             logger.info(
-                "自动轮次已启动 -> turn=%s continuation=%s",
+                "自动轮次已启动 -> session=%s turn=%s continuation=%s",
+                runtime.id,
                 turn.id,
                 continuation,
             )
-            publish_event({"type": "turn_started", "turn_id": turn.id, "auto": True})
+            publish_event({
+                "type": "turn_started",
+                "turn_id": turn.id,
+                "session_id": runtime.id,
+                "auto": True,
+            })
             return
         # 被用户刚发出的消息抢先了，稍等再试
         time.sleep(0.3)
@@ -224,11 +344,21 @@ def _auto_turn(
     logger.warning("等待当前轮次超时，跳过自动轮次；结果已留在主线历史里")
 
 
-def bind_background_hooks(friend: AIFriend) -> AIFriend:
+def bind_background_hooks(
+    friend: AIFriend,
+    session_id: str = MAIN_SESSION_ID,
+) -> AIFriend:
     """把事件推送与自动轮次入口接到朋友实例上。"""
-    friend.event_sink = publish_event
+    sid = _normalize_session_id(session_id)
+
+    def _publish_for_session(event: Dict[str, Any]) -> None:
+        payload = dict(event)
+        payload.setdefault("session_id", sid)
+        publish_event(payload)
+
+    friend.event_sink = _publish_for_session
     friend.turn_trigger = lambda text, trigger_id=None: _auto_turn(
-        friend, text, trigger_id
+        friend, text, trigger_id, session_id=sid
     )
     return friend
 
@@ -237,6 +367,7 @@ def _run_turn(
     friend: AIFriend,
     message: str,
     turn: ChatTurn,
+    chat_lock: threading.Lock,
     continuation: bool = False,
     background_turn: bool = False,
     trigger_id: Optional[str] = None,
@@ -250,7 +381,7 @@ def _run_turn(
         continuation,
     )
     try:
-        with _chat_lock:
+        with chat_lock:
             for event in friend.stream_message(
                 message,
                 turn_id=turn.id,
@@ -261,6 +392,7 @@ def _run_turn(
                 cancel_event=turn.cancel_token,
             ):
                 current = dict(event)
+                current.setdefault("session_id", turn.session_id)
                 event_type = str(current.get("type") or "")
                 if event_type in ("error", "cancelled", "done"):
                     if turn.user_message_id:
@@ -281,6 +413,7 @@ def _run_turn(
                 "error": f"生成回复失败：{e}",
                 "needs_setup": False,
                 "turn_id": turn.id,
+                "session_id": turn.session_id,
                 "retryable": True,
                 **(
                     {"user_message_id": turn.user_message_id}
@@ -309,26 +442,39 @@ def start_chat_turn(
     trigger_id: Optional[str] = None,
     attachments: Optional[list[Dict[str, Any]]] = None,
     user_message_id: Optional[str] = None,
+    session_id: Optional[str] = None,
 ) -> Optional[ChatTurn]:
-    """启动一轮对话；已有回复在进行时返回 None
+    """在指定会话启动一轮对话；同一会话已有回复在进行时返回 None
 
     ``record_user=False`` 用于后台事件 / 工具结果触发的自动轮次；
     ``continuation=True`` 表示不追加任何 user 消息，直接让主线续接历史里的
     后台事件或工具结果。
     """
     global _current_turn
-    with _turn_lock:
-        if _current_turn is not None and not _current_turn.done:
+    runtime = _get_session_runtime(session_id)
+    if runtime is None:
+        raise KeyError(_normalize_session_id(session_id))
+    with runtime.turn_lock:
+        current = _current_turn if runtime.primary else runtime.turn
+        if current is not None and not current.done:
             return None
-        turn = ChatTurn(uuid.uuid4().hex)
+        turn = ChatTurn(uuid.uuid4().hex, runtime.id)
         turn.user_message_id = user_message_id
-        _current_turn = turn
-        logger.info("创建对话轮次 -> turn=%s chars=%d", turn.id, len(message))
+        if runtime.primary:
+            _current_turn = turn
+        else:
+            runtime.turn = turn
+        logger.info(
+            "创建对话轮次 -> session=%s turn=%s chars=%d",
+            runtime.id,
+            turn.id,
+            len(message),
+        )
 
     # 先把用户消息同步落盘，保证刷新后一定能在历史里看到
     if record_user and not continuation:
         try:
-            with _chat_lock:
+            with runtime.chat_lock:
                 entry = friend.memory.append_message(
                     "user",
                     message,
@@ -346,6 +492,7 @@ def start_chat_turn(
                 friend,
                 message,
                 turn,
+                runtime.chat_lock,
                 continuation,
                 background_turn,
                 trigger_id,
@@ -360,6 +507,7 @@ def start_chat_turn(
                 "error": f"无法启动回复：{e}",
                 "needs_setup": False,
                 "turn_id": turn.id,
+                "session_id": runtime.id,
                 "retryable": True,
                 **(
                     {"user_message_id": turn.user_message_id}
@@ -372,15 +520,20 @@ def start_chat_turn(
     return turn
 
 
-def _current_turn_is_active() -> bool:
-    with _turn_lock:
-        return _current_turn is not None and not _current_turn.done
+def _current_turn_is_active(session_id: Optional[str] = None) -> bool:
+    runtime = _get_session_runtime(session_id)
+    return bool(runtime and runtime.is_active())
 
 
-def cancel_current_turn(wait_timeout: float = 5.0) -> Optional[ChatTurn]:
-    """请求取消当前轮次，并等待它释放对话锁。"""
-    with _turn_lock:
-        turn = _current_turn
+def cancel_current_turn(
+    wait_timeout: float = 5.0,
+    session_id: Optional[str] = None,
+) -> Optional[ChatTurn]:
+    """请求取消指定会话的当前轮次，并等待它释放本会话的对话锁。"""
+    runtime = _get_session_runtime(session_id)
+    if runtime is None:
+        return None
+    turn = runtime.current_turn()
     if turn is None:
         return None
     if not turn.done:
@@ -399,6 +552,16 @@ def get_settings() -> LLMSettingsStore:
     return _settings
 
 
+def get_rag_settings() -> RAGSettingsStore:
+    """获取独立的 Embedding / 知识库配置存储实例。"""
+    global _rag_settings
+    if _rag_settings is None:
+        # 与 LLM 配置同目录的 rag.json；测试替换 LLM 配置路径时也会自动隔离。
+        rag_path = Path(get_settings().config_path).with_name("rag.json")
+        _rag_settings = RAGSettingsStore(str(rag_path))
+    return _rag_settings
+
+
 def get_friend(
     llm_options: Optional[Dict[str, Any]] = None,
 ) -> AIFriend:
@@ -406,7 +569,10 @@ def get_friend(
     global _friend
     with _friend_lock:
         if _friend is None:
-            _friend = bind_background_hooks(AIFriend(**(llm_options or {})))
+            options = dict(llm_options or {})
+            for key, value in get_rag_settings().to_rag_options().items():
+                options.setdefault(key, value)
+            _friend = bind_background_hooks(AIFriend(**options))
     return _friend
 
 
@@ -426,11 +592,103 @@ def get_scheduler(friend: Optional[AIFriend] = None) -> TaskScheduler:
         return _scheduler
 
 
+def _normalize_session_id(session_id: Optional[str]) -> str:
+    """会话 id 规范化：空值表示主会话；其它 id 不再有对应会话。"""
+    text = str(session_id or "").strip()
+    if not text or text in ("main", "default", "current"):
+        return MAIN_SESSION_ID
+    return text
+
+
+def _get_session_runtime(session_id: Optional[str] = None) -> Optional[ChatSession]:
+    """只有一个主会话：其它会话 id 都不存在（旧的并行会话已转为历史归档）。"""
+    if _normalize_session_id(session_id) != MAIN_SESSION_ID:
+        return None
+    return _primary_session
+
+
 class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
     """处理聊天页面的 HTTP 请求"""
 
     server_version = "AIFriend/1.1"
     sys_version = ""
+
+    # ------------------------- 登录认证辅助 -------------------------
+    def _auth_manager(self) -> AuthManager:
+        manager = getattr(self.server, "auth_manager", None)
+        return manager if isinstance(manager, AuthManager) else _AUTH_DISABLED
+
+    def _session_token(self) -> Optional[str]:
+        header_values = self.headers.get_all("Cookie") or []
+        if not header_values:
+            return None
+        jar = SimpleCookie()
+        try:
+            jar.load("; ".join(header_values))
+        except CookieError:
+            return None
+        morsel = jar.get(SESSION_COOKIE_NAME)
+        if morsel is None or not morsel.value:
+            return None
+        return morsel.value
+
+    def _is_authenticated(self) -> bool:
+        auth = self._auth_manager()
+        if not auth.enabled:
+            return True
+        return auth.authenticated_username(self._session_token()) is not None
+
+    def _cookie_should_be_secure(self, auth: AuthManager) -> bool:
+        if auth.force_secure_cookie:
+            return True
+        proto = str(self.headers.get("X-Forwarded-Proto") or "")
+        return proto.split(",", 1)[0].strip().lower() == "https"
+
+    def _build_session_cookie(
+        self,
+        auth: AuthManager,
+        token: str = "",
+        *,
+        expire: bool = False,
+    ) -> str:
+        # Max-Age=0 用于退出登录时立即让浏览器删除 Cookie。
+        parts = [
+            f"{SESSION_COOKIE_NAME}={token}",
+            "Path=/",
+            "HttpOnly",
+            "SameSite=Lax",
+            f"Max-Age={'0' if expire else int(auth.session_ttl)}",
+        ]
+        if self._cookie_should_be_secure(auth):
+            parts.append("Secure")
+        return "; ".join(parts)
+
+    def _redirect(self, location: str, status: int = HTTPStatus.FOUND) -> None:
+        self.send_response(status)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
+    def _send_unauthorized(self) -> None:
+        self._send_json(
+            {
+                "success": False,
+                "error": "未登录或登录已过期",
+                "login_url": "/login",
+            },
+            HTTPStatus.UNAUTHORIZED,
+        )
+
+    @staticmethod
+    def _is_public_get(path: str) -> bool:
+        return path in (
+            "/login",
+            "/api/auth/session",
+            "/auth.js",
+            "/site-nav.css",
+            "/favicon.ico",
+        )
 
     # ------------------------- 响应辅助方法 -------------------------
     def _send_bytes(
@@ -455,9 +713,19 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
         except ConnectionError:
             pass
 
-    def _send_json(self, payload: Any, status: int = 200) -> None:
+    def _send_json(
+        self,
+        payload: Any,
+        status: int = 200,
+        extra_headers: Optional[Dict[str, str]] = None,
+    ) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        self._send_bytes(body, "application/json; charset=utf-8", status)
+        self._send_bytes(
+            body,
+            "application/json; charset=utf-8",
+            status,
+            extra_headers=extra_headers,
+        )
 
     def _send_empty(self, status: int) -> None:
         self.send_response(status)
@@ -509,10 +777,47 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
             raise ValueError("附件上传不完整")
         return raw
 
+    def _drain_request_body(self, max_bytes: int) -> bool:
+        """丢弃本次请求体，避免提前关闭连接时客户端收到 RST 而读不到响应。
+
+        只读取不超过 max_bytes 的 Content-Length 请求体；超过上限时直接关闭连接。
+        """
+        raw_length = self.headers.get("Content-Length")
+        try:
+            length = int(raw_length or 0)
+        except (TypeError, ValueError):
+            self.close_connection = True
+            return False
+        if length <= 0:
+            return True
+        if length > max_bytes:
+            self.close_connection = True
+            return False
+        remaining = length
+        while remaining > 0:
+            chunk = self.rfile.read(min(remaining, 64 * 1024))
+            if not chunk:
+                self.close_connection = True
+                return False
+            remaining -= len(chunk)
+        return True
+
     def _serve_template(self, filename: str) -> None:
         template_path = TEMPLATE_DIR / filename
         try:
-            body = template_path.read_bytes()
+            template = template_path.read_text(encoding="utf-8")
+            if SITE_NAV_MARKER in template:
+                nav = SITE_NAV_TEMPLATE.read_text(encoding="utf-8").strip()
+                active = SITE_NAV_ACTIVE.get(filename, "")
+                if active:
+                    marker = f'data-site-nav="{active}"'
+                    nav = nav.replace(
+                        marker,
+                        f'{marker} aria-current="page"',
+                        1,
+                    )
+                template = template.replace(SITE_NAV_MARKER, nav)
+            body = template.encode("utf-8")
         except OSError as e:
             self._send_bytes(
                 f"无法读取页面模板 {template_path}：{e}".encode("utf-8"),
@@ -521,6 +826,103 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
             )
             return
         self._send_bytes(body, "text/html; charset=utf-8")
+
+    def _serve_static(self, filename: str, content_type: str) -> None:
+        try:
+            body = (STATIC_DIR / filename).read_bytes()
+        except OSError as e:
+            self._send_json(
+                {"success": False, "error": f"无法读取静态资源 {filename}：{e}"},
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+            )
+            return
+        self._send_bytes(body, content_type)
+
+    def _serve_auth_script(self) -> None:
+        self._serve_static("auth.js", "application/javascript; charset=utf-8")
+
+    def _serve_site_nav_style(self) -> None:
+        self._serve_static("site-nav.css", "text/css; charset=utf-8")
+
+    # ------------------------- 登录认证 -------------------------
+    def _handle_auth_login(self) -> None:
+        auth = self._auth_manager()
+        if not auth.enabled:
+            self._send_json(
+                {"success": False, "error": "当前服务未启用登录认证"},
+                HTTPStatus.BAD_REQUEST,
+            )
+            return
+        try:
+            data = self._read_json(max_bytes=MAX_LOGIN_BODY_BYTES)
+        except ValueError as e:
+            self._send_json(
+                {"success": False, "error": str(e)},
+                HTTPStatus.BAD_REQUEST,
+            )
+            return
+
+        username = str(data.get("username") or "").strip()
+        password = data.get("password")
+        if not username or not isinstance(password, str) or not password:
+            self._send_json(
+                {"success": False, "error": "请输入用户名和密码"},
+                HTTPStatus.BAD_REQUEST,
+            )
+            return
+
+        client_key = str(self.client_address[0]) if self.client_address else "_"
+        result = auth.login(username, password, client_key)
+        if result.success and result.token:
+            logger.info("用户登录成功：username=%s client=%s", auth.username, client_key)
+            self._send_json(
+                {
+                    "success": True,
+                    "authenticated": True,
+                    "auth_enabled": True,
+                    "username": auth.username,
+                },
+                extra_headers={
+                    "Set-Cookie": self._build_session_cookie(auth, result.token),
+                },
+            )
+            return
+        if result.retry_after:
+            logger.warning("登录尝试过于频繁：client=%s retry_after=%s", client_key, result.retry_after)
+            self._send_json(
+                {
+                    "success": False,
+                    "error": f"尝试次数过多，请 {result.retry_after} 秒后再试",
+                    "retry_after": result.retry_after,
+                },
+                HTTPStatus.TOO_MANY_REQUESTS,
+                extra_headers={"Retry-After": str(result.retry_after)},
+            )
+            return
+        logger.warning("登录失败：client=%s", client_key)
+        self._send_json(
+            {"success": False, "error": "用户名或密码错误"},
+            HTTPStatus.UNAUTHORIZED,
+        )
+
+    def _handle_auth_logout(self) -> None:
+        self._drain_request_body(MAX_BODY_BYTES)
+        auth = self._auth_manager()
+        token = self._session_token()
+        if auth.enabled:
+            auth.revoke_session(token)
+        payload = {
+            "success": True,
+            "authenticated": not auth.enabled,
+            "auth_enabled": auth.enabled,
+        }
+        extra_headers: Optional[Dict[str, str]] = None
+        if auth.enabled:
+            extra_headers = {
+                "Set-Cookie": self._build_session_cookie(auth, expire=True),
+            }
+            logger.info("用户退出登录：client=%s", self.client_address[0] if self.client_address else "_")
+        self._send_json(payload, extra_headers=extra_headers)
 
     # ------------------------- LLM 设置 -------------------------
     def _parse_backend(self, data: Dict[str, Any]) -> tuple[str, str]:
@@ -775,19 +1177,23 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
             if finished:
                 break
 
-    @staticmethod
-    def _new_conversation_summary(result: Dict[str, Any]) -> str:
-        """生成开启新会话的确认文案"""
-        lines: list[str] = []
-        if result.get("backup"):
-            lines.append(
-                f"🔄 已备份旧对话（{result.get('archived_messages', 0)} 条消息），"
-                "可在左侧「历史会话」中查看。"
-            )
-        else:
-            lines.append("🔄 没有过往对话需要备份。")
-        lines.append("新对话已开始。")
-        return "\n".join(lines)
+    def _request_session_id(self, data: Optional[Dict[str, Any]] = None) -> str:
+        """读取会话 id：POST 用 JSON 字段，GET 用查询参数；缺省为主会话。"""
+        raw = ""
+        if isinstance(data, dict):
+            raw = str(
+                data.get("session_id") or data.get("chat_session_id") or ""
+            ).strip()
+        if not raw:
+            query = parse_qs(urlparse(self.path).query)
+            raw = str(query.get("session_id", [""])[0]).strip()
+        return _normalize_session_id(raw)
+
+    def _send_session_not_found(self, session_id: str) -> None:
+        self._send_json(
+            {"success": False, "error": f"会话不存在：{session_id}"},
+            HTTPStatus.NOT_FOUND,
+        )
 
     def _handle_history_sessions_list(self, parsed) -> None:
         """读取归档文件，返回历史会话摘要列表（从新到旧）。"""
@@ -805,15 +1211,20 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
         })
 
     def _handle_history_session_detail(self, raw_id: str, parsed) -> None:
-        """读取单个归档会话；仅供聊天页只读查看。"""
+        """读取单个归档会话；聊天页只读查看 / 设置页已删除会话查看。"""
         query = parse_qs(parsed.query)
         include_hidden = str(
             query.get("include_hidden", [""])[0]
+        ).strip().lower() in ("1", "true", "yes", "on")
+        include_deleted = str(
+            query.get("include_deleted", [""])[0]
         ).strip().lower() in ("1", "true", "yes", "on")
         try:
             session = get_friend().archive_store.read(
                 unquote(raw_id),
                 include_hidden=include_hidden,
+                include_deleted=include_deleted,
+                allow_live=include_deleted,
             )
         except ValueError as e:
             self._send_json(
@@ -823,107 +1234,82 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
             return
         self._send_json({"success": True, "session": session})
 
-    def _handle_history_session_delete(self, data: Dict[str, Any]) -> None:
-        """删除单个归档会话；不会删除当前会话或提炼记录。"""
+    def _handle_distill_detail(self, raw_ref: str) -> None:
+        """读取一次对话压缩的记录：摘要由哪些原消息压缩而来，以及原消息正文。"""
+        ref = unquote(raw_ref).strip()
+        if not ref:
+            self._send_json(
+                {"success": False, "error": "缺少提炼记录时间"},
+                HTTPStatus.BAD_REQUEST,
+            )
+            return
+        try:
+            record = get_friend().distill_store.read(ref)
+        except ValueError as e:
+            message = str(e)
+            status = (
+                HTTPStatus.NOT_FOUND
+                if ("找不到" in message or "还没有提炼记录" in message)
+                else HTTPStatus.BAD_REQUEST
+            )
+            self._send_json(
+                {"success": False, "error": message},
+                status,
+            )
+            return
+        # 不把服务器上的绝对文件路径发给浏览器。
+        record = dict(record)
+        record.pop("file", None)
+        self._send_json({"success": True, "record": record})
+
+    def _handle_sessions_deleted_list(self) -> None:
+        """设置页「已删除会话」：列出所有已逻辑删除的会话。"""
+        sessions = get_friend().archive_store.list_deleted_sessions()
+        self._send_json({
+            "success": True,
+            "sessions": sessions,
+            "total": len(sessions),
+        })
+
+    def _handle_session_purge(self, data: Dict[str, Any]) -> None:
+        """用户在设置页手动彻底删除一条已逻辑删除的会话。"""
         session_id = str(
             data.get("id") or data.get("session_id") or ""
         ).strip()
         if not session_id:
             self._send_json(
-                {"success": False, "error": "缺少要删除的历史会话 id"},
+                {"success": False, "error": "缺少要彻底删除的会话 id"},
                 HTTPStatus.BAD_REQUEST,
             )
             return
         friend = get_friend()
         try:
-            deleted = friend.archive_store.delete_session(session_id)
+            deleted = friend.conversation_store.hard_delete_session(session_id)
         except ValueError as e:
-            self._send_json(
-                {"success": False, "error": str(e)},
-                HTTPStatus.NOT_FOUND,
+            status = (
+                HTTPStatus.BAD_REQUEST
+                if "只能彻底删除" in str(e)
+                else HTTPStatus.NOT_FOUND
             )
-            return
-        except OSError as e:
-            self._send_json(
-                {"success": False, "error": f"删除历史会话失败：{e}"},
-                HTTPStatus.INTERNAL_SERVER_ERROR,
-            )
+            self._send_json({"success": False, "error": str(e)}, status)
             return
         self._send_json({
             "success": True,
+            "id": session_id,
+            "purged": True,
             "deleted": deleted,
-            "total": len(friend.archive_store.list_sessions()),
-        })
-
-    def _handle_history_session_continue(self, data: Dict[str, Any]) -> None:
-        """把归档历史会话载入当前会话，之后走正常的聊天接口继续对话。"""
-        session_id = str(
-            data.get("id") or data.get("session_id") or ""
-        ).strip()
-        if not session_id:
-            self._send_json(
-                {"success": False, "error": "缺少要继续的历史会话 id"},
-                HTTPStatus.BAD_REQUEST,
-            )
-            return
-        with _turn_lock:
-            busy = _current_turn is not None and not _current_turn.done
-        if busy:
-            self._send_json(
-                {"success": False, "busy": True, "error": "正在回复中，请稍候"},
-                HTTPStatus.CONFLICT,
-            )
-            return
-        friend = get_friend()
-        with _chat_lock:
-            try:
-                result = friend.continue_history_session(session_id)
-            except ValueError as e:
-                self._send_json(
-                    {"success": False, "error": str(e)},
-                    HTTPStatus.NOT_FOUND,
-                )
-                return
-            except Exception as e:
-                traceback.print_exc()
-                self._send_json(
-                    {"success": False, "error": f"继续历史会话失败：{e}"},
-                    HTTPStatus.INTERNAL_SERVER_ERROR,
-                )
-                return
-        self._send_json(result)
-
-    def _handle_chat_new(self) -> None:
-        """开启新会话：备份旧会话后立即重开，不主动发送消息或启动回复。"""
-        with _turn_lock:
-            busy = _current_turn is not None and not _current_turn.done
-        if busy:
-            self._send_json(
-                {"success": False, "busy": True, "error": "正在回复中，请稍候"},
-                HTTPStatus.CONFLICT,
-            )
-            return
-
-        friend = get_friend()
-        with _chat_lock:
-            try:
-                result = friend.new_conversation()
-            except Exception as e:
-                traceback.print_exc()
-                self._send_json(
-                    {"success": False, "error": f"开启新对话失败：{e}"},
-                    HTTPStatus.INTERNAL_SERVER_ERROR,
-                )
-                return
-
-        self._send_json({
-            "success": True,
-            **result,
-            "message": self._new_conversation_summary(result),
+            "total": len(friend.archive_store.list_deleted_sessions()),
         })
 
     def _handle_chat_stream(self, data: Dict[str, Any]) -> None:
         message = str(data.get("message") or "").strip()
+        requested_session = self._request_session_id(data)
+        runtime = _get_session_runtime(requested_session)
+        if runtime is None:
+            self._send_session_not_found(requested_session)
+            return
+        session_id = runtime.id
+        friend = runtime.friend
         raw_attachments = data.get("attachments")
         if raw_attachments is None:
             raw_attachments = data.get("attachment_ids")
@@ -933,7 +1319,6 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                 HTTPStatus.BAD_REQUEST,
             )
             return
-        friend = get_friend()
         try:
             attachments = friend.resolve_attachments(raw_attachments or [])
         except ValueError as e:
@@ -955,8 +1340,13 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if message.lower() == "/new":
+            self._handle_new_conversation_command(friend, session_id)
+            return
+
         logger.info(
-            "收到聊天请求 -> chars=%d attachments=%d",
+            "收到聊天请求 -> session=%s chars=%d attachments=%d",
+            session_id,
             len(message),
             len(attachments),
         )
@@ -973,10 +1363,10 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
-        # 用户在上一条回复进行中直接发送：先停止旧回复，再开始新的一轮（插话）。
-        if _current_turn_is_active():
-            cancel_current_turn(wait_timeout=5.0)
-        if _current_turn_is_active():
+        # 同一会话内插话：先停止主会话正在生成的旧回复。
+        if _current_turn_is_active(session_id):
+            cancel_current_turn(wait_timeout=5.0, session_id=session_id)
+        if _current_turn_is_active(session_id):
             self._send_json(
                 {
                     "success": False,
@@ -987,7 +1377,12 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
-        turn = start_chat_turn(friend, message, attachments=attachments)
+        turn = start_chat_turn(
+            friend,
+            message,
+            attachments=attachments,
+            session_id=session_id,
+        )
         if turn is None:
             self._send_json(
                 {
@@ -1016,9 +1411,103 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
             except ConnectionError:
                 pass
 
+    def _new_conversation_message(self) -> str:
+        return "已开启新会话：旧会话已归档到历史层级 2，所有历史层级 +1。"
+
+    def _perform_new_conversation(self, friend: AIFriend) -> Dict[str, Any]:
+        """在取消旧轮次后归档旧主会话并重置为空白主会话。"""
+        with _chat_lock:
+            result = friend.new_conversation()
+        result["success"] = True
+        result["session_id"] = MAIN_SESSION_ID
+        result["session"] = friend.get_current_session()
+        result["message"] = self._new_conversation_message()
+        return result
+
+    def _handle_new_conversation_command(
+        self,
+        friend: AIFriend,
+        session_id: str = MAIN_SESSION_ID,
+    ) -> None:
+        """``/new`` 命令：轮到旧回复结束（必要时先取消），再开启新会话。"""
+        if _current_turn_is_active(session_id):
+            cancel_current_turn(wait_timeout=5.0, session_id=session_id)
+        if _current_turn_is_active(session_id):
+            self._send_json(
+                {
+                    "success": False,
+                    "busy": True,
+                    "error": "上一轮回复仍在停止中，请稍后再试",
+                },
+                HTTPStatus.CONFLICT,
+            )
+            return
+        try:
+            result = self._perform_new_conversation(friend)
+        except Exception as e:
+            traceback.print_exc()
+            self._send_json(
+                {"success": False, "error": f"开启新会话失败：{e}"},
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+            )
+            return
+        try:
+            self._send_sse_headers()
+            self._write_sse({
+                "type": "done",
+                "response": result["message"],
+                "history_changed": True,
+                "new_conversation": True,
+                "notice": result["message"],
+                "session": result["session"],
+                "session_id": MAIN_SESSION_ID,
+                "context_usage": friend.get_context_usage(),
+                "timestamp": datetime.now().isoformat(),
+                "level": result.get("level", 1),
+                "history_level": result.get("history_level", 2),
+                "archived_session_id": result.get("archived_session_id"),
+                "archived_messages": result.get("archived_messages", 0),
+            })
+        except ConnectionError:
+            pass
+
+    def _handle_chat_new(self, data: Optional[Dict[str, Any]] = None) -> None:
+        """``POST /api/chat/new``：显式执行与 ``/new`` 命令相同的动作。"""
+        data = data or {}
+        requested_session = self._request_session_id(data)
+        runtime = _get_session_runtime(requested_session)
+        if runtime is None:
+            self._send_session_not_found(requested_session)
+            return
+        friend = runtime.friend
+        if _current_turn_is_active(runtime.id):
+            cancel_current_turn(wait_timeout=5.0, session_id=runtime.id)
+        if _current_turn_is_active(runtime.id):
+            self._send_json(
+                {"success": False, "busy": True, "error": "上一轮回复仍在停止中，请稍后再试"},
+                HTTPStatus.CONFLICT,
+            )
+            return
+        try:
+            result = self._perform_new_conversation(friend)
+        except Exception as e:
+            traceback.print_exc()
+            self._send_json(
+                {"success": False, "error": f"开启新会话失败：{e}"},
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+            )
+            return
+        self._send_json(result)
+
     def _handle_chat_retry(self, data: Dict[str, Any]) -> None:
         """LLM 没有回应时重试最后一条用户消息（不会重复写入用户消息）。"""
-        friend = get_friend()
+        requested_session = self._request_session_id(data)
+        runtime = _get_session_runtime(requested_session)
+        if runtime is None:
+            self._send_session_not_found(requested_session)
+            return
+        session_id = runtime.id
+        friend = runtime.friend
         if friend.llm_adapter is None:
             self._send_json(
                 {
@@ -1029,7 +1518,7 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                 HTTPStatus.SERVICE_UNAVAILABLE,
             )
             return
-        if _current_turn_is_active():
+        if _current_turn_is_active(session_id):
             self._send_json(
                 {"success": False, "busy": True, "error": "正在回复中，请稍候"},
                 HTTPStatus.CONFLICT,
@@ -1077,6 +1566,7 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
             record_user=False,
             continuation=True,
             user_message_id=last_id,
+            session_id=session_id,
         )
         if turn is None:
             self._send_json(
@@ -1106,18 +1596,24 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
             except ConnectionError:
                 pass
 
-    def _handle_chat_stop(self) -> None:
-        """停止当前正在生成的回复。"""
-        turn = cancel_current_turn(wait_timeout=5.0)
+    def _handle_chat_stop(self, data: Optional[Dict[str, Any]] = None) -> None:
+        """停止指定会话正在生成的回复，不影响其它会话。"""
+        requested_session = self._request_session_id(data)
+        turn = cancel_current_turn(
+            wait_timeout=5.0,
+            session_id=requested_session,
+        )
         if turn is None:
             self._send_json({
                 "success": True,
                 "stopped": False,
                 "active": False,
+                "session_id": requested_session,
             })
             return
         self._send_json({
             "success": True,
+            "session_id": requested_session,
             "stopped": bool(turn.cancelled),
             "turn_id": turn.id,
             "active": not turn.done,
@@ -1125,8 +1621,12 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
         })
 
     def _handle_chat_resume(self) -> None:
-        with _turn_lock:
-            turn = _current_turn
+        requested_session = self._request_session_id()
+        runtime = _get_session_runtime(requested_session)
+        if runtime is None:
+            self._send_session_not_found(requested_session)
+            return
+        turn = runtime.current_turn()
         if turn is None:
             self._send_json(
                 {"success": False, "error": "没有正在进行的回复"},
@@ -1141,14 +1641,19 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
             pass
 
     def _handle_chat_status(self) -> None:
-        with _turn_lock:
-            turn = _current_turn
+        requested_session = self._request_session_id()
+        runtime = _get_session_runtime(requested_session)
+        if runtime is None:
+            self._send_session_not_found(requested_session)
+            return
+        turn = runtime.current_turn()
+        friend = runtime.friend
         active = bool(turn and not turn.done)
         retryable = False
         last_user_message_id = None
         if not active:
             try:
-                history = get_friend().memory.get_visible_history(0)
+                history = friend.memory.get_visible_history(0)
                 last = history[-1] if history else None
                 if (
                     last
@@ -1161,6 +1666,7 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                 traceback.print_exc()
         self._send_json({
             "success": True,
+            "session_id": runtime.id,
             "active": active,
             "turn_id": turn.id if turn else None,
             "done": bool(turn and turn.done),
@@ -1202,45 +1708,100 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
         status = friend.get_rag_status()
         status["rag_enabled"] = friend.rag_enabled
         status["embedding_model"] = friend.embedding_model
+        status["embedding_base_url"] = friend.embedding_base_url
+        status["embedding_api_key_set"] = bool(friend.embedding_api_key)
         return status
 
+    @staticmethod
+    def _rag_error_text(error: Exception) -> str:
+        if isinstance(error, KeyError) and error.args:
+            return str(error.args[0])
+        return str(error)
+
+    def _rag_mutation_payload(self, status: Dict[str, Any]) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {
+            "success": True,
+            "status": status,
+            "document": status.get("document"),
+        }
+        error = str(status.get("last_error") or "")
+        if error:
+            payload["warning"] = f"文档操作已完成，但向量索引更新失败：{error}"
+        return payload
+
     def _handle_rag_config(self, data: Dict[str, Any]) -> None:
-        settings = get_settings()
-        if not settings.data:
+        store = get_rag_settings()
+        stored = store.data
+        if "base_url" in data or "embedding_base_url" in data:
+            raw_base_url = (
+                data.get("base_url")
+                if "base_url" in data
+                else data.get("embedding_base_url")
+            )
+            base_url = str(raw_base_url or "").strip().rstrip("/")
+        else:
+            base_url = str(stored.get("base_url") or "").strip().rstrip("/")
+        if "embedding_model" in data:
+            embedding_model = str(data.get("embedding_model") or "").strip()
+        else:
+            embedding_model = str(stored.get("embedding_model") or "").strip()
+        if "rag_enabled" in data:
+            rag_enabled = coerce_bool(data.get("rag_enabled"), False)
+        else:
+            rag_enabled = bool(stored.get("rag_enabled", False))
+        if rag_enabled and not base_url:
             self._send_json(
-                {"success": False, "error": "请先保存 LLM 后端配置"},
+                {
+                    "success": False,
+                    "error": "启用知识库前请填写独立的 Embedding 接口地址（不会复用 LLM 后端地址）",
+                },
                 HTTPStatus.BAD_REQUEST,
             )
             return
-
-        embedding_model = str(data.get("embedding_model") or "").strip()
-        rag_enabled = bool(data.get("rag_enabled"))
         if rag_enabled and not embedding_model:
             self._send_json(
-                {"success": False, "error": "启用 RAG 需要填写 Embedding 模型"},
+                {"success": False, "error": "启用知识库前请填写 Embedding 模型"},
                 HTTPStatus.BAD_REQUEST,
             )
             return
 
+        same_target = (
+            str(stored.get("base_url") or "").rstrip("/") == base_url
+        )
+        request_api_key = str(data.get("api_key") or "").strip()
+        if data.get("clear_api_key"):
+            api_key = ""
+        elif request_api_key:
+            api_key = request_api_key
+        elif same_target:
+            api_key = str(stored.get("api_key") or "")
+        else:
+            api_key = ""
+
         try:
-            settings.save_embedding(embedding_model, rag_enabled)
+            store.save(base_url, embedding_model, rag_enabled, api_key)
         except (OSError, ValueError) as e:
             self._send_json(
                 {"success": False, "error": f"保存 RAG 配置失败：{e}"},
-                HTTPStatus.INTERNAL_SERVER_ERROR,
+                HTTPStatus.BAD_REQUEST if isinstance(e, ValueError) else HTTPStatus.INTERNAL_SERVER_ERROR,
             )
             return
 
         friend = get_friend()
         logger.info(
-            "保存 RAG 配置 -> embedding=%s enabled=%s",
+            "保存 RAG 配置 -> embedding=%s base_url=%s enabled=%s",
             embedding_model or "-",
+            base_url or "-",
             rag_enabled,
         )
         with _chat_lock:
-            friend.configure_rag(embedding_model, rag_enabled)
+            friend.configure_rag(embedding_model, rag_enabled, base_url, api_key)
 
-        self._send_json({"success": True, "status": self._rag_status_payload()})
+        self._send_json({
+            "success": True,
+            "status": self._rag_status_payload(),
+            "config": store.public(),
+        })
 
     def _handle_rag_rebuild(self) -> None:
         friend = get_friend()
@@ -1278,15 +1839,183 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
-        error = status.get("last_error", "")
-        self._send_json(
-            {
-                "success": not error,
-                "status": self._rag_status_payload(),
-                "error": error,
-            },
-            HTTPStatus.OK if not error else HTTPStatus.BAD_REQUEST,
+        self._send_json(self._rag_mutation_payload(status))
+
+    def _handle_rag_list(self, parsed: Any) -> None:
+        query = parse_qs(parsed.query)
+        keyword = str((query.get("q") or [""])[0] or "").strip()[:200]
+        state = str((query.get("status") or ["active"])[0] or "active").strip().lower()
+        include_flag = str((query.get("include_deleted") or [""])[0] or "").strip().lower()
+        if include_flag in ("1", "true", "yes", "on") and state == "active":
+            state = "all"
+        if state not in ("active", "deleted", "all"):
+            self._send_json(
+                {"success": False, "error": "status 必须是 active、deleted 或 all"},
+                HTTPStatus.BAD_REQUEST,
+            )
+            return
+        friend = get_friend()
+        documents = friend.list_knowledge(
+            keyword,
+            include_deleted=state in ("deleted", "all"),
         )
+        if state == "deleted":
+            documents = [item for item in documents if item.get("deleted")]
+        self._send_json({
+            "success": True,
+            "documents": documents,
+            "total": len(documents),
+            "status": self._rag_status_payload(),
+        })
+
+    def _handle_rag_document_get(self, parsed: Any) -> None:
+        query = parse_qs(parsed.query)
+        doc_id = str((query.get("id") or [""])[0] or "").strip()
+        include_flag = str((query.get("include_deleted") or [""])[0] or "").strip().lower()
+        include_deleted = include_flag in ("1", "true", "yes", "on")
+        if not doc_id:
+            self._send_json(
+                {"success": False, "error": "缺少文档 id"},
+                HTTPStatus.BAD_REQUEST,
+            )
+            return
+        friend = get_friend()
+        try:
+            document = friend.get_knowledge(doc_id, include_deleted=include_deleted)
+        except KeyError as e:
+            self._send_json(
+                {"success": False, "error": self._rag_error_text(e)},
+                HTTPStatus.NOT_FOUND,
+            )
+            return
+        except (ValueError, FileNotFoundError) as e:
+            self._send_json(
+                {"success": False, "error": self._rag_error_text(e)},
+                HTTPStatus.NOT_FOUND if isinstance(e, FileNotFoundError) else HTTPStatus.BAD_REQUEST,
+            )
+            return
+        self._send_json({
+            "success": True,
+            "document": document,
+            "status": self._rag_status_payload(),
+        })
+
+    def _handle_rag_update(self, data: Dict[str, Any]) -> None:
+        doc_id = str(data.get("id") or "").strip()
+        if not doc_id:
+            self._send_json(
+                {"success": False, "error": "缺少文档 id"},
+                HTTPStatus.BAD_REQUEST,
+            )
+            return
+        if "title" not in data and "content" not in data:
+            self._send_json(
+                {"success": False, "error": "至少需要提供 title 或 content"},
+                HTTPStatus.BAD_REQUEST,
+            )
+            return
+        title = data.get("title") if "title" in data else None
+        content = data.get("content") if "content" in data else None
+        friend = get_friend()
+        try:
+            with _chat_lock:
+                status = friend.update_knowledge(
+                    doc_id,
+                    title=None if title is None else str(title),
+                    content=None if content is None else str(content),
+                )
+        except KeyError as e:
+            self._send_json(
+                {"success": False, "error": self._rag_error_text(e)},
+                HTTPStatus.NOT_FOUND,
+            )
+            return
+        except FileNotFoundError as e:
+            self._send_json(
+                {"success": False, "error": self._rag_error_text(e)},
+                HTTPStatus.NOT_FOUND,
+            )
+            return
+        except ValueError as e:
+            self._send_json(
+                {"success": False, "error": self._rag_error_text(e)},
+                HTTPStatus.BAD_REQUEST,
+            )
+            return
+        except OSError as e:
+            self._send_json(
+                {"success": False, "error": f"修改知识失败：{e}"},
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+            )
+            return
+        self._send_json(self._rag_mutation_payload(status))
+
+    def _handle_rag_delete(self, data: Dict[str, Any]) -> None:
+        doc_id = str(data.get("id") or "").strip()
+        if not doc_id:
+            self._send_json(
+                {"success": False, "error": "缺少文档 id"},
+                HTTPStatus.BAD_REQUEST,
+            )
+            return
+        friend = get_friend()
+        try:
+            with _chat_lock:
+                status = friend.delete_knowledge(doc_id)
+        except KeyError as e:
+            self._send_json(
+                {"success": False, "error": self._rag_error_text(e)},
+                HTTPStatus.NOT_FOUND,
+            )
+            return
+        except ValueError as e:
+            self._send_json(
+                {"success": False, "error": self._rag_error_text(e)},
+                HTTPStatus.BAD_REQUEST,
+            )
+            return
+        except OSError as e:
+            self._send_json(
+                {"success": False, "error": f"逻辑删除知识失败：{e}"},
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+            )
+            return
+        payload = self._rag_mutation_payload(status)
+        payload["logical_delete"] = True
+        payload["already_deleted"] = bool(status.get("already_deleted"))
+        self._send_json(payload)
+
+    def _handle_rag_restore(self, data: Dict[str, Any]) -> None:
+        doc_id = str(data.get("id") or "").strip()
+        if not doc_id:
+            self._send_json(
+                {"success": False, "error": "缺少文档 id"},
+                HTTPStatus.BAD_REQUEST,
+            )
+            return
+        friend = get_friend()
+        try:
+            with _chat_lock:
+                status = friend.restore_knowledge(doc_id)
+        except KeyError as e:
+            self._send_json(
+                {"success": False, "error": self._rag_error_text(e)},
+                HTTPStatus.NOT_FOUND,
+            )
+            return
+        except FileNotFoundError as e:
+            self._send_json(
+                {"success": False, "error": self._rag_error_text(e)},
+                HTTPStatus.NOT_FOUND,
+            )
+            return
+        except (ValueError, OSError) as e:
+            self._send_json(
+                {"success": False, "error": f"恢复知识失败：{self._rag_error_text(e)}"},
+                HTTPStatus.BAD_REQUEST if isinstance(e, ValueError) else HTTPStatus.INTERNAL_SERVER_ERROR,
+            )
+            return
+        self._send_json(self._rag_mutation_payload(status))
 
     def _handle_rag_search(self, data: Dict[str, Any]) -> None:
         query = str(data.get("query") or "").strip()
@@ -1301,7 +2030,24 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
         except (TypeError, ValueError):
             top_k = 3
         friend = get_friend()
+        if not friend.rag.enabled:
+            self._send_json({
+                "success": False,
+                "error": "向量检索未启用，请先在设置页配置独立的 Embedding 接口、模型并启用知识库",
+                "results": [],
+                "status": self._rag_status_payload(),
+            }, HTTPStatus.BAD_REQUEST)
+            return
         results = friend.rag.search(query, top_k=max(1, min(top_k, 10)))
+        error = str(friend.rag.last_error or "")
+        if error and not results:
+            self._send_json({
+                "success": False,
+                "error": error,
+                "results": [],
+                "status": self._rag_status_payload(),
+            }, HTTPStatus.BAD_REQUEST)
+            return
         self._send_json({
             "success": True,
             "results": results,
@@ -1419,7 +2165,12 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
 
     # ------------------------- 上下文情况 -------------------------
     def _handle_context_detail(self, key: str) -> None:
-        friend = get_friend()
+        requested_session = self._request_session_id()
+        runtime = _get_session_runtime(requested_session)
+        if runtime is None:
+            self._send_session_not_found(requested_session)
+            return
+        friend = runtime.friend
         try:
             if key == "system":
                 detail = friend.get_system_block_detail()
@@ -1440,7 +2191,12 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
-        self._send_json({"success": True, "key": key, "detail": detail})
+        self._send_json({
+            "success": True,
+            "session_id": runtime.id,
+            "key": key,
+            "detail": detail,
+        })
 
     def _send_context_saved(
         self,
@@ -1459,12 +2215,16 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
             payload.update(extra)
         self._send_json(payload)
 
-    def _context_busy(self) -> bool:
-        with _turn_lock:
-            return _current_turn is not None and not _current_turn.done
+    def _context_busy(self, session_id: Optional[str] = None) -> bool:
+        return _current_turn_is_active(session_id)
 
     def _handle_context_conversation_save(self, data: Dict[str, Any]) -> None:
-        if self._context_busy():
+        requested_session = self._request_session_id(data)
+        runtime = _get_session_runtime(requested_session)
+        if runtime is None:
+            self._send_session_not_found(requested_session)
+            return
+        if self._context_busy(runtime.id):
             self._send_json(
                 {"success": False, "busy": True, "error": "正在回复中，请稍候"},
                 HTTPStatus.CONFLICT,
@@ -1490,8 +2250,8 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
-        friend = get_friend()
-        with _chat_lock:
+        friend = runtime.friend
+        with runtime.chat_lock:
             try:
                 result = friend.update_conversation(updates, deletes)
             except (OSError, ValueError) as e:
@@ -1584,10 +2344,13 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                 HTTPStatus.BAD_REQUEST,
             )
             return
+        deleted_events = friend.calendar.deleted_events()
         self._send_json({
             "success": True,
             "events": events,
             "memories": memories,
+            "deleted_events": deleted_events,
+            "deleted_count": len(deleted_events),
             "status": friend.calendar.status(),
         })
 
@@ -1670,6 +2433,33 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
         self._send_json({
             "success": True,
             "id": result.get("id", event_id),
+            "logical_delete": True,
+            "deleted_at": result.get("deleted_at", ""),
+            "status": friend.calendar.status(),
+        })
+
+    def _handle_calendar_purge(self, data: Dict[str, Any]) -> None:
+        """页面上手动彻底删除一条已逻辑删除的日历事项。"""
+        event_id = str(data.get("id") or "").strip()
+        if not event_id:
+            self._send_json(
+                {"success": False, "error": "缺少事项 ID"},
+                HTTPStatus.BAD_REQUEST,
+            )
+            return
+        friend = get_friend()
+        try:
+            result = friend.calendar.purge_event(event_id)
+        except (OSError, ValueError) as e:
+            self._send_json(
+                {"success": False, "error": f"彻底删除日历事项失败：{e}"},
+                HTTPStatus.BAD_REQUEST,
+            )
+            return
+        self._send_json({
+            "success": True,
+            "id": result.get("id", event_id),
+            "purged": True,
             "status": friend.calendar.status(),
         })
 
@@ -1727,6 +2517,9 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
     def _task_payload(self, friend: AIFriend) -> Dict[str, Any]:
         return {
             "tasks": friend.scheduled_tasks.list_tasks(include_runs=False),
+            "deleted_tasks": friend.scheduled_tasks.list_deleted_tasks(
+                include_runs=False
+            ),
             "status": friend.scheduled_tasks.status(),
             "scheduler": get_scheduler(friend).status(),
         }
@@ -1835,6 +2628,32 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
             return
         payload = self._task_payload(friend)
         payload.update({"success": True, "id": task_id})
+        self._send_json(payload)
+
+    def _handle_task_purge(self, data: Dict[str, Any]) -> None:
+        """页面上手动彻底删除一条已逻辑删除的定时任务。"""
+        task_id = str(data.get("id") or "").strip()
+        if not task_id:
+            self._send_json(
+                {"success": False, "error": "缺少任务 ID"},
+                HTTPStatus.BAD_REQUEST,
+            )
+            return
+        friend = get_friend()
+        try:
+            result = friend.scheduled_tasks.purge_task(task_id)
+        except (OSError, ValueError) as e:
+            self._send_json(
+                {"success": False, "error": f"彻底删除定时任务失败：{e}"},
+                HTTPStatus.BAD_REQUEST,
+            )
+            return
+        payload = self._task_payload(friend)
+        payload.update({
+            "success": True,
+            "id": result.get("id", task_id),
+            "purged": True,
+        })
         self._send_json(payload)
 
     def _handle_task_run(self, data: Dict[str, Any]) -> None:
@@ -2009,18 +2828,61 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         path = parsed.path
+        auth = self._auth_manager()
+
+        # 独立 PWA 入口已下线；手机上旧版「添加到主屏幕」的图标仍会打开
+        # /app/（或 /pwa/）。统一跳回主站，避免登录后落到 404「未找到接口」。
+        if path in _LEGACY_PWA_ENTRY_PATHS:
+            self._redirect("/")
+            return
+
+        if (
+            auth.enabled
+            and not self._is_public_get(path)
+            and not self._is_authenticated()
+        ):
+            if path.startswith("/api/"):
+                self._send_unauthorized()
+            else:
+                self._redirect(f"/login?{urlencode({'next': self.path})}")
+            return
 
         try:
-            if path in ("/", "/index.html"):
+            if path == "/login":
+                if not auth.enabled:
+                    self._redirect("/")
+                    return
+                next_url = _safe_next_url(
+                    parse_qs(parsed.query).get("next", [""])[0]
+                )
+                if self._is_authenticated():
+                    self._redirect(next_url)
+                    return
+                self._serve_template("login.html")
+            elif path == "/auth.js":
+                self._serve_auth_script()
+            elif path == "/site-nav.css":
+                self._serve_site_nav_style()
+            elif path == "/api/auth/session":
+                self._send_json({
+                    "success": True,
+                    **auth.session_payload(self._session_token()),
+                })
+            elif path in ("/", "/index.html"):
+                # 每次打开聊天页都确认唯一的主会话存在：只有第一次（或旧主会话
+                # 已被删除）时才会新建 main，之后始终复用同一条主会话。
+                get_friend().memory.ensure_main_session_loaded()
                 self._serve_template("chat.html")
             elif path.startswith("/api/attachments/"):
                 self._handle_attachment_get(path.rsplit("/", 1)[-1])
             elif path.startswith("/api/uploads/"):
                 self._handle_attachment_get(path.rsplit("/", 1)[-1])
-            elif path == "/settings":
+            elif path in ("/settings", "/settings/deleted-sessions"):
                 self._serve_template("settings.html")
             elif path == "/planner":
                 self._serve_template("planner.html")
+            elif path == "/knowledge":
+                self._serve_template("knowledge.html")
             elif path == "/favicon.ico":
                 self._send_empty(HTTPStatus.NO_CONTENT)
             elif path == "/api/health":
@@ -2051,7 +2913,18 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({
                     "success": True,
                     "status": self._rag_status_payload(),
+                    "config": get_rag_settings().public(),
                 })
+            elif path == "/api/rag/config":
+                self._send_json({
+                    "success": True,
+                    "config": get_rag_settings().public(),
+                    "status": self._rag_status_payload(),
+                })
+            elif path == "/api/rag/documents":
+                self._handle_rag_list(parsed)
+            elif path == "/api/rag/document":
+                self._handle_rag_document_get(parsed)
             elif path == "/api/mcp/config":
                 self._send_json({
                     "success": True,
@@ -2070,9 +2943,15 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                 friend = get_friend()
                 self._send_json({"success": True, **friend.get_memory_settings()})
             elif path == "/api/context/usage":
+                requested_session = self._request_session_id()
+                runtime = _get_session_runtime(requested_session)
+                if runtime is None:
+                    self._send_session_not_found(requested_session)
+                    return
                 self._send_json({
                     "success": True,
-                    "context": get_friend().get_context_usage(),
+                    "session_id": runtime.id,
+                    "context": runtime.friend.get_context_usage(),
                 })
             elif path == "/api/context/detail":
                 query = parse_qs(parsed.query)
@@ -2092,6 +2971,8 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                 self._handle_chat_status()
             elif path == "/api/chat/resume":
                 self._handle_chat_resume()
+            elif path == "/api/sessions/deleted":
+                self._handle_sessions_deleted_list()
             elif path == "/api/events":
                 self._handle_events()
             elif path == "/api/history/sessions":
@@ -2101,6 +2982,8 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                     path[len("/api/history/sessions/"):],
                     parsed,
                 )
+            elif path.startswith("/api/distill/"):
+                self._handle_distill_detail(path[len("/api/distill/"):])
             elif path == "/api/history":
                 query = parse_qs(parsed.query)
                 try:
@@ -2111,7 +2994,12 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                 include_hidden = str(
                     query.get("include_hidden", [""])[0]
                 ).strip().lower() in ("1", "true", "yes", "on")
-                friend = get_friend()
+                requested_session = self._request_session_id()
+                runtime = _get_session_runtime(requested_session)
+                if runtime is None:
+                    self._send_session_not_found(requested_session)
+                    return
+                friend = runtime.friend
                 history = friend.memory.get_visible_history(
                     limit,
                     include_hidden=include_hidden,
@@ -2127,6 +3015,7 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                         )
                 self._send_json({
                     "success": True,
+                    "session_id": runtime.id,
                     "history": history,
                     "session": friend.get_current_session(),
                 })
@@ -2149,6 +3038,19 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         path = parsed.path
+        auth = self._auth_manager()
+
+        # 登录/退出是公开接口；其余所有 POST（包括附件上传）都必须先登录。
+        if path == "/api/auth/login":
+            self._handle_auth_login()
+            return
+        if path == "/api/auth/logout":
+            self._handle_auth_logout()
+            return
+        if auth.enabled and not self._is_authenticated():
+            self._drain_request_body(MAX_BODY_BYTES)
+            self._send_unauthorized()
+            return
 
         if path in ("/api/attachments", "/api/attachments/upload"):
             self._handle_attachment_upload(parsed)
@@ -2163,16 +3065,12 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if path in ("/api/sessions/purge", "/api/history/sessions/purge"):
+            self._handle_session_purge(data)
+            return
+
         if path == "/api/chat/new":
-            self._handle_chat_new()
-            return
-
-        if path == "/api/history/sessions/delete":
-            self._handle_history_session_delete(data)
-            return
-
-        if path == "/api/history/sessions/continue":
-            self._handle_history_session_continue(data)
+            self._handle_chat_new(data)
             return
 
         if path == "/api/chat/stream":
@@ -2184,7 +3082,7 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/chat/stop":
-            self._handle_chat_stop()
+            self._handle_chat_stop(data)
             return
 
         if path == "/api/chat":
@@ -2202,7 +3100,41 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                 )
                 return
 
-            friend = get_friend()
+            if message.lower() == "/new":
+                requested_session = self._request_session_id(data)
+                runtime = _get_session_runtime(requested_session)
+                if runtime is None:
+                    self._send_session_not_found(requested_session)
+                    return
+                if _current_turn_is_active(runtime.id):
+                    self._send_json(
+                        {"success": False, "busy": True, "error": "正在回复中，请稍候"},
+                        HTTPStatus.CONFLICT,
+                    )
+                    return
+                try:
+                    result = self._perform_new_conversation(runtime.friend)
+                except Exception as e:
+                    traceback.print_exc()
+                    self._send_json(
+                        {"success": False, "error": f"开启新会话失败：{e}"},
+                        HTTPStatus.INTERNAL_SERVER_ERROR,
+                    )
+                    return
+                result["response"] = result["message"]
+                result["history_changed"] = True
+                result["new_conversation"] = True
+                result["timestamp"] = datetime.now().isoformat()
+                self._send_json(result)
+                return
+
+            requested_session = self._request_session_id(data)
+            runtime = _get_session_runtime(requested_session)
+            if runtime is None:
+                self._send_session_not_found(requested_session)
+                return
+            session_id = runtime.id
+            friend = runtime.friend
             if friend.llm_adapter is None:
                 self._send_json(
                     {
@@ -2214,34 +3146,59 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                 )
                 return
 
-            with _turn_lock:
-                busy = _current_turn is not None and not _current_turn.done
-            if busy:
+            if _current_turn_is_active(session_id):
                 self._send_json(
                     {"success": False, "busy": True, "error": "正在回复中，请稍候"},
                     HTTPStatus.CONFLICT,
                 )
                 return
 
-            try:
-                with _chat_lock:
-                    result = friend.handle_message(message)
-            except RuntimeError as e:
-                print(f"生成回复失败：{e}")
+            turn = start_chat_turn(
+                friend,
+                message,
+                session_id=session_id,
+            )
+            if turn is None:
                 self._send_json(
-                    {"success": False, "error": str(e)},
+                    {"success": False, "busy": True, "error": "正在回复中，请稍候"},
+                    HTTPStatus.CONFLICT,
+                )
+                return
+            with turn.condition:
+                turn.condition.wait_for(lambda: turn.done, timeout=600.0)
+            done_event = next(
+                (event for event in reversed(turn.events) if event.get("type") == "done"),
+                None,
+            )
+            error_event = next(
+                (event for event in reversed(turn.events) if event.get("type") == "error"),
+                None,
+            )
+            if error_event is not None and done_event is None:
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": f"生成回复失败：{error_event.get('error') or '模型调用失败'}",
+                    },
                     HTTPStatus.BAD_GATEWAY,
                 )
                 return
-            except Exception as e:
-                traceback.print_exc()
+            if done_event is None:
                 self._send_json(
-                    {"success": False, "error": f"生成回复失败：{e}"},
-                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    {"success": False, "error": "生成回复失败：模型未返回有效回复"},
+                    HTTPStatus.BAD_GATEWAY,
                 )
                 return
-
-            self._send_json({"success": True, **result})
+            result = {
+                key: value
+                for key, value in done_event.items()
+                if key != "type"
+            }
+            self._send_json({
+                "success": True,
+                "session_id": session_id,
+                **result,
+            })
             return
 
         if path == "/api/friend":
@@ -2272,6 +3229,10 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
             self._handle_calendar_delete(data)
             return
 
+        if path == "/api/calendar/events/purge":
+            self._handle_calendar_purge(data)
+            return
+
         if path == "/api/calendar/memories/delete":
             self._handle_calendar_memory_delete(data)
             return
@@ -2290,6 +3251,10 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/tasks/delete":
             self._handle_task_delete(data)
+            return
+
+        if path == "/api/tasks/purge":
+            self._handle_task_purge(data)
             return
 
         if path == "/api/tasks/run":
@@ -2324,6 +3289,18 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
             self._handle_rag_add(data)
             return
 
+        if path == "/api/rag/update":
+            self._handle_rag_update(data)
+            return
+
+        if path == "/api/rag/delete":
+            self._handle_rag_delete(data)
+            return
+
+        if path == "/api/rag/restore":
+            self._handle_rag_restore(data)
+            return
+
         if path == "/api/rag/search":
             self._handle_rag_search(data)
             return
@@ -2354,9 +3331,22 @@ def run_server(
     port: int = 5000,
     open_browser: bool = False,
     llm_options: Optional[Dict[str, Any]] = None,
+    auth_manager: Optional[AuthManager] = None,
 ) -> None:
     """运行 Web 服务器"""
+    load_env_file(include_auth=True)
     configure_logging()
+    if auth_manager is None:
+        try:
+            auth_manager = AuthManager.from_env()
+        except AuthConfigError as exc:
+            logger.error("登录配置无效：%s", exc)
+            print(f"登录配置无效：{exc}")
+            raise SystemExit(1) from exc
+    # 登录口令/哈希只需要在启动时进入内存中的 AuthManager；
+    # 从进程环境移除，避免工作空间命令或 MCP stdio 子进程继承到这些密钥。
+    for auth_env_name in ("AIFRIEND_PASSWORD", "AIFRIEND_PASSWORD_HASH"):
+        os.environ.pop(auth_env_name, None)
     settings = get_settings()
     if llm_options is None:
         llm_options = settings.to_llm_options()
@@ -2373,15 +3363,21 @@ def run_server(
     print(f"  聊天地址  : {url}")
     print(f"  设置页面  : {url}/settings")
     print(f"  日历页面  : {url}/planner")
+    print(f"  知识库    : {url}/knowledge")
+    if auth_manager.enabled:
+        print(f"  登录      : 已启用（用户名：{auth_manager.username}）")
+    else:
+        print("  登录      : 未启用（可设置 AIFRIEND_PASSWORD_HASH 开启）")
     print(f"  定时任务  : 调度器已启动（每 {scheduler.check_interval:.0f} 秒检查）")
     window = friend.get_cached_context_window()
     print(f"  朋友名称  : {friend.friend_name}")
     print(f"  上下文窗口: {window if window else '首次请求时从后端获取'}")
     print(f"  分叉      : 只有主线可以触发支线")
     print(f"  工作空间  : {friend.workspace.root}")
-    print(f"  记忆日历  : {friend.calendar.storage_dir}")
+    print(f"  SQLite 数据库: {friend.db_path}")
     print(f"  朋友资料  : {friend.profile.profile_path}")
     print(f"  LLM 配置  : {settings.config_path}")
+    print(f"  RAG 配置  : {get_rag_settings().config_path}")
     if friend.llm_adapter:
         info = friend.llm_adapter.get_model_info()
         print(f"  模型适配器: {info.get('type')}（{info.get('model_path')}）")
@@ -2389,17 +3385,21 @@ def run_server(
         print("  模型适配器: 未配置")
         print("  提示      : 请打开设置页面配置 LLM 后端")
     if friend.rag_enabled:
-        print(f"  RAG       : 启用（{friend.embedding_model}，{len(friend.rag.chunks)} 个片段）")
+        print(
+            f"  RAG       : 启用（{friend.embedding_model} @ {friend.embedding_base_url}，"
+            f"{len(friend.rag.chunks)} 个片段）"
+        )
     else:
         print("  RAG       : 关闭")
     print("=" * 56)
     print("按 Ctrl+C 停止服务\n")
     sys.stdout.flush()
     logger.info(
-        "Web 服务启动 -> url=%s friend=%s workspace=%s",
+        "Web 服务启动 -> url=%s friend=%s workspace=%s auth_enabled=%s",
         url,
         friend.friend_name,
         friend.workspace.root,
+        auth_manager.enabled,
     )
     try:
         httpd = ThreadingHTTPServer((host, port), ChatHTTPRequestHandler)
@@ -2411,6 +3411,8 @@ def run_server(
         raise SystemExit(1)
 
     httpd.daemon_threads = True
+    # 登录配置属于当前服务实例；测试/嵌入方也可在创建后自行注入 auth_manager。
+    httpd.auth_manager = auth_manager
 
     if open_browser:
         threading.Timer(0.8, webbrowser.open, args=(url,)).start()

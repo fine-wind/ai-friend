@@ -3,10 +3,13 @@
 
 项目只依赖 Python 标准库，这里集中处理三件事：
 
-- JSON 配置的读写：`config/friend.json`、`config/memory.json`、`config/llm.json`、`data/main.json`
+- JSON 配置的读写：`config/friend.json`、`config/memory.json`、`config/llm.json`
 - 文本文件的原子写入：分叉记录等
 - 提炼记录（`data/distill/`）同样用原子 JSON 写入
 - 解析 Markdown 里的 `- 键：值` 列表
+
+对话记录、日历事项、定时任务已改为保存在 SQLite（`data/friend.db`，见
+``sqlite_store.py`` 与 ``conversation_store.py``）。
 """
 
 import json

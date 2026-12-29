@@ -8,14 +8,13 @@ LLM 后端配置的持久化
       "base_url": "http://127.0.0.1:11434/v1",
       "model": "qwen2.5:7b",
       "api_key": "",
-      "embedding_model": "",
-      "rag_enabled": false,
       "thinking_enabled": true,
       "thinking_level": "default",
       "updated_at": "2026-12-11T15:39:02"
     }
 
 API Key 只保存在本机文件中，不会通过接口返回。
+Embedding / 知识库的地址、密钥和模型单独保存在 ``config/rag.json``。
 旧文件不会被读取或自动迁移。
 """
 
@@ -83,8 +82,6 @@ class LLMSettingsStore:
             "base_url": str(raw.get("base_url") or "").strip(),
             "model": str(raw.get("model") or "").strip(),
             "api_key": str(raw.get("api_key") or "").strip(),
-            "embedding_model": str(raw.get("embedding_model") or "").strip(),
-            "rag_enabled": bool(raw.get("rag_enabled", False)),
             "thinking_enabled": coerce_bool(raw.get("thinking_enabled"), True),
             "thinking_level": normalize_thinking_level(raw.get("thinking_level")),
             "updated_at": str(raw.get("updated_at") or ""),
@@ -102,8 +99,6 @@ class LLMSettingsStore:
         base_url: str = "",
         model: str = "",
         api_key: str = "",
-        embedding_model: Optional[str] = None,
-        rag_enabled: Optional[bool] = None,
         thinking_enabled: Optional[bool] = None,
         thinking_level: Optional[str] = None,
     ) -> Dict[str, Any]:
@@ -112,10 +107,6 @@ class LLMSettingsStore:
         if backend not in ALLOWED_BACKENDS:
             raise ValueError(f"不支持的后端类型：{backend}")
 
-        if embedding_model is None:
-            embedding_model = self.data.get("embedding_model", "")
-        if rag_enabled is None:
-            rag_enabled = bool(self.data.get("rag_enabled", False))
         if thinking_enabled is None:
             thinking_enabled = bool(self.data.get("thinking_enabled", True))
 
@@ -133,22 +124,10 @@ class LLMSettingsStore:
             "base_url": (base_url or "").strip(),
             "model": (model or "").strip(),
             "api_key": (api_key or "").strip(),
-            "embedding_model": (embedding_model or "").strip(),
-            "rag_enabled": bool(rag_enabled),
             "thinking_enabled": bool(thinking_enabled),
             "thinking_level": level,
             "updated_at": datetime.now().isoformat(),
         }
-        return self._write_data(data)
-
-    def save_embedding(self, embedding_model: str, rag_enabled: bool) -> Dict[str, Any]:
-        """只更新 Embedding / RAG 配置，保留 LLM 后端配置"""
-        if not self.data:
-            raise ValueError("请先配置 LLM 后端")
-        data = dict(self.data)
-        data["embedding_model"] = (embedding_model or "").strip()
-        data["rag_enabled"] = bool(rag_enabled)
-        data["updated_at"] = datetime.now().isoformat()
         return self._write_data(data)
 
     def public(self) -> Dict[str, Any]:
@@ -158,8 +137,6 @@ class LLMSettingsStore:
             "base_url": self.data.get("base_url", ""),
             "model": self.data.get("model", ""),
             "api_key_set": bool(self.data.get("api_key")),
-            "embedding_model": self.data.get("embedding_model", ""),
-            "rag_enabled": bool(self.data.get("rag_enabled", False)),
             "thinking_enabled": bool(self.data.get("thinking_enabled", True)),
             "thinking_level": normalize_thinking_level(self.data.get("thinking_level")),
         }
@@ -176,8 +153,6 @@ class LLMSettingsStore:
             "llm_base_url": self.data.get("base_url", ""),
             "llm_model": self.data.get("model", ""),
             "llm_api_key": self.data.get("api_key", ""),
-            "embedding_model": self.data.get("embedding_model", ""),
-            "rag_enabled": bool(self.data.get("rag_enabled", False)),
             "llm_thinking_enabled": bool(self.data.get("thinking_enabled", True)),
             "llm_thinking_level": normalize_thinking_level(
                 self.data.get("thinking_level")

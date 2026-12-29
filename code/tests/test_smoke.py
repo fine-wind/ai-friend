@@ -359,8 +359,8 @@ class AIFriendTestCase(unittest.TestCase):
         self.assertEqual(memory.get_recent_history(5), [])
         self.assertTrue(legacy.exists())
         self.assertFalse((legacy_dir / "memory.json.bak").exists())
-        main = json.loads((legacy_dir / "main.json").read_text(encoding="utf-8"))
-        self.assertEqual(main["messages"], [])
+        self.assertFalse((legacy_dir / "main.json").exists())
+        self.assertTrue((legacy_dir / "friend.db").exists())
 
     def test_memory_markdown_file_is_ignored(self):
         legacy_dir = self.tmp / "legacy-md-memory"
@@ -377,8 +377,8 @@ class AIFriendTestCase(unittest.TestCase):
         self.assertEqual(memory.get_memories(), [])
         # 不迁移、不改写旧文件
         self.assertIn("## 对话历史", memory_md.read_text(encoding="utf-8"))
-        main = json.loads((legacy_dir / "main.json").read_text(encoding="utf-8"))
-        self.assertEqual(main["messages"], [])
+        self.assertFalse((legacy_dir / "main.json").exists())
+        self.assertTrue((legacy_dir / "friend.db").exists())
 
     def test_export_and_import_data(self):
         self.friend.handle_message("你好")
@@ -390,11 +390,6 @@ class AIFriendTestCase(unittest.TestCase):
 
         self.assertTrue(self.friend.import_data(str(export_path)))
         self.assertFalse(self.friend.import_data(str(self.tmp / "missing.json")))
-
-    def test_mood_detection(self):
-        self.assertEqual(self.friend.handle_message("今天很难过")["mood"], "sad")
-        self.assertEqual(self.friend.handle_message("太开心了")["mood"], "happy")
-        self.assertEqual(self.friend.handle_message("今天天气不错")["mood"], "neutral")
 
     def test_memory_is_stored_in_calendar_without_memory_file(self):
         self.friend.memory.add_memory("喜欢猫", date="2026-12-16")

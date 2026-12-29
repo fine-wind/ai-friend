@@ -15,6 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional
 
+from ..models.llm_adapter import request_embeddings
 from .calendar import CalendarStore
 from .archive_store import ArchiveStore
 from .attachments import (
@@ -25,6 +26,7 @@ from .attachments import (
 from .blackboard import DEFAULT_MAX_CHARS, BlackboardStore
 from .cancellation import GenerationCancelled
 from .context_budget import estimate_tokens
+from .conversation_store import ConversationStore
 from .distill_store import DistillStore
 from .friend_profile import FriendProfile
 from .logging_utils import elapsed_ms, get_logger, preview
@@ -39,6 +41,7 @@ from .tools import (
     ASK_TOOL_NAME,
     DELEGATE_TOOL_NAME,
     DISTILL_TOOL_NAME,
+    DISTILL_SUMMARY_KIND,
     VIEW_IMAGE_TOOL_NAME,
     ToolRegistry,
     parse_ask,
@@ -173,12 +176,16 @@ class AIFriend:
         llm_thinking_level: Optional[str] = None,
         embedding_model: Optional[str] = None,
         rag_enabled: bool = False,
+        embedding_base_url: Optional[str] = None,
+        embedding_api_key: Optional[str] = None,
         knowledge_dir: Optional[str] = None,
         rag_index_path: Optional[str] = None,
+        knowledge_catalog_path: Optional[str] = None,
         branch_dir: Optional[str] = None,
         memory_settings_path: Optional[str] = None,
         calendar_path: Optional[str] = None,
         tasks_path: Optional[str] = None,
+        db_path: Optional[str] = None,
         blackboard_path: Optional[str] = None,
         workspace_dir: Optional[str] = None,
         distill_dir: Optional[str] = None,
@@ -199,13 +206,18 @@ class AIFriend:
         :param llm_thinking_level: 思考等级（default/low/high/xhigh，None 时由环境变量/默认值决定）
         :param embedding_model: 用于 RAG 的 Embedding 模型
         :param rag_enabled: 是否启用 RAG
+        :param embedding_base_url: 独立的 Embedding 服务地址（不复用 LLM 地址）
+        :param embedding_api_key: 独立的 Embedding 服务密钥
         :param knowledge_dir: 知识库目录
         :param rag_index_path: RAG 索引文件路径
+        :param knowledge_catalog_path: 知识文档目录（含逻辑删除标记）
         :param branch_dir: 分叉记录目录（默认 data/branches）
         :param memory_settings_path: 记忆设置文件（默认与朋友资料同级的 memory.json）
         :param calendar_path: 日历存储基路径（默认与 memory_path 同级的 calendar.json；
             事项按月存到同级 calendar/ 目录）
         :param tasks_path: 定时任务文件（默认与 memory_path 同级的 tasks.json）
+        :param db_path: SQLite 数据库路径（默认与 memory_path 同级 data/friend.db；
+            对话记录、日历、定时任务都存放在这里）
         :param blackboard_path: 小黑板纯文本文件（默认与 memory_path 同级的 blackboard.txt）
         :param workspace_dir: 工作空间根目录（默认 /work，可用 AIFRIEND_WORKSPACE 覆盖）
         :param distill_dir: 提炼记录目录（默认与 memory_path 同级的 distill/）
@@ -239,15 +251,23 @@ class AIFriend:
         memory_file = (
             Path(memory_path) if memory_path else DEFAULT_MEMORY_PATH
         )
+        self.db_path = (
+            Path(db_path) if db_path else memory_file.with_name("friend.db")
+        )
+        self.conversation_store = ConversationStore(
+            str(self.db_path), legacy_dir=str(memory_file.parent)
+        )
         calendar_file = (
             Path(calendar_path)
             if calendar_path
             else memory_file.with_name("calendar.json")
         )
-        self.calendar = CalendarStore(str(calendar_file))
+        self.calendar = CalendarStore(str(calendar_file), db_path=str(self.db_path))
         self.memory = MemoryManager(
             str(memory_path) if memory_path else None,
             calendar=self.calendar,
+            conversation_store=self.conversation_store,
+            session_id="main",
         )
         mcp_file = (
             Path(mcp_path)
@@ -266,7 +286,9 @@ class AIFriend:
             if tasks_path
             else memory_file.with_name("tasks.json")
         )
-        self.scheduled_tasks = ScheduledTaskStore(str(tasks_file))
+        self.scheduled_tasks = ScheduledTaskStore(
+            str(tasks_file), db_path=str(self.db_path)
+        )
         blackboard_file = (
             Path(blackboard_path)
             if blackboard_path
@@ -286,7 +308,7 @@ class AIFriend:
             else memory_file.with_name("distill")
         )
         self.distill_store = DistillStore(str(self.distill_dir))
-        self.archive_store = ArchiveStore(str(memory_file.with_name("archive")))
+        self.archive_store = ArchiveStore(conversation_store=self.conversation_store)
         self.attachments = AttachmentStore(
             str(attachment_dir)
             if attachment_dir
@@ -309,12 +331,18 @@ class AIFriend:
 
         # RAG 与工具
         self.embedding_model = (embedding_model or "").strip()
+        self.embedding_base_url = (embedding_base_url or "").strip().rstrip("/")
+        self.embedding_api_key = (embedding_api_key or "").strip()
         self.rag_enabled = bool(rag_enabled)
-        self.rag = RAGIndex(knowledge_dir or None, rag_index_path or None)
+        self.rag = RAGIndex(
+            knowledge_dir or None,
+            rag_index_path or None,
+            knowledge_catalog_path or None,
+        )
         self._tool_definitions_lock = threading.RLock()
         self.tools = ToolRegistry(
             self.memory,
-            None,
+            self.rag,
             workspace=self.workspace,
             calendar=self.calendar,
             tasks=self.scheduled_tasks,
@@ -338,7 +366,12 @@ class AIFriend:
         self.llm_thinking_level = llm_thinking_level
         self.llm_adapter = None
         self._load_llm()
-        self.configure_rag(self.embedding_model, self.rag_enabled)
+        self.configure_rag(
+            self.embedding_model,
+            self.rag_enabled,
+            self.embedding_base_url,
+            self.embedding_api_key,
+        )
         # 配置了 MCP 服务器时在后台连接，连上后会自动刷新工具定义
         self.mcp.start()
 
@@ -418,7 +451,6 @@ class AIFriend:
             self.llm_thinking_level = str(thinking_level)
         logger.info("LLM 适配器已加载：%s", adapter.get_model_info())
         print(f"已加载 LLM 适配器：{adapter.get_model_info()}")
-        self.configure_rag(self.embedding_model, self.rag_enabled)
         return adapter
 
     def clear_llm(self) -> None:
@@ -428,53 +460,56 @@ class AIFriend:
         self.llm_model = None
         self.llm_base_url = None
         self.llm_api_key = None
-        self.configure_rag(self.embedding_model, False)
-
-    def _adapter_base_url(self) -> str:
-        if self.llm_adapter is None:
-            return ""
-        return str(
-            getattr(self.llm_adapter, "base_url", "")
-            or getattr(self.llm_adapter, "url", "")
-            or self.llm_base_url
-            or ""
-        )
 
     # ------------------------- RAG 配置 -------------------------
     def _embed_texts(self, texts: List[str]) -> List[List[float]]:
         if not self.rag_enabled:
             raise RuntimeError("RAG 未启用")
-        if self.llm_adapter is None:
-            raise RuntimeError("未配置 LLM 后端，无法生成 Embedding")
-        return self.llm_adapter.embed(texts, self.embedding_model or None)
+        if not self.embedding_base_url:
+            raise RuntimeError("未配置独立的 Embedding 接口地址")
+        return request_embeddings(
+            self.embedding_base_url,
+            self.embedding_api_key,
+            self.embedding_model,
+            texts,
+        )
 
-    def configure_rag(self, embedding_model: Optional[str], rag_enabled: bool) -> Dict[str, Any]:
-        """更新 Embedding / RAG 配置"""
+    def configure_rag(
+        self,
+        embedding_model: Optional[str],
+        rag_enabled: bool,
+        embedding_base_url: Optional[str] = None,
+        embedding_api_key: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """更新独立的 Embedding / RAG 配置。
+
+        ``embedding_base_url`` / ``embedding_api_key`` 传 None 表示沿用当前值，
+        传空字符串表示明确清空。该配置与 LLM 适配器的生命周期互不影响。
+        """
+        if embedding_base_url is not None:
+            self.embedding_base_url = str(embedding_base_url).strip().rstrip("/")
+        if embedding_api_key is not None:
+            self.embedding_api_key = str(embedding_api_key).strip()
         self.embedding_model = (embedding_model or "").strip()
-        self.rag_enabled = bool(rag_enabled) and bool(self.embedding_model)
-        embed_fn = self._embed_texts if (self.rag_enabled and self.llm_adapter) else None
-        self.rag.configure(embed_fn, self.embedding_model, self._adapter_base_url())
-        new_tools = ToolRegistry(
-            self.memory,
-            self.rag if self.rag_enabled else None,
-            workspace=self.workspace,
-            calendar=self.calendar,
-            tasks=self.scheduled_tasks,
-            blackboard=self.blackboard,
-            llm_provider=lambda: self.llm_adapter,
-            distill_store=self.distill_store,
-            archive_store=self.archive_store,
-            attachments=self.attachments,
-            mcp=self.mcp,
+        self.rag_enabled = (
+            bool(rag_enabled)
+            and bool(self.embedding_model)
+            and bool(self.embedding_base_url)
+        )
+        embed_fn = self._embed_texts if self.rag_enabled else None
+        self.rag.configure(
+            embed_fn,
+            self.embedding_model,
+            self.embedding_base_url,
         )
         with self._tool_definitions_lock:
-            self.tools = new_tools
             self._refresh_tool_definitions()
         status = self.rag.status()
         logger.info(
-            "RAG 配置 -> enabled=%s model=%s chunks=%d",
+            "RAG 配置 -> enabled=%s model=%s base_url=%s chunks=%d",
             self.rag_enabled,
             self.embedding_model or "-",
+            self.embedding_base_url or "-",
             len(self.rag.chunks),
         )
         return status
@@ -484,6 +519,33 @@ class AIFriend:
 
     def add_knowledge(self, title: str, content: str) -> Dict[str, Any]:
         return self.rag.add_document(title, content)
+
+    def update_knowledge(
+        self,
+        doc_id: str,
+        title: Optional[str] = None,
+        content: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        return self.rag.update_document(doc_id, title=title, content=content)
+
+    def delete_knowledge(self, doc_id: str) -> Dict[str, Any]:
+        return self.rag.delete_document(doc_id)
+
+    def restore_knowledge(self, doc_id: str) -> Dict[str, Any]:
+        return self.rag.restore_document(doc_id)
+
+    def list_knowledge(
+        self,
+        query: str = "",
+        include_deleted: bool = False,
+    ) -> List[Dict[str, Any]]:
+        return self.rag.list_documents(
+            query=query,
+            include_deleted=include_deleted,
+        )
+
+    def get_knowledge(self, doc_id: str, include_deleted: bool = False) -> Dict[str, Any]:
+        return self.rag.get_document(doc_id, include_deleted=include_deleted)
 
     def get_rag_status(self) -> Dict[str, Any]:
         return self.rag.status()
@@ -810,6 +872,22 @@ class AIFriend:
                     "role": role,
                     "content": message_content,
                 }
+                if kind == DISTILL_SUMMARY_KIND:
+                    # 压缩摘要作为一条可见主线消息保存，但发给模型时标明它是摘要，
+                    # 避免模型把它当成自己刚刚说过的话；原消息按需用工具读取。
+                    meta = entry.get("distill")
+                    count = (
+                        int(meta.get("source_count") or 0)
+                        if isinstance(meta, dict)
+                        else 0
+                    )
+                    label = (
+                        f"[此前对话的压缩摘要，由 {count} 条原消息压缩而成]"
+                        if count
+                        else "[此前对话的压缩摘要]"
+                    )
+                    message_content = f"{label}\n{message_content}"
+                    message["content"] = message_content
                 if include_reasoning and role == "assistant":
                     reasoning = entry.get("reasoning")
                     if isinstance(reasoning, str) and reasoning:
@@ -830,8 +908,12 @@ class AIFriend:
     def _rag_block(rag_results: List[Dict[str, Any]]) -> str:
         lines = ["[知识库检索结果]"]
         for index, item in enumerate(rag_results, 1):
+            doc_id = str(item.get("id") or "")
+            title = str(item.get("title") or item.get("source", "") or "未命名文档")
+            id_label = f"，文档 id：{doc_id}" if doc_id else ""
             lines.append(
-                f"[{index}] 来源：{item.get('source', '')}（相似度 {item.get('score', 0)}）\n"
+                f"[{index}] 标题：{title}{id_label}，来源：{item.get('source', '')}"
+                f"（相似度 {item.get('score', 0)}）\n"
                 f"{str(item.get('text', ''))[:800]}"
             )
         return "\n\n".join(lines)
@@ -1691,7 +1773,7 @@ class AIFriend:
             }
             return
 
-        # 立刻把用户消息写入 main.json，刷新页面也不会丢
+        # 立刻把用户消息写入 SQLite，刷新页面也不会丢
         # （后台轮次会先在 start_chat_turn 里同步写入，这里避免重复）
         if record_user and not continuation:
             self.memory.append_message(
@@ -1722,6 +1804,8 @@ class AIFriend:
             self._last_rag_tokens = self._estimate_rag_tokens(rag_results)
             self._last_rag_results = [
                 {
+                    "id": str(item.get("id") or ""),
+                    "title": str(item.get("title") or ""),
                     "source": str(item.get("source") or ""),
                     "score": item.get("score", 0),
                     "text": str(item.get("text") or ""),
@@ -1736,7 +1820,12 @@ class AIFriend:
             )
             if rag_results:
                 sources = [
-                    {"source": item.get("source", ""), "score": item.get("score", 0)}
+                    {
+                        "id": item.get("id", ""),
+                        "title": item.get("title", ""),
+                        "source": item.get("source", ""),
+                        "score": item.get("score", 0),
+                    }
                     for item in rag_results
                 ]
                 yield {"type": "context", "sources": sources}
@@ -2105,12 +2194,6 @@ class AIFriend:
                         })
                         question, options = parsed_ask
                         question = self._strip_message_id_prefix(question).strip()
-                        # 后台事件触发时不要用触发词覆盖用户情绪
-                        mood = self.memory.memory_data.get("current_context", {}).get(
-                            "mood", "neutral"
-                        )
-                        if not background_turn:
-                            mood = self._detect_mood(user_message)
                         # 用户消息已在开头写入；这里记录 AI 的问题和选项
                         ask_reasoning = self._trace_reasoning(trace_steps)
                         self.memory.append_ask(
@@ -2123,7 +2206,6 @@ class AIFriend:
                                 reasoning_fields
                             ),
                         )
-                        self.memory.update_context(mood=mood)
                         logger.info(
                             "主线提问完成 -> turn=%s question=%d chars（%dms）",
                             turn_id or "-",
@@ -2144,7 +2226,6 @@ class AIFriend:
                             "user_message": user_message,
                             "response": question,
                             "friend_name": self.friend_name,
-                            "mood": mood,
                             "context_length": len(context_text),
                             "has_llm": True,
                             "awaiting_answer": True,
@@ -2315,12 +2396,6 @@ class AIFriend:
                 )
 
             timestamp = datetime.now().isoformat()
-            # 后台事件触发时保持用户原来的情绪，不用触发词覆盖
-            mood = self.memory.memory_data.get("current_context", {}).get(
-                "mood", "neutral"
-            )
-            if not background_turn:
-                mood = self._detect_mood(user_message)
             for step in trace_steps:
                 if str(step.get("type") or "") in ("message", "thinking"):
                     step["text"] = self._strip_message_id_prefix(
@@ -2345,7 +2420,6 @@ class AIFriend:
                 )
             else:
                 self.memory.append_message("ai", final_text, turn_id=turn_id)
-            self.memory.update_context(mood=mood)
             logger.info(
                 "主线回复完成 -> turn=%s response=%d chars tools=%d（%dms）",
                 turn_id or "-",
@@ -2359,7 +2433,6 @@ class AIFriend:
                 "user_message": user_message,
                 "response": final_text,
                 "friend_name": self.friend_name,
-                "mood": mood,
                 "context_length": len(context_text),
                 "has_llm": True,
                 "tool_calls": tool_calls_log,
@@ -2406,89 +2479,21 @@ class AIFriend:
 
         return {key: value for key, value in done_event.items() if key != "type"}
 
-    # ------------------------- 新会话 -------------------------
     def new_conversation(self) -> Dict[str, Any]:
-        """备份旧会话并立即开启新会话。
+        """发送 ``/new``：把当前主会话归档为历史第 2 层，旧历史全部下移一层。
 
-        只把旧会话归档到 ``data/archive/``，不再自动调用模型做总结，也不会自动
-        写入记忆或小黑板。备份失败时不会清空旧会话。长期记忆、朋友资料、
-        知识库和其他数据都保留。
+        聊天仍是唯一主会话 ``main``（同一行），但它会被清空消息并换新的
+        ``memory_session_id`` / ``started_at``，层级重置为 1。
         """
-        history = self.memory.get_recent_history(limit=0)
-        archived = len(history)
-        backup_path = self.memory.archive_main_history()
-        if archived and backup_path is None:
-            logger.error("开启新会话中止：旧会话备份失败")
-            raise RuntimeError("备份旧会话失败，已取消开启新会话")
-
-        session = self.memory.start_new_session()
+        result = self.memory.start_new_conversation()
+        result["success"] = True
+        result["session"] = self.get_current_session()
         logger.info(
-            "开启新对话：archived=%d backup=%s",
-            archived,
-            backup_path,
+            "开启新会话：archived=%s messages=%d history_level=2",
+            result.get("archived_session_id"),
+            result.get("archived_messages", 0),
         )
-        return {
-            "success": True,
-            "archived_messages": archived,
-            "backup": str(backup_path) if backup_path else None,
-            "session": self.get_current_session(),
-        }
-
-    def continue_history_session(self, session_id: str) -> Dict[str, Any]:
-        """把一份归档历史会话切换为当前会话，之后可以继续对话。
-
-        当前会话有消息时先归档，避免切换时丢失；然后把选中的历史会话载入
-        ``main.json`` 并移出归档列表（再次开启新会话时会按最新内容重新归档）。
-        找不到会话、读取失败或当前会话备份失败时，不改变当前会话。
-        """
-        record = self.archive_store.read(session_id, include_hidden=True)
-        messages = list(record.get("messages") or [])
-        current_history = self.memory.get_recent_history(limit=0)
-        backup_path = self.memory.archive_main_history()
-        if current_history and backup_path is None:
-            raise RuntimeError("备份当前会话失败，已取消继续历史会话")
-
-        self.memory.start_new_session(messages)
-        removed = True
-        try:
-            self.archive_store.delete_session(record["id"])
-        except Exception:
-            removed = False
-            logger.exception("继续历史会话后移除原归档失败：%s", record.get("id"))
-        logger.info(
-            "继续历史会话：source=%s current_archived=%d restored=%d removed=%s",
-            record.get("id"),
-            len(current_history),
-            len(messages),
-            removed,
-        )
-        return {
-            "success": True,
-            "session": self.get_current_session(),
-            "restored_messages": len(messages),
-            "archived_messages": len(current_history),
-            "backup": str(backup_path) if backup_path else None,
-            "source_id": record["id"],
-            "title": record.get("title") or "",
-            "removed_from_archive": removed,
-            "message": "已切换到历史会话，可以继续对话。",
-        }
-
-    # ------------------------- 其他 -------------------------
-    def _detect_mood(self, message: str) -> str:
-        """根据消息内容检测情绪"""
-        text = message.lower()
-        if any(word in text for word in ["难过", "伤心", "不开心", "沮丧", "sad", "upset"]):
-            return "sad"
-        if any(word in text for word in ["开心", "高兴", "兴奋", "棒", "happy", "great"]):
-            return "happy"
-        if any(word in text for word in ["生气", "烦", "恼火", "angry", "annoyed"]):
-            return "angry"
-        if any(word in text for word in ["累", "困", "疲", "tired", "exhausted"]):
-            return "tired"
-        if any(word in text for word in ["好奇", "有趣", "好玩", "curious", "interesting"]):
-            return "curious"
-        return "neutral"
+        return result
 
     def update_profile(
         self,
@@ -2877,6 +2882,7 @@ class AIFriend:
             entry.pop("reasoning_field", None)
             changed += 1
 
+        level_info: Optional[Dict[str, Any]] = None
         if changed or delete_ids:
             if delete_ids:
                 delete_set = set(delete_ids)
@@ -2886,17 +2892,25 @@ class AIFriend:
                     if str(entry.get("id")) not in delete_set
                 ]
             self.memory.replace_history(history)
+            # 手工修改 / 删除会话内容也是一次「其他动作」：历史层级全部下移一层。
+            level_info = self.memory.advance_levels(reason="edit_conversation")
         logger.info(
-            "修改主线对话 -> updated=%d deleted=%d total=%d",
+            "修改主线对话 -> updated=%d deleted=%d total=%d level=%s",
             changed,
             len(delete_ids),
             len(history),
+            (level_info or {}).get("level"),
         )
-        return {
+        result = {
             "updated": changed,
             "deleted": len(delete_ids),
             "count": len(history),
         }
+        if level_info is not None:
+            result["level"] = level_info["level"]
+            result["history_level"] = level_info["history_level"]
+            result["shifted_sessions"] = level_info["shifted_sessions"]
+        return result
 
     def get_rag_context_detail(self) -> Dict[str, Any]:
         """返回 RAG 状态与最近一轮检索到的片段。"""
@@ -2908,6 +2922,8 @@ class AIFriend:
             "last_tokens": self._last_rag_tokens,
             "last_results": [
                 {
+                    "id": str(item.get("id") or ""),
+                    "title": str(item.get("title") or ""),
                     "source": str(item.get("source") or ""),
                     "score": item.get("score", 0),
                     "text": str(item.get("text") or ""),
@@ -2929,7 +2945,6 @@ class AIFriend:
         prefs = self.memory.memory_data.get("user_preferences", {})
         return {
             "user_id": self.user_id,
-            "mood": self.memory.memory_data.get("current_context", {}).get("mood", "unknown"),
             "preferences": prefs,
         }
 

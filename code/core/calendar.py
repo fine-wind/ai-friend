@@ -1,42 +1,24 @@
-"""这个 agent 自己的日历（按日期存储的事项）。
+"""这个 agent 自己的日历（按日期存储的事项，SQLite）。
 
 日历归 agent 所有，用来记录 agent 自己的信息、正在做的事和它周遭的信息，只是借用
 「日历」的概念按日期存储；也可以记录与用户相关的事项。
 
-事项按日期所在的月份分片保存在 ``data/calendar/YYYY-MM.json``：
+事项保存在 ``data/friend.db`` 的 ``calendar_events`` 表里（旧版的
+``data/calendar/YYYY-MM.json`` 与 ``data/calendar.json`` 会在首次启动时自动迁移，
+旧文件改名为 ``*.migrated``）。
 
-    {
-      "version": "3.0",
-      "month": "2026-12",
-      "updated_at": "2026-12-14T12:00:00",
-      "events": [
-        {
-          "id": "uuid",
-          "title": "项目上线",
-          "type": "user",
-          "date": "2026-12-20",
-          "time": "09:30",
-          "notes": "提前准备好发布说明",
-          "remind_minutes": 15,
-          "reminded_at": "",
-          "acknowledged_at": "",
-          "created_at": "2026-12-14T12:00:00",
-          "updated_at": "2026-12-14T12:00:00"
-        }
-      ]
-    }
+字段：
 
-- 每个事项只有一个日期，时间是可选项；按日期和开始时间排序。
+- ``title`` / ``date`` / ``time`` / ``notes`` / ``type``：事项本身的信息；``type``
+  为 ``user``（与用户相关）、``friend``（agent 自己）、``memory``（记忆）或自定义分类。
 - ``remind_minutes``：提前多少分钟推送到主线，``0`` 表示不提醒；没有时间的
-  事项按当天 09:00 计算开始时间。提前量不设上限（可以提前几个月）。
-- ``type``：事项归属，``user`` 表示与用户相关的事项，``friend`` 表示 agent
-  自己的事项（沿用旧类型值），``memory`` 表示这个日历里的记忆记录（由记忆
-  功能直接写入）；旧文件里没有该字段的事项按 ``user`` 处理。记忆事项不提醒。
-- ``reminded_at``：已经推送过一次的时间；``acknowledged_at``：用户明确
-  「已经看到」的时间。已确认的事项不会再提醒。
-- 写入某个事项时只重写它所在的月份文件，不再重写全部日历。
-- 旧的单文件 ``data/calendar.json`` 会在首次启动时自动迁移；迁移完成后
-  旧文件重命名为 ``data/calendar.json.migrated``，避免重复导入。
+  事项按当天 09:00 计算开始时间。记忆事项不提醒。
+- ``reminded_at`` / ``acknowledged_at``：已经推送 / 用户确认看到的时间。
+- ``deleted_at``：逻辑删除时间。模型工具与页面删除都只写这个字段；已删除事项
+  不再提醒、不再出现在日历里，只有回收站能看到，并由用户手动彻底删除。
+
+页面仍然可以修改事项；但暴露给模型的工具只有新增 / 查询 / 删除（逻辑删除），
+不再提供修改工具。
 """
 
 from __future__ import annotations
@@ -49,15 +31,24 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from .storage import read_json, write_json
+from .sqlite_store import (
+    connection,
+    ensure_schema,
+    get_meta,
+    lock_for,
+    set_meta,
+    transaction,
+)
+from .storage import read_json
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CALENDAR_PATH = PROJECT_ROOT / "data" / "calendar.json"
+DEFAULT_DB_PATH = PROJECT_ROOT / "data" / "friend.db"
 
 MAX_TITLE_CHARS = 200
 MAX_NOTES_CHARS = 4000
 MAX_EVENT_TYPE_CHARS = 40
-# 单个自然月最多保存多少个事项；总量不再设全局上限。
+# 单个自然月最多保存多少个事项（只统计未删除的）；总量不再设全局上限。
 MAX_EVENTS = 2000
 DEFAULT_LIST_LIMIT = 200
 MAX_LIST_LIMIT = 500
@@ -69,8 +60,6 @@ REMIND_GRACE = timedelta(hours=1)  # 事项开始后 1 小时内补推一次
 
 EVENT_TYPE_LABELS = {"user": "用户", "friend": "Agent 自己", "memory": "记忆"}
 DEFAULT_EVENT_TYPE = "user"
-SHARD_VERSION = "3.0"
-_SHARD_FILE_RE = re.compile(r"^\d{4}-\d{2}\.json$")
 _EVENT_TYPE_ALIASES = {
     "user": "user",
     "用户": "user",
@@ -82,6 +71,23 @@ _EVENT_TYPE_ALIASES = {
     "记忆": "memory",
     "记忆事项": "memory",
 }
+_SHARD_FILE_RE = re.compile(r"^\d{4}-\d{2}\.json$")
+_MIGRATION_KEY = "calendar_migrated"
+
+_EVENT_COLUMNS = (
+    "id",
+    "title",
+    "type",
+    "date",
+    "time",
+    "notes",
+    "remind_minutes",
+    "reminded_at",
+    "acknowledged_at",
+    "created_at",
+    "updated_at",
+    "deleted_at",
+)
 
 
 class CalendarError(ValueError):
@@ -161,15 +167,50 @@ def _sort_key(event: Dict[str, Any]) -> tuple:
     )
 
 
-class CalendarStore:
-    """读写日历事项（按月份分片存储）。"""
+def _row_to_event(row: Any) -> Dict[str, Any]:
+    event = {key: row[key] for key in _EVENT_COLUMNS}
+    event["remind_minutes"] = int(event.get("remind_minutes") or 0)
+    for key in (
+        "id", "title", "type", "date", "time", "notes", "reminded_at",
+        "acknowledged_at", "created_at", "updated_at", "deleted_at",
+    ):
+        event[key] = str(event.get(key) or "")
+    return event
 
-    def __init__(self, calendar_path: Optional[str] = None) -> None:
+
+def _event_values(event: Dict[str, Any]) -> tuple:
+    return (
+        event.get("id"),
+        event.get("title", ""),
+        event.get("type", DEFAULT_EVENT_TYPE),
+        event.get("date", ""),
+        event.get("time", ""),
+        event.get("notes", ""),
+        int(event.get("remind_minutes") or 0),
+        event.get("reminded_at", ""),
+        event.get("acknowledged_at", ""),
+        event.get("created_at", ""),
+        event.get("updated_at", ""),
+        event.get("deleted_at", ""),
+    )
+
+
+class CalendarStore:
+    """读写 SQLite 里的日历事项（逻辑删除 + 回收站）。"""
+
+    def __init__(
+        self,
+        calendar_path: Optional[str] = None,
+        *,
+        db_path: Optional[str] = None,
+    ) -> None:
         self.calendar_path = (
             Path(calendar_path) if calendar_path else DEFAULT_CALENDAR_PATH
         )
-        # calendar_path 是兼容旧版的基路径（data/calendar.json）；
-        # 新格式把事项按月写入同级目录 data/calendar/YYYY-MM.json。
+        self.db_path = (
+            Path(db_path) if db_path else self.calendar_path.with_name("friend.db")
+        )
+        # 兼容旧版：默认日历路径是 data/calendar.json，旧分片在 data/calendar/。
         self.storage_dir = (
             self.calendar_path.with_suffix("")
             if self.calendar_path.suffix
@@ -180,159 +221,99 @@ class CalendarStore:
         )
         self.events: List[Dict[str, Any]] = []
         self.updated_at = ""
-        self._lock = threading.RLock()
-        self._shard_counts: Dict[str, int] = {}
-        self._dirty: set = set()
+        self._lock = lock_for(self.db_path)
+        ensure_schema(self.db_path)
         self.load()
 
-    @staticmethod
-    def _shard_key(event_date: Any) -> str:
-        return str(event_date or "")[:7]
+    # ------------------------- 旧 JSON 迁移 -------------------------
+    def _legacy_shards(self) -> List[Path]:
+        directory = self.storage_dir
+        if not directory.is_dir():
+            return []
+        try:
+            return sorted(
+                path
+                for path in directory.iterdir()
+                if path.is_file() and _SHARD_FILE_RE.match(path.name)
+            )
+        except OSError:
+            return []
 
-    def _shard_path(self, key: str) -> Path:
-        return self.storage_dir / f"{key}.json"
+    def _migrate_legacy(self) -> None:
+        with self._lock, connection(self.db_path) as conn:
+            candidates: Dict[str, Dict[str, Any]] = {}
+            pending_renames: List[Path] = []
 
-    def _count_shard(self, key: str) -> int:
-        return sum(
-            1
-            for event in self.events
-            if self._shard_key(event.get("date")) == key
-        )
+            def collect(path: Path, raw: Any) -> None:
+                events = (
+                    raw.get("events") if isinstance(raw, dict) else None
+                )
+                if not isinstance(events, list):
+                    return
+                for item in events:
+                    if not isinstance(item, dict):
+                        continue
+                    try:
+                        event = self._normalize_event(item)
+                    except CalendarError:
+                        continue
+                    current = candidates.get(event["id"])
+                    if current is None or (
+                        str(event.get("updated_at") or "")
+                        >= str(current.get("updated_at") or "")
+                    ):
+                        candidates[event["id"]] = event
 
-    # ------------------------- 读写文件 -------------------------
+            legacy = self.legacy_path
+            if legacy is not None and legacy.is_file():
+                collect(legacy, read_json(legacy))
+                pending_renames.append(legacy)
+            for path in self._legacy_shards():
+                collect(path, read_json(path))
+                pending_renames.append(path)
+
+            with transaction(conn):
+                for event in candidates.values():
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO calendar_events(
+                            id, title, type, date, time, notes, remind_minutes,
+                            reminded_at, acknowledged_at, created_at, updated_at,
+                            deleted_at
+                        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+                        """,
+                        _event_values(event),
+                    )
+                set_meta(conn, _MIGRATION_KEY, "1")
+
+            # 提交后再改名，避免中途失败后重复导入。
+            pending_renames.sort(key=lambda p: len(str(p)))
+            renamed: set = set()
+            for path in pending_renames:
+                if path in renamed:
+                    continue
+                renamed.add(path)
+                target = path.with_name(path.name + ".migrated")
+                try:
+                    path.replace(target)
+                except OSError as e:  # pragma: no cover - 文件系统异常
+                    print(f"重命名旧日历文件失败：{path}：{e}")
+
+    # ------------------------- 读取 -------------------------
     def load(self) -> None:
         with self._lock:
-            self.events = []
-            self.updated_at = ""
-            self._shard_counts = {}
-            self._dirty = set()
-            by_id: Dict[str, Dict[str, Any]] = {}
-            if self.storage_dir.is_dir():
-                try:
-                    paths = sorted(self.storage_dir.iterdir())
-                except OSError as e:
-                    print(f"读取日历目录失败：{self.storage_dir}：{e}")
-                    paths = []
-                for path in paths:
-                    if not path.is_file() or not _SHARD_FILE_RE.match(path.name):
-                        continue
-                    raw = read_json(path)
-                    if not isinstance(raw, dict):
-                        if raw is not None:
-                            print(f"日历分片格式不正确：{path}，将跳过该分片")
-                        continue
-                    events = raw.get("events")
-                    if not isinstance(events, list):
-                        continue
-                    valid = 0
-                    for item in events:
-                        if not isinstance(item, dict):
-                            continue
-                        try:
-                            event = self._normalize_event(item)
-                        except CalendarError:
-                            continue
-                        valid += 1
-                        current = by_id.get(event["id"])
-                        if current is None or (
-                            str(event.get("updated_at") or "")
-                            >= str(current.get("updated_at") or "")
-                        ):
-                            by_id[event["id"]] = event
-                    key = path.stem
-                    self._shard_counts[key] = (
-                        self._shard_counts.get(key, 0) + valid
-                    )
-                    stamp = str(raw.get("updated_at") or "")
-                    if stamp > self.updated_at:
-                        self.updated_at = stamp
-
-            migrated, legacy_ok = self._merge_legacy(by_id)
-            self.events = sorted(by_id.values(), key=_sort_key)
-            if migrated:
-                self._dirty.update(migrated)
-                try:
-                    self._flush()
-                except OSError as e:
-                    print(f"迁移旧日历失败：{e}")
-                    return
-            if legacy_ok and self.legacy_path is not None:
-                target = self.legacy_path.with_name(
-                    self.legacy_path.name + ".migrated"
-                )
-                try:
-                    self.legacy_path.replace(target)
-                    print(
-                        f"已迁移旧日历文件：{self.legacy_path} -> "
-                        f"{self.storage_dir}/YYYY-MM.json"
-                        f"（旧文件保留为 {target.name}）"
-                    )
-                except OSError as e:
-                    print(f"重命名旧日历文件失败：{self.legacy_path}：{e}")
-
-    def _merge_legacy(self, by_id: Dict[str, Dict[str, Any]]) -> tuple:
-        """把旧版单文件里的事项并入 ``by_id``，返回（待写分片, 旧文件是否有效）。"""
-        legacy = self.legacy_path
-        if legacy is None or not legacy.is_file():
-            return set(), False
-        raw = read_json(legacy)
-        if not isinstance(raw, dict):
-            return set(), False
-        events = raw.get("events")
-        if not isinstance(events, list):
-            return set(), False
-        dirty = set()
-        for item in events:
-            if not isinstance(item, dict):
-                continue
-            try:
-                event = self._normalize_event(item)
-            except CalendarError:
-                continue
-            if event["id"] in by_id:
-                continue
-            by_id[event["id"]] = event
-            dirty.add(self._shard_key(event["date"]))
-        return dirty, True
-
-    def _flush(self) -> None:
-        """只重写有变化的月份分片；空分片直接删除。"""
-        if not self._dirty:
-            return
-        keys = sorted(self._dirty)
-        now = datetime.now().isoformat()
-        grouped: Dict[str, List[Dict[str, Any]]] = {key: [] for key in keys}
-        for event in self.events:
-            key = self._shard_key(event.get("date"))
-            if key in grouped:
-                grouped[key].append(event)
-        counts = {key: len(grouped[key]) for key in keys}
-        # 先写事项变多的分片，最后写变少/清空的分片；中途中断也不丢事项。
-        gained = [key for key in keys if counts[key] > self._shard_counts.get(key, 0)]
-        same = [key for key in keys if counts[key] == self._shard_counts.get(key, 0)]
-        lost = [key for key in keys if counts[key] < self._shard_counts.get(key, 0)]
-        for key in gained + same + lost:
-            events = grouped[key]
-            path = self._shard_path(key)
-            if not events:
-                path.unlink(missing_ok=True)
-            else:
-                write_json(
-                    path,
-                    {
-                        "version": SHARD_VERSION,
-                        "month": key,
-                        "updated_at": now,
-                        "events": events,
-                    },
-                )
-            self._shard_counts[key] = counts[key]
-        self.updated_at = now
-        self._dirty.clear()
-
-    def _save(self, *shard_keys: str) -> None:
-        self._dirty.update(key for key in shard_keys if key)
-        self._flush()
+            self._migrate_legacy()
+            with connection(self.db_path) as conn:
+                rows = conn.execute(
+                    "SELECT * FROM calendar_events WHERE deleted_at = ''"
+                ).fetchall()
+            self.events = sorted(
+                (_row_to_event(row) for row in rows), key=_sort_key
+            )
+            self.updated_at = max(
+                (str(event.get("updated_at") or "") for event in self.events),
+                default="",
+            )
 
     @staticmethod
     def _normalize_event(item: Dict[str, Any]) -> Dict[str, Any]:
@@ -355,6 +336,7 @@ class CalendarStore:
             "acknowledged_at": str(item.get("acknowledged_at") or ""),
             "created_at": str(item.get("created_at") or now),
             "updated_at": str(item.get("updated_at") or now),
+            "deleted_at": str(item.get("deleted_at") or ""),
         }
 
     # ------------------------- 查询 -------------------------
@@ -365,6 +347,7 @@ class CalendarStore:
         query: Optional[str] = None,
         limit: int = DEFAULT_LIST_LIMIT,
         event_type: Optional[str] = None,
+        include_deleted: bool = False,
     ) -> List[Dict[str, Any]]:
         start_date = _normalize_date(start) if start else ""
         end_date = _normalize_date(end) if end else ""
@@ -375,55 +358,107 @@ class CalendarStore:
             if event_type is not None and str(event_type).strip()
             else ""
         )
-
         keyword = str(query or "").strip().lower()
         try:
             limit_value = max(1, min(int(limit), MAX_LIST_LIMIT))
         except (TypeError, ValueError):
             limit_value = DEFAULT_LIST_LIMIT
 
-        with self._lock:
-            result: List[Dict[str, Any]] = []
-            for event in self.events:
-                event_date = str(event.get("date") or "")
-                if start_date and event_date < start_date:
+        source = (
+            self.all_events(include_deleted=True)
+            if include_deleted
+            else self.events
+        )
+        result: List[Dict[str, Any]] = []
+        for event in source:
+            event_date = str(event.get("date") or "")
+            if start_date and event_date < start_date:
+                continue
+            if end_date and event_date > end_date:
+                continue
+            if type_filter and event.get("type") != type_filter:
+                continue
+            if keyword:
+                haystack = (
+                    f"{event.get('title', '')}\n{event.get('notes', '')}"
+                ).lower()
+                if keyword not in haystack:
                     continue
-                if end_date and event_date > end_date:
-                    continue
-                if type_filter and event.get("type") != type_filter:
-                    continue
-                if keyword:
-                    haystack = (
-                        f"{event.get('title', '')}\n{event.get('notes', '')}"
-                    ).lower()
-                    if keyword not in haystack:
-                        continue
-                result.append(dict(event))
-            return result[:limit_value]
+            result.append(dict(event))
+        return result[:limit_value]
 
-    def all_events(self, event_type: Optional[str] = None) -> List[Dict[str, Any]]:
-        """返回全部事项，不受列表 limit 限制（供记忆等内部功能使用）。"""
+    def all_events(
+        self,
+        event_type: Optional[str] = None,
+        include_deleted: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """返回全部事项（默认只含未删除的），供记忆等内部功能使用。"""
         type_filter = (
             _normalize_event_type(event_type)
             if event_type is not None and str(event_type).strip()
             else ""
         )
-        with self._lock:
-            return [
-                dict(event)
-                for event in self.events
-                if not type_filter or event.get("type") == type_filter
-            ]
+        if not include_deleted:
+            with self._lock:
+                return [
+                    dict(event)
+                    for event in self.events
+                    if not type_filter or event.get("type") == type_filter
+                ]
+        with connection(self.db_path) as conn:
+            rows = conn.execute("SELECT * FROM calendar_events").fetchall()
+        events = [_row_to_event(row) for row in rows]
+        if type_filter:
+            events = [e for e in events if e.get("type") == type_filter]
+        events.sort(key=_sort_key)
+        return events
 
-    def get_event(self, event_id: str) -> Optional[Dict[str, Any]]:
+    def deleted_events(
+        self,
+        event_type: Optional[str] = None,
+        month: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """已逻辑删除的事项，按删除时间从新到旧。"""
+        type_filter = (
+            _normalize_event_type(event_type)
+            if event_type is not None and str(event_type).strip()
+            else ""
+        )
+        month_text = str(month or "").strip()
+        with connection(self.db_path) as conn:
+            rows = conn.execute(
+                "SELECT * FROM calendar_events WHERE deleted_at != '' "
+                "ORDER BY deleted_at DESC, updated_at DESC, id DESC"
+            ).fetchall()
+        events = [_row_to_event(row) for row in rows]
+        if type_filter:
+            events = [e for e in events if e.get("type") == type_filter]
+        if month_text:
+            events = [
+                e for e in events
+                if str(e.get("date") or "").startswith(month_text)
+            ]
+        return events
+
+    def get_event(
+        self,
+        event_id: str,
+        *,
+        include_deleted: bool = False,
+    ) -> Optional[Dict[str, Any]]:
         target = str(event_id or "").strip()
         if not target:
             return None
-        with self._lock:
-            for event in self.events:
-                if event.get("id") == target:
-                    return dict(event)
-        return None
+        with connection(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT * FROM calendar_events WHERE id = ?", (target,)
+            ).fetchone()
+        if row is None:
+            return None
+        event = _row_to_event(row)
+        if event["deleted_at"] and not include_deleted:
+            return None
+        return event
 
     def events_for_month(
         self,
@@ -472,6 +507,7 @@ class CalendarStore:
             pending = len(self.pending_reminders())
             return {
                 "events": len(self.events),
+                "deleted": len(self.deleted_events()),
                 "next_event": next_event,
                 "pending_reminders": pending,
                 "updated_at": self.updated_at,
@@ -502,7 +538,7 @@ class CalendarStore:
         return cls.event_datetime(event) - timedelta(minutes=minutes)
 
     def pending_reminders(self, now: Optional[datetime] = None) -> List[Dict[str, Any]]:
-        """返回到点待推送的提醒：没推送过、也没被用户确认过。"""
+        """返回到点待推送的提醒：没推送过、也没被用户确认过、也没被删除。"""
         moment = now or datetime.now()
         result: List[Dict[str, Any]] = []
         with self._lock:
@@ -517,6 +553,36 @@ class CalendarStore:
                     result.append(dict(event))
         return result
 
+    def _update_event_row(self, event: Dict[str, Any]) -> None:
+        with connection(self.db_path) as conn:
+            conn.execute(
+                """
+                UPDATE calendar_events SET
+                    title = ?, type = ?, date = ?, time = ?, notes = ?,
+                    remind_minutes = ?, reminded_at = ?, acknowledged_at = ?,
+                    created_at = ?, updated_at = ?, deleted_at = ?
+                WHERE id = ?
+                """,
+                (
+                    event.get("title", ""),
+                    event.get("type", DEFAULT_EVENT_TYPE),
+                    event.get("date", ""),
+                    event.get("time", ""),
+                    event.get("notes", ""),
+                    int(event.get("remind_minutes") or 0),
+                    event.get("reminded_at", ""),
+                    event.get("acknowledged_at", ""),
+                    event.get("created_at", ""),
+                    event.get("updated_at", ""),
+                    event.get("deleted_at", ""),
+                    event["id"],
+                ),
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO meta(key, value) VALUES('calendar_updated_at', ?)",
+                (str(event.get("updated_at") or ""),),
+            )
+
     def mark_reminded(self, event_id: str, when: Optional[datetime] = None) -> Dict[str, Any]:
         """记录「已经推送到主线」，避免重复提醒。"""
         target = str(event_id or "").strip()
@@ -530,7 +596,8 @@ class CalendarStore:
                 raise CalendarError(f"找不到事项：{target}")
             if not event.get("reminded_at"):
                 event["reminded_at"] = moment
-                self._save(self._shard_key(event.get("date")))
+                self._update_event_row(event)
+                self.updated_at = max(self.updated_at, moment)
             return dict(event)
 
     def acknowledge_event(self, event_id: str) -> Dict[str, Any]:
@@ -547,10 +614,17 @@ class CalendarStore:
                 raise CalendarError(f"找不到事项：{target}")
             event["acknowledged_at"] = datetime.now().isoformat()
             event["updated_at"] = event["acknowledged_at"]
-            self._save(self._shard_key(event.get("date")))
+            self._update_event_row(event)
+            self.updated_at = event["updated_at"]
             return dict(event)
 
     # ------------------------- 写入 -------------------------
+    def _count_month(self, key: str) -> int:
+        return sum(
+            1 for event in self.events
+            if str(event.get("date") or "")[:7] == key
+        )
+
     def add_event(
         self,
         title: str,
@@ -577,14 +651,31 @@ class CalendarStore:
             "acknowledged_at": "",
             "created_at": now,
             "updated_at": now,
+            "deleted_at": "",
         }
         with self._lock:
-            key = self._shard_key(event["date"])
-            if self._count_shard(key) >= MAX_EVENTS:
+            key = str(event["date"])[:7]
+            if self._count_month(key) >= MAX_EVENTS:
                 raise CalendarError(f"{key} 的日历事项最多 {MAX_EVENTS} 条")
+            with connection(self.db_path) as conn:
+                conn.execute(
+                    """
+                    INSERT INTO calendar_events(
+                        id, title, type, date, time, notes, remind_minutes,
+                        reminded_at, acknowledged_at, created_at, updated_at,
+                        deleted_at
+                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+                    """,
+                    _event_values(event),
+                )
+                conn.execute(
+                    "INSERT OR REPLACE INTO meta(key, value) "
+                    "VALUES('calendar_updated_at', ?)",
+                    (now,),
+                )
             self.events.append(event)
             self.events.sort(key=_sort_key)
-            self._save(key)
+            self.updated_at = now
         return dict(event)
 
     def update_event(
@@ -597,6 +688,7 @@ class CalendarStore:
         remind_minutes: Optional[Any] = None,
         event_type: Optional[Any] = None,
     ) -> Dict[str, Any]:
+        """页面上修改事项（模型工具不再提供修改功能）。"""
         target = str(event_id or "").strip()
         if not target:
             raise CalendarError("缺少事项 ID")
@@ -613,14 +705,14 @@ class CalendarStore:
                 raise CalendarError(f"找不到事项：{target}")
             previous = self.events[index]
             event = dict(previous)
-            old_key = self._shard_key(previous.get("date"))
+            old_key = str(previous.get("date") or "")[:7]
             rescheduled = False
             if title is not None:
                 event["title"] = _normalize_title(title)
             if date is not None:
                 new_date = _normalize_date(date)
-                new_key = self._shard_key(new_date)
-                if new_key != old_key and self._count_shard(new_key) >= MAX_EVENTS:
+                new_key = new_date[:7]
+                if new_key != old_key and self._count_month(new_key) >= MAX_EVENTS:
                     raise CalendarError(f"{new_key} 的日历事项最多 {MAX_EVENTS} 条")
                 rescheduled = rescheduled or new_date != event.get("date")
                 event["date"] = new_date
@@ -646,10 +738,12 @@ class CalendarStore:
             event["updated_at"] = datetime.now().isoformat()
             self.events[index] = event
             self.events.sort(key=_sort_key)
-            self._save(old_key, self._shard_key(event.get("date")))
+            self._update_event_row(event)
+            self.updated_at = event["updated_at"]
             return dict(event)
 
     def delete_event(self, event_id: str) -> Dict[str, Any]:
+        """逻辑删除（写 deleted_at）。模型工具与页面删除都走这里。"""
         target = str(event_id or "").strip()
         if not target:
             raise CalendarError("缺少事项 ID")
@@ -660,12 +754,52 @@ class CalendarStore:
             )
             if event is None:
                 raise CalendarError(f"找不到事项：{target}")
-            key = self._shard_key(event.get("date"))
-            before = len(self.events)
-            self.events = [
-                event for event in self.events if event.get("id") != target
-            ]
-            if len(self.events) == before:
-                raise CalendarError(f"找不到事项：{target}")
-            self._save(key)
-        return {"ok": True, "id": target}
+            now = datetime.now().isoformat()
+            event["deleted_at"] = now
+            event["updated_at"] = now
+            with connection(self.db_path) as conn:
+                conn.execute(
+                    "UPDATE calendar_events SET deleted_at = ?, updated_at = ? WHERE id = ?",
+                    (now, now, target),
+                )
+                conn.execute(
+                    "INSERT OR REPLACE INTO meta(key, value) "
+                    "VALUES('calendar_updated_at', ?)",
+                    (now,),
+                )
+            self.events = [item for item in self.events if item.get("id") != target]
+            self.updated_at = now
+        return {
+            "ok": True,
+            "id": target,
+            "deleted": True,
+            "logical_delete": True,
+            "deleted_at": now,
+            "event": event,
+        }
+
+    def purge_event(self, event_id: str) -> Dict[str, Any]:
+        """彻底删除一个已逻辑删除的事项（页面回收站里由用户手动触发）。"""
+        target = str(event_id or "").strip()
+        if not target:
+            raise CalendarError("缺少事项 ID")
+        with self._lock:
+            with connection(self.db_path) as conn:
+                row = conn.execute(
+                    "SELECT deleted_at FROM calendar_events WHERE id = ?",
+                    (target,),
+                ).fetchone()
+                if row is None:
+                    raise CalendarError(f"找不到事项：{target}")
+                if not row["deleted_at"]:
+                    raise CalendarError("只能彻底删除已逻辑删除的事项")
+                conn.execute(
+                    "DELETE FROM calendar_events WHERE id = ?", (target,)
+                )
+        return {"ok": True, "id": target, "purged": True}
+
+    def purge_deleted_events(self) -> int:
+        """彻底删除全部已逻辑删除的事项，返回删除数量。"""
+        with self._lock, connection(self.db_path) as conn:
+            cur = conn.execute("DELETE FROM calendar_events WHERE deleted_at != ''")
+            return int(cur.rowcount or 0)

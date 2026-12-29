@@ -14,6 +14,7 @@ if str(ROOT) not in sys.path:
 from code.core.calendar import CalendarStore
 from code.core.blackboard import BlackboardStore
 from code.core.memory import MemoryManager
+from code.core.rag import RAGIndex
 from code.core.scheduled_tasks import ScheduledTaskStore
 from code.core.tools import (
     DISTILL_TOOL_NAME,
@@ -176,6 +177,9 @@ class ToolRegistryTestCase(unittest.TestCase):
         self.memory.append_message("user", "消息D")
         self.memory.append_message("ai", "消息E")
         old_session_id = self.memory.get_session()["id"]
+        source_ids = [
+            entry["id"] for entry in self.memory.get_recent_history(0)[:4]
+        ]
 
         result = json.loads(self.registry.execute(
             "distill",
@@ -191,24 +195,66 @@ class ToolRegistryTestCase(unittest.TestCase):
         self.assertEqual(result["source_count"], 4)
         self.assertEqual(result["content_count"], 4)
         self.assertEqual(result["remaining_messages"], 1)
-        self.assertNotEqual(result["session"]["id"], old_session_id)
+        # 压缩不新建会话：主会话仍是层级 1，被压缩的前缀成为历史第 2 层。
+        self.assertEqual(result["session"]["id"], old_session_id)
+        self.assertEqual(result["session"]["session_id"], "main")
+        self.assertEqual(result["level"], 1)
+        self.assertEqual(result["history_level"], 2)
+        self.assertEqual(result["session"]["level"], 1)
+        self.assertTrue(result["archived_session_id"])
+        self.assertEqual(
+            self.memory.conversation_store.get_session_row(
+                result["archived_session_id"]
+            )["level"],
+            2,
+        )
         self.assertNotIn("source_ids", result)
         self.assertNotIn("short_id", result)
 
         history = self.memory.get_recent_history(0)
-        # 最后 1 条留在新会话里；被提炼的原消息不再塞进主线消息树。
-        self.assertEqual([entry["content"] for entry in history], ["消息E"])
+        # 压缩摘要写回主会话，代替被压缩的原消息；最后 1 条原消息保留。
+        self.assertEqual(
+            [entry["content"] for entry in history],
+            ["提炼后的总结", "消息E"],
+        )
+        summary_entry = history[0]
+        self.assertEqual(summary_entry["kind"], "distill_summary")
+        self.assertEqual(summary_entry["role"], "ai")
+        self.assertEqual(
+            summary_entry["distill"]["time"], result["time"]
+        )
+        self.assertEqual(summary_entry["distill"]["source_count"], 4)
+        self.assertEqual(summary_entry["distill"]["source_ids"], source_ids)
+        self.assertEqual(
+            summary_entry["distill"]["archived_session_id"],
+            result["archived_session_id"],
+        )
+        # 摘要已写回主会话，模型也能在下一轮直接看到（标明是摘要）。
+        self.assertTrue(result["summary_recorded"])
+        self.assertEqual(result["history_messages"], 2)
         self.assertEqual(self.memory.get_session()["id"], result["session"]["id"])
-        self.assertNotEqual(self.memory.get_session()["id"], old_session_id)
+        self.assertEqual(self.memory.get_session()["id"], old_session_id)
+        self.assertEqual(self.memory.get_session()["level"], 1)
 
         record_path = Path(self._tmp.name) / "distill" / f"{result['time']}.json"
         self.assertTrue(record_path.is_file())
         record = json.loads(record_path.read_text(encoding="utf-8"))
-        self.assertEqual(set(record), {"提炼", "原内容"})
+        self.assertTrue({"提炼", "原内容", "level", "session_id"} <= set(record))
+        self.assertEqual(record["level"], 2)
+        self.assertEqual(record["session_id"], "main")
         self.assertEqual(record["提炼"], "提炼后的总结")
         self.assertEqual(
             [entry["content"] for entry in record["原内容"]],
             ["消息A", "消息B", "消息C", "消息D"],
+        )
+        # 提炼记录里记录了「哪条摘要来自哪些原消息」。
+        self.assertEqual(record["summary_message_id"], summary_entry["id"])
+        self.assertEqual(record["source_message_ids"], source_ids)
+        self.assertEqual(record["source_count"], 4)
+        self.assertEqual(record["source_start"], 0)
+        self.assertEqual(record["source_end"], 3)
+        self.assertEqual(
+            record["archived_session_id"], result["archived_session_id"]
         )
 
         latest = self._execute("read_distill", {})
@@ -217,6 +263,7 @@ class ToolRegistryTestCase(unittest.TestCase):
         self.assertEqual(latest["content"], "提炼后的总结")
         self.assertTrue(latest["is_latest"])
         self.assertEqual(latest["message_count"], 4)
+        self.assertEqual(latest["level"], 2)
 
         exact = self._execute("read_distill", {"time": result["time"]})
         self.assertEqual(exact["content"], "提炼后的总结")
@@ -230,7 +277,7 @@ class ToolRegistryTestCase(unittest.TestCase):
             ["消息A", "消息B", "消息C", "消息D"],
         )
 
-        # 再次提炼：保存第二份记录，新会话继续换新。
+        # 再次提炼：保存第二份记录；旧历史层级 +1，新归档仍是层级 2。
         second = json.loads(self.registry.execute(
             "distill",
             {
@@ -240,8 +287,25 @@ class ToolRegistryTestCase(unittest.TestCase):
             },
         ))
         self.assertTrue(second["ok"])
-        self.assertEqual(second["source_count"], 1)
-        self.assertEqual(self.memory.get_recent_history(0), [])
+        self.assertEqual(second["source_count"], 2)
+        self.assertEqual(second["level"], 1)
+        self.assertEqual(second["history_level"], 2)
+        self.assertEqual(
+            self.memory.conversation_store.get_session_row(
+                result["archived_session_id"]
+            )["level"],
+            3,
+        )
+        second_history = self.memory.get_recent_history(0)
+        self.assertEqual(len(second_history), 1)
+        self.assertEqual(second_history[0]["content"], "第二层总结")
+        self.assertEqual(second_history[0]["kind"], "distill_summary")
+        # 第二次压缩把第一条摘要和保留下来的消息E一起作为来源，来源可嵌套追溯。
+        self.assertEqual(
+            second_history[0]["distill"]["source_ids"],
+            [summary_entry["id"], history[1]["id"]],
+        )
+        self.assertEqual(second_history[0]["distill"]["source_count"], 2)
         self.assertEqual(
             len(list((Path(self._tmp.name) / "distill").glob("*.json"))),
             2,
@@ -260,15 +324,23 @@ class ToolRegistryTestCase(unittest.TestCase):
         raw_second = self._execute("read_distill", {"raw": True})
         self.assertEqual(
             [entry["content"] for entry in raw_second["raw"]],
-            ["消息E"],
+            ["提炼后的总结", "消息E"],
+        )
+        self.assertEqual(
+            raw_second["raw"][0]["distill"]["time"], result["time"]
         )
 
         reloaded = MemoryManager(str(Path(self._tmp.name) / "memory.md"))
-        self.assertEqual(reloaded.get_recent_history(0), [])
+        self.assertEqual(
+            [entry["content"] for entry in reloaded.get_recent_history(0)],
+            ["第二层总结"],
+        )
         self.assertEqual(
             reloaded.get_session()["id"],
             second["session"]["id"],
         )
+        self.assertEqual(reloaded.get_session()["level"], 1)
+        self.assertEqual(reloaded.get_session()["session_id"], "main")
 
     def test_read_distill_errors_and_aliases(self):
         missing = self._execute("read_distill", {})
@@ -363,9 +435,11 @@ class ToolRegistryTestCase(unittest.TestCase):
         # 共 6 条，默认最后保留 4 条，前面的 2 条被合并。
         self.assertEqual(result["source_count"], 2)
         self.assertEqual(result["content_count"], 2)
+        history = self.memory.get_recent_history(0)
+        self.assertEqual(history[0]["kind"], "distill_summary")
         self.assertEqual(
-            [entry["content"] for entry in self.memory.get_recent_history(0)],
-            ["消息2", "消息3", "消息4", "消息5"],
+            [entry["content"] for entry in history],
+            ["总结", "消息2", "消息3", "消息4", "消息5"],
         )
 
         branch_result = json.loads(self.registry.execute(
@@ -449,10 +523,11 @@ class ToolRegistryTestCase(unittest.TestCase):
         for name in (
             "add_calendar_event",
             "list_calendar_events",
-            "update_calendar_event",
             "delete_calendar_event",
         ):
             self.assertIn(name, names)
+        # 工具只有新增 / 查询 / 删除，不再提供修改。
+        self.assertNotIn("update_calendar_event", names)
         calendar_defs = {
             tool["function"]["name"]: tool["function"]
             for tool in registry.definitions()
@@ -467,16 +542,12 @@ class ToolRegistryTestCase(unittest.TestCase):
         self.assertIn("标题", add_props["title"]["description"])
         self.assertIn("备注", add_props["notes"]["description"])
         self.assertIn(
-            "notes",
-            calendar_defs["update_calendar_event"]["description"],
-        )
-        self.assertIn(
             "查看日历里的事项",
             calendar_defs["list_calendar_events"]["description"],
         )
         self.assertIn(
-            "修改日历里已有的事项",
-            calendar_defs["update_calendar_event"]["description"],
+            "逻辑删除",
+            calendar_defs["delete_calendar_event"]["description"],
         )
         self.assertIn(
             "delete_memory",
@@ -505,12 +576,18 @@ class ToolRegistryTestCase(unittest.TestCase):
         self.assertEqual(listed["count"], 1)
         self.assertEqual(listed["events"][0]["title"], "和家人吃饭")
 
+        # 修改工具已移除，调用会被当成未知工具。
         updated = json.loads(registry.execute(
             "update_calendar_event",
             {"id": event_id, "time": "20:00", "type": "friend"},
         ))
-        self.assertEqual(updated["event"]["time"], "20:00")
-        self.assertEqual(updated["event"]["type"], "friend")
+        self.assertFalse(updated["ok"])
+        self.assertIn("未知工具", updated["error"])
+
+        # 页面 API / 存储层仍然可以修改（工具不暴露）。
+        updated_event = calendar.update_event(event_id, time="20:00", event_type="friend")
+        self.assertEqual(updated_event["time"], "20:00")
+        self.assertEqual(updated_event["type"], "friend")
 
         friend_only = json.loads(registry.execute(
             "list_calendar_events",
@@ -541,6 +618,13 @@ class ToolRegistryTestCase(unittest.TestCase):
             {"id": event_id},
         ))
         self.assertTrue(deleted["ok"])
+        self.assertTrue(deleted["logical_delete"])
+        # 逻辑删除：普通列表看不到，但回收站里还能看到。
+        active_ids = [e["id"] for e in calendar.list_events()]
+        self.assertNotIn(event_id, active_ids)
+        self.assertIn(event_id, [e["id"] for e in calendar.deleted_events()])
+        # 模型工具不能彻底删除（只有页面上的用户操作可以）。
+        self.assertNotIn("purge_calendar_event", names)
 
     def test_scheduled_task_tools(self):
         tasks = ScheduledTaskStore(str(Path(self._tmp.name) / "tasks.json"))
@@ -549,10 +633,10 @@ class ToolRegistryTestCase(unittest.TestCase):
         for name in (
             "add_scheduled_task",
             "list_scheduled_tasks",
-            "update_scheduled_task",
             "delete_scheduled_task",
         ):
             self.assertIn(name, names)
+        self.assertNotIn("update_scheduled_task", names)
 
         added = json.loads(registry.execute(
             "add_scheduled_task",
@@ -575,14 +659,17 @@ class ToolRegistryTestCase(unittest.TestCase):
             "update_scheduled_task",
             {"id": task_id, "time": "09:00", "enabled": False},
         ))
-        self.assertEqual(updated["task"]["time"], "09:00")
-        self.assertFalse(updated["task"]["enabled"])
+        self.assertFalse(updated["ok"])
+        self.assertIn("未知工具", updated["error"])
 
         deleted = json.loads(registry.execute(
             "delete_scheduled_task",
             {"id": task_id},
         ))
         self.assertTrue(deleted["ok"])
+        self.assertTrue(deleted["logical_delete"])
+        self.assertEqual(tasks.list_tasks(), [])
+        self.assertIn(task_id, [t["id"] for t in tasks.list_deleted_tasks()])
 
     def test_save_and_search_memory(self):
         saved = self._execute(
@@ -702,6 +789,123 @@ class ToolRegistryTestCase(unittest.TestCase):
         result = json.loads(registry.execute("search_knowledge_base", {"query": "苹果"}))
         self.assertTrue(result["ok"])
         self.assertEqual(result["results"][0]["source"], "doc.md")
+
+    def test_knowledge_crud_tools_use_logical_delete(self):
+        knowledge_dir = Path(self._tmp.name) / "knowledge"
+        rag = RAGIndex(
+            str(knowledge_dir),
+            str(Path(self._tmp.name) / "rag_index.json"),
+        )
+
+        def embed(texts):
+            return [
+                [1.0 if "苹果" in text else 0.0, 0.1]
+                for text in texts
+            ]
+
+        rag.configure(embed, "fake-embed", "http://embed.local:9000/v1")
+        registry = ToolRegistry(self.memory, rag)
+        names = [tool["function"]["name"] for tool in registry.definitions()]
+        for name in (
+            "search_knowledge_base",
+            "list_knowledge_documents",
+            "read_knowledge_document",
+            "add_knowledge_document",
+            "update_knowledge_document",
+            "delete_knowledge_document",
+        ):
+            self.assertIn(name, names)
+
+        added = json.loads(registry.execute(
+            "add_knowledge_document",
+            {"title": "水果资料", "content": "苹果是一种温带水果。"},
+        ))
+        self.assertTrue(added["ok"])
+        doc_id = added["document"]["id"]
+        source_path = knowledge_dir / added["document"]["source"]
+        self.assertTrue(source_path.exists())
+
+        listed = json.loads(registry.execute(
+            "list_knowledge_documents", {"query": "水果"},
+        ))
+        self.assertTrue(listed["ok"])
+        self.assertEqual(listed["total"], 1)
+        self.assertEqual(listed["documents"][0]["id"], doc_id)
+        self.assertNotIn("content", listed["documents"][0])
+
+        read = json.loads(registry.execute(
+            "read_knowledge_document", {"id": doc_id},
+        ))
+        self.assertTrue(read["ok"])
+        self.assertIn("温带水果", read["document"]["content"])
+        self.assertFalse(read["document"]["truncated"])
+
+        updated = json.loads(registry.execute(
+            "update_knowledge_document",
+            {
+                "id": doc_id,
+                "title": "苹果资料",
+                "content": "苹果可以做成苹果派。",
+            },
+        ))
+        self.assertTrue(updated["ok"])
+        self.assertEqual(updated["document"]["title"], "苹果资料")
+        self.assertIn("苹果派", source_path.read_text(encoding="utf-8"))
+
+        searched = json.loads(registry.execute(
+            "search_knowledge_base", {"query": "苹果"},
+        ))
+        self.assertTrue(searched["ok"])
+        self.assertEqual(searched["results"][0]["id"], doc_id)
+        self.assertEqual(searched["results"][0]["title"], "苹果资料")
+        self.assertIn("苹果派", searched["results"][0]["text"])
+
+        deleted = json.loads(registry.execute(
+            "delete_knowledge_document", {"id": doc_id},
+        ))
+        self.assertTrue(deleted["ok"])
+        self.assertTrue(deleted["deleted"])
+        self.assertTrue(deleted["logical_delete"])
+        self.assertTrue(deleted["document"]["deleted_at"])
+        self.assertTrue(source_path.exists(), "伙伴删除文档时不能物理删除文件")
+        self.assertIn("苹果派", source_path.read_text(encoding="utf-8"))
+
+        listed_after = json.loads(registry.execute(
+            "list_knowledge_documents", {},
+        ))
+        self.assertTrue(listed_after["ok"])
+        self.assertEqual(listed_after["total"], 0)
+        searched_after = json.loads(registry.execute(
+            "search_knowledge_base", {"query": "苹果"},
+        ))
+        self.assertTrue(searched_after["ok"])
+        self.assertEqual(searched_after["results"], [])
+        read_deleted = json.loads(registry.execute(
+            "read_knowledge_document", {"id": doc_id},
+        ))
+        self.assertFalse(read_deleted["ok"])
+        self.assertIn("逻辑删除", read_deleted["error"])
+
+    def test_knowledge_crud_tools_available_without_embedding(self):
+        knowledge_dir = Path(self._tmp.name) / "knowledge"
+        rag = RAGIndex(str(knowledge_dir), str(Path(self._tmp.name) / "rag_index.json"))
+        registry = ToolRegistry(self.memory, rag)
+        names = [tool["function"]["name"] for tool in registry.definitions()]
+        self.assertIn("add_knowledge_document", names)
+        self.assertIn("delete_knowledge_document", names)
+        result = json.loads(registry.execute(
+            "add_knowledge_document",
+            {"title": "离线资料", "content": "即使没有向量服务，也能先维护知识内容。"},
+        ))
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["documents"], 1)
+        self.assertEqual(result["chunks"], 0)
+
+        semantic = json.loads(registry.execute(
+            "search_knowledge_base", {"query": "向量服务"},
+        ))
+        self.assertFalse(semantic["ok"])
+        self.assertIn("向量检索未启用", semantic["error"])
 
     def test_unknown_tool_returns_error(self):
         result = self._execute("does_not_exist", {})

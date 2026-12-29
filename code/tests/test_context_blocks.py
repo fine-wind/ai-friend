@@ -140,15 +140,6 @@ class ContextBlocksTestCase(unittest.TestCase):
         self.assertIn("知识库检索结果", messages[-1]["content"])
         self.assertIn("苹果是一种红色的水果", messages[-1]["content"])
 
-    def test_memory_block_excludes_mood(self):
-        self.friend.memory.update_context(mood="happy")
-        self.friend.memory.add_memories(["用户喜欢咖啡"])
-
-        block = self.friend._memory_block()
-        self.assertIn("用户喜欢咖啡", block)
-        self.assertNotIn("happy", block)
-        self.assertNotIn("情绪", block)
-
     def test_prefix_never_includes_context_message(self):
         self.assertEqual(self.friend._memory_block(), "")
         prefix = self.friend.build_prefix_messages()
@@ -176,14 +167,28 @@ class ContextBlocksTestCase(unittest.TestCase):
             ["你好"],
         )
 
-    def test_new_conversation_changes_session(self):
+    def test_single_main_session_does_not_create_new_conversations(self):
         self.friend.memory.append_message("user", "你好")
-        before = self.friend.memory.get_session()["id"]
-
-        self.friend.new_conversation()
-
-        self.assertNotEqual(self.friend.memory.get_session()["id"], before)
-        self.assertEqual(self.friend.memory.get_recent_history(10), [])
+        reloaded = self._new_friend()
+        self.assertEqual(reloaded.memory.get_session()["session_id"], "main")
+        self.assertEqual(
+            [item["content"] for item in reloaded.memory.get_recent_history(10)],
+            ["你好"],
+        )
+        self.assertEqual(
+            [item["id"] for item in reloaded.conversation_store.list_sessions(kind="live")],
+            ["main"],
+        )
+        # /new 也是复用同一条 main 行：旧内容归档到历史层级 2，live 仍然只有 main。
+        reloaded.new_conversation()
+        self.assertEqual(reloaded.memory.get_recent_history(10), [])
+        self.assertEqual(
+            [item["id"] for item in reloaded.conversation_store.list_sessions(kind="live")],
+            ["main"],
+        )
+        self.assertEqual(
+            reloaded.conversation_store.list_sessions(kind="archive")[0]["level"], 2
+        )
 
 
 if __name__ == "__main__":

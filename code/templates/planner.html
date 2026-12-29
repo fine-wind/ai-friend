@@ -29,20 +29,6 @@
 
         .header h1 { font-size: 1.4rem; font-weight: 600; }
 
-        .header-links { display: flex; gap: 8px; flex-wrap: wrap; }
-
-        .pill-link {
-            color: white;
-            text-decoration: none;
-            background: rgba(255, 255, 255, 0.16);
-            border-radius: 999px;
-            padding: 8px 14px;
-            font-size: 0.88rem;
-            white-space: nowrap;
-        }
-
-        .pill-link:hover { background: rgba(255, 255, 255, 0.28); }
-
         .tabs {
             display: inline-flex;
             gap: 4px;
@@ -69,7 +55,84 @@
             font-weight: 600;
         }
 
+        .tab-count {
+            display: inline-block;
+            margin-left: 4px;
+            padding: 0 6px;
+            border-radius: 999px;
+            background: rgba(255, 255, 255, 0.24);
+            font-size: 0.72rem;
+            font-weight: 500;
+        }
+
+        .tab.active .tab-count {
+            background: #eef1fc;
+            color: #4c51bf;
+        }
+
         .panel[hidden] { display: none; }
+
+        .recycle-section + .recycle-section { margin-top: 26px; }
+
+        .recycle-section h2 {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            margin-bottom: 10px;
+            font-size: 1rem;
+        }
+
+        .recycle-count {
+            padding: 1px 8px;
+            border-radius: 999px;
+            background: #edf0f8;
+            color: #5a67d8;
+            font-size: 0.76rem;
+            font-weight: 500;
+        }
+
+        .recycle-list { display: flex; flex-direction: column; gap: 8px; }
+
+        .recycle-item {
+            display: flex;
+            align-items: flex-start;
+             justify-content: space-between;
+            gap: 12px;
+            flex-wrap: wrap;
+            padding: 12px 14px;
+            border: 1px solid #e6e9f2;
+            border-radius: 12px;
+            background: #fafbfe;
+        }
+
+        .recycle-main { flex: 1 1 260px; min-width: 0; }
+
+        .recycle-title {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 8px;
+            font-weight: 600;
+            font-size: 0.92rem;
+            overflow-wrap: anywhere;
+        }
+
+        .recycle-meta {
+            margin-top: 5px;
+            color: #718096;
+            font-size: 0.78rem;
+            line-height: 1.5;
+            overflow-wrap: anywhere;
+        }
+
+        .recycle-preview {
+            margin-top: 5px;
+            color: #4a5568;
+            font-size: 0.8rem;
+            line-height: 1.5;
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
+        }
 
         .card {
             background: rgba(255, 255, 255, 0.97);
@@ -632,21 +695,21 @@
             .modal-dialog { max-height: 94vh; }
         }
     </style>
+    <link rel="stylesheet" href="/site-nav.css">
+    <script src="/auth.js"></script>
 </head>
 <body>
     <div class="page">
         <div class="header">
             <h1>📅 日程</h1>
-            <div class="header-links">
-                <a class="pill-link" href="/">← 返回聊天</a>
-                <a class="pill-link" href="/settings">⚙ 设置</a>
-            </div>
+            <!-- @site-nav -->
         </div>
 
         <div class="tabs">
             <button class="tab active" id="calendarTab" type="button" data-tab="calendar">日历</button>
             <button class="tab" id="tasksTab" type="button" data-tab="tasks">定时任务</button>
             <button class="tab" id="blackboardTab" type="button" data-tab="blackboard">小黑板</button>
+            <button class="tab" id="recycleTab" type="button" data-tab="recycle">回收站 <span class="tab-count" id="recycleCount">0</span></button>
         </div>
 
         <section class="panel" id="calendarPanel">
@@ -674,7 +737,7 @@
                     <span>五</span><span>六</span><span>日</span>
                 </div>
                 <div class="calendar-grid" id="calendarGrid"></div>
-                <p class="muted calendar-hint">这是这个 agent 自己的日历：记录它自己的信息和周遭的信息，只是以日历的概念按日期存储。默认选中今天；点击日期先选中，再点一次选中的日期：当天有事项时打开列表，没有事项时直接新建。</p>
+                <p class="muted calendar-hint">这是这个 agent 自己的日历：记录它自己的信息和周遭的信息，只是以日历的概念按日期存储。默认选中今天；点击任意日期即可查看当天事项或直接新建。</p>
 
                 <div class="agenda">
                     <div class="section-head">
@@ -715,6 +778,25 @@
                     <label for="blackboardContent">小黑板内容</label>
                     <textarea id="blackboardContent" rows="14" maxlength="4000" placeholder="这里还没有内容"></textarea>
                     <p class="field-hint" id="blackboardHint">0 / 4000</p>
+                </div>
+            </div>
+        </section>
+
+        <section class="panel" id="recyclePanel" hidden>
+            <div class="card">
+                <div class="toolbar">
+                    <div class="scheduler-status">
+                        回收站里是已<strong>逻辑删除</strong>的日历事项和定时任务：它们仍保存在 SQLite 中，
+                        但不会再显示、提醒或执行。只有在这里手动「彻底删除」才会真正移除。
+                    </div>
+                </div>
+                <div class="recycle-section">
+                    <h2>已删除的日历事项 <span class="recycle-count" id="deletedEventCount">0</span></h2>
+                    <div class="recycle-list" id="deletedEventList"></div>
+                </div>
+                <div class="recycle-section">
+                    <h2>已删除的定时任务 <span class="recycle-count" id="deletedTaskCount">0</span></h2>
+                    <div class="recycle-list" id="deletedTaskList"></div>
                 </div>
             </div>
         </section>
@@ -795,8 +877,8 @@
                 </div>
             </div>
             <div class="modal-foot">
-                <button class="btn danger" id="deleteEventBtn" type="button" hidden>删除事项</button>
                 <div class="right">
+                    <button class="btn danger" id="deleteEventBtn" type="button" hidden>删除事项</button>
                     <button class="btn" type="button" data-close="event">取消</button>
                     <button class="btn primary" id="saveEventBtn" type="button">保存事项</button>
                 </div>
@@ -868,8 +950,8 @@
                 </div>
             </div>
             <div class="modal-foot">
-                <button class="btn danger" id="deleteTaskBtn" type="button" hidden>删除任务</button>
                 <div class="right">
+                    <button class="btn danger" id="deleteTaskBtn" type="button" hidden>删除任务</button>
                     <button class="btn" type="button" data-close="task">取消</button>
                     <button class="btn primary" id="saveTaskBtn" type="button">保存任务</button>
                 </div>
@@ -900,6 +982,8 @@
             month: today.getMonth() + 1,
             events: [],
             tasks: [],
+            deletedEvents: [],
+            deletedTasks: [],
             typeFilter: 'all',
             friendName: 'Agent',
             userName: '用户',
@@ -976,18 +1060,22 @@
         const calendarPanel = document.getElementById('calendarPanel');
         const tasksPanel = document.getElementById('tasksPanel');
         const blackboardPanel = document.getElementById('blackboardPanel');
+        const recyclePanel = document.getElementById('recyclePanel');
         const calendarTab = document.getElementById('calendarTab');
         const tasksTab = document.getElementById('tasksTab');
         const blackboardTab = document.getElementById('blackboardTab');
+        const recycleTab = document.getElementById('recycleTab');
         const tabPanels = {
             calendar: calendarPanel,
             tasks: tasksPanel,
             blackboard: blackboardPanel,
+            recycle: recyclePanel,
         };
         const tabButtons = {
             calendar: calendarTab,
             tasks: tasksTab,
             blackboard: blackboardTab,
+            recycle: recycleTab,
         };
 
         function switchTab(name) {
@@ -999,11 +1087,13 @@
             location.hash = name;
             if (name === 'tasks') loadTasks();
             if (name === 'blackboard') loadBlackboard();
+            if (name === 'recycle') renderRecycle();
         }
 
         calendarTab.addEventListener('click', () => switchTab('calendar'));
         tasksTab.addEventListener('click', () => switchTab('tasks'));
         blackboardTab.addEventListener('click', () => switchTab('blackboard'));
+        recycleTab.addEventListener('click', () => switchTab('recycle'));
 
         // ------------------------- 日历 -------------------------
         async function loadCalendar() {
@@ -1011,9 +1101,13 @@
             try {
                 const data = await apiGet(`/api/calendar/events?month=${encodeURIComponent(monthText)}`);
                 state.events = Array.isArray(data.events) ? data.events : [];
+                state.deletedEvents = Array.isArray(data.deleted_events)
+                    ? data.deleted_events
+                    : [];
                 applyTypeNames();
                 renderCalendar();
                 renderAgenda();
+                renderRecycle();
             } catch (error) {
                 calendarGrid.innerHTML = `<div class="empty">加载日历失败：${escapeHtml(error.message)}</div>`;
                 agendaList.innerHTML = '';
@@ -1201,7 +1295,6 @@
             if (state.selectedDate !== iso) {
                 state.selectedDate = iso;
                 renderCalendar();
-                return;
             }
             const dayEvents = eventsForDate(iso);
             if (dayEvents.length) {
@@ -1260,7 +1353,7 @@
             agendaCount.textContent = sorted.length ? `${sorted.length} 条` : '';
             if (!sorted.length) {
                 const emptyText = state.typeFilter === 'all'
-                    ? '这个月还没有事项。点日期选中后，再点一次选中的日期即可新建；也可以点上方「新建事项」。'
+                    ? '这个月还没有事项。点击任意日期即可直接新建；也可以点上方「新建事项」。'
                     : '这个月没有符合筛选类型的事项。';
                 agendaList.innerHTML = `<div class="empty">${emptyText}</div>`;
                 return;
@@ -1411,11 +1504,11 @@
 
         document.getElementById('deleteEventBtn').addEventListener('click', async () => {
             if (!state.editingEvent) return;
-            if (!window.confirm('确定删除这个事项吗？')) return;
+            if (!window.confirm('确定删除这个事项吗？\n删除后会移入回收站，可在回收站彻底删除。')) return;
             try {
                 await apiPost('/api/calendar/events/delete', { id: state.editingEvent.id });
                 closeModal(eventModal);
-                showToast('事项已删除');
+                showToast('事项已移入回收站');
                 await loadCalendar();
             } catch (error) {
                 showToast(`删除失败：${error.message}`, 'error');
@@ -1452,8 +1545,12 @@
             try {
                 const data = await apiGet('/api/tasks');
                 state.tasks = Array.isArray(data.tasks) ? data.tasks : [];
+                state.deletedTasks = Array.isArray(data.deleted_tasks)
+                    ? data.deleted_tasks
+                    : [];
                 renderScheduler(data.scheduler);
                 renderTasks();
+                renderRecycle();
             } catch (error) {
                 taskList.innerHTML = `<div class="empty">加载定时任务失败：${escapeHtml(error.message)}</div>`;
             }
@@ -1504,6 +1601,101 @@
             }).join('');
         }
 
+        // ------------------------- 回收站（逻辑删除的日历事项 / 定时任务） -------------------------
+        function deletedEventTitle(event) {
+            return isMemoryEvent(event) && event.notes ? event.notes : event.title;
+        }
+
+        function renderRecycle() {
+            const deletedEventList = document.getElementById('deletedEventList');
+            const deletedTaskList = document.getElementById('deletedTaskList');
+            const deletedEventCount = document.getElementById('deletedEventCount');
+            const deletedTaskCount = document.getElementById('deletedTaskCount');
+            const recycleCount = document.getElementById('recycleCount');
+            if (!deletedEventList || !deletedTaskList) return;
+            deletedEventCount.textContent = String(state.deletedEvents.length);
+            deletedTaskCount.textContent = String(state.deletedTasks.length);
+            recycleCount.textContent = String(
+                state.deletedEvents.length + state.deletedTasks.length
+            );
+
+            deletedEventList.innerHTML = state.deletedEvents.length
+                ? state.deletedEvents.map((event) => `
+                    <div class="recycle-item">
+                        <div class="recycle-main">
+                            <div class="recycle-title">
+                                ${escapeHtml(deletedEventTitle(event))}
+                                <span class="type-badge ${typeClass(event)}">${escapeHtml(typeLabel(event))}</span>
+                            </div>
+                            <div class="recycle-meta">
+                                ${escapeHtml(event.date || '')}${event.time ? ` ${escapeHtml(event.time)}` : ''}
+                                · 删除于 ${escapeHtml(formatDateTime(event.deleted_at))}
+                            </div>
+                        </div>
+                        <button class="btn danger small" type="button"
+                                data-purge-event-id="${escapeHtml(event.id)}">彻底删除</button>
+                    </div>`).join('')
+                : '<div class="empty">回收站里没有已删除的日历事项。</div>';
+
+            deletedTaskList.innerHTML = state.deletedTasks.length
+                ? state.deletedTasks.map((task) => `
+                    <div class="recycle-item">
+                        <div class="recycle-main">
+                            <div class="recycle-title">${escapeHtml(task.name || '未命名任务')}</div>
+                            <div class="recycle-meta">
+                                ${escapeHtml(task.schedule_text || task.schedule || '')}
+                                · 删除于 ${escapeHtml(formatDateTime(task.deleted_at))}
+                            </div>
+                            ${task.prompt ? `<div class="recycle-preview">${escapeHtml(task.prompt)}</div>` : ''}
+                        </div>
+                        <button class="btn danger small" type="button"
+                                data-purge-task-id="${escapeHtml(task.id)}">彻底删除</button>
+                    </div>`).join('')
+                : '<div class="empty">回收站里没有已删除的定时任务。</div>';
+        }
+
+        document.getElementById('deletedEventList').addEventListener('click', async (event) => {
+            const button = event.target.closest('[data-purge-event-id]');
+            if (!button) return;
+            const target = state.deletedEvents.find(
+                (entry) => entry.id === button.dataset.purgeEventId
+            );
+            if (!target) return;
+            if (!window.confirm(`彻底删除日历事项「${deletedEventTitle(target)}」吗？\n彻底删除后无法恢复。`)) {
+                return;
+            }
+            button.disabled = true;
+            try {
+                await apiPost('/api/calendar/events/purge', { id: target.id });
+                showToast('日历事项已彻底删除');
+                await loadCalendar();
+            } catch (error) {
+                button.disabled = false;
+                showToast(`彻底删除失败：${error.message}`, 'error');
+            }
+        });
+
+        document.getElementById('deletedTaskList').addEventListener('click', async (event) => {
+            const button = event.target.closest('[data-purge-task-id]');
+            if (!button) return;
+            const target = state.deletedTasks.find(
+                (entry) => entry.id === button.dataset.purgeTaskId
+            );
+            if (!target) return;
+            if (!window.confirm(`彻底删除定时任务「${target.name || '未命名任务'}」吗？\n彻底删除后无法恢复。`)) {
+                return;
+            }
+            button.disabled = true;
+            try {
+                await apiPost('/api/tasks/purge', { id: target.id });
+                showToast('定时任务已彻底删除');
+                await loadTasks();
+            } catch (error) {
+                button.disabled = false;
+                showToast(`彻底删除失败：${error.message}`, 'error');
+            }
+        });
+
         taskList.addEventListener('click', async (event) => {
             const button = event.target.closest('[data-action]');
             if (!button) return;
@@ -1542,10 +1734,10 @@
                 return;
             }
             if (action === 'delete') {
-                if (!window.confirm(`确定删除定时任务「${task.name}」吗？`)) return;
+                if (!window.confirm(`确定删除定时任务「${task.name}」吗？\n删除后会移入回收站，可在回收站彻底删除。`)) return;
                 try {
                     await apiPost('/api/tasks/delete', { id: task.id });
-                    showToast('定时任务已删除');
+                    showToast('定时任务已移入回收站');
                     await loadTasks();
                 } catch (error) {
                     showToast(`删除失败：${error.message}`, 'error');
@@ -1671,11 +1863,11 @@
 
         document.getElementById('deleteTaskBtn').addEventListener('click', async () => {
             if (!state.editingTask) return;
-            if (!window.confirm(`确定删除定时任务「${state.editingTask.name}」吗？`)) return;
+            if (!window.confirm(`确定删除定时任务「${state.editingTask.name}」吗？\n删除后会移入回收站，可在回收站彻底删除。`)) return;
             try {
                 await apiPost('/api/tasks/delete', { id: state.editingTask.id });
                 closeModal(taskModal);
-                showToast('定时任务已删除');
+                showToast('定时任务已移入回收站');
                 await loadTasks();
             } catch (error) {
                 showToast(`删除失败：${error.message}`, 'error');
@@ -1793,12 +1985,17 @@
         // ------------------------- 初始化 -------------------------
         async function init() {
             const hash = location.hash.replace('#', '');
-            switchTab(['tasks', 'blackboard'].includes(hash) ? hash : 'calendar');
+            switchTab(['tasks', 'blackboard', 'recycle'].includes(hash) ? hash : 'calendar');
             await Promise.all([loadNames(), loadCalendar(), loadTasks()]);
+            renderRecycle();
         }
 
         setInterval(() => {
             if (!tasksPanel.hidden && taskModal.hidden) loadTasks();
+            if (!recyclePanel.hidden && taskModal.hidden) {
+                loadCalendar();
+                loadTasks();
+            }
             if (!blackboardPanel.hidden && !blackboardDirty) loadBlackboard();
         }, 5000);
 

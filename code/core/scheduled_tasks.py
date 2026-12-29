@@ -1,45 +1,21 @@
-"""定时任务。
+"""定时任务（SQLite 存储 + 逻辑删除）。
 
-任务保存在 ``data/tasks.json``，由后台调度器按 ``next_run_at`` 执行：
+任务保存在 ``data/friend.db`` 的 ``scheduled_tasks`` 表里，由后台调度器按
+``next_run_at`` 执行。字段与旧版 ``data/tasks.json`` 保持一致，旧文件首次启动时
+自动迁移并改名为 ``tasks.json.migrated``。
 
-    {
-      "version": "1.0",
-      "updated_at": "2026-12-14T12:00:00",
-      "tasks": [
-        {
-          "id": "uuid",
-          "name": "早上查天气",
-          "prompt": "查一下今天的天气，简洁地告诉我",
-          "schedule": "daily",
-          "time": "08:00",
-          "weekdays": [],
-          "date": "",
-          "interval_minutes": 0,
-          "notify_chat": true,
-          "enabled": true,
-          "next_run_at": "2026-12-15T08:00:00",
-          "created_at": "...",
-          "updated_at": "...",
-          "last_run_at": "",
-          "last_status": "",
-          "last_result": "",
-          "last_error": "",
-          "run_count": 0,
-          "runs": []
-        }
-      ]
-    }
+- 删除由模型工具或页面触发：只写 ``deleted_at``（逻辑删除），不再执行、
+  不再出现在任务列表与调度器里；设置页 / 日程页的回收站能看到。
+- 只有用户在页面回收站里手动点「彻底删除」才会真的从数据库删除。
+- 页面仍然可以编辑任务；暴露给模型的工具只有新增 / 查询 / 删除，不再提供修改工具。
 
-支持的重复方式：
-
-- ``daily``：每天固定时间
-- ``weekly``：每周指定星期几的固定时间
-- ``once``：指定日期和时间执行一次
-- ``interval``：每隔 N 分钟执行一次
+支持的重复方式：``daily`` 每天固定时间、``weekly`` 每周指定星期几、``once``
+指定日期时间一次、``interval`` 每隔 N 分钟。
 """
 
 from __future__ import annotations
 
+import json
 import threading
 import uuid
 from datetime import date as date_cls
@@ -47,10 +23,19 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from .storage import read_json, write_json
+from .sqlite_store import (
+    connection,
+    ensure_schema,
+    get_meta,
+    lock_for,
+    set_meta,
+    transaction,
+)
+from .storage import read_json
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_TASKS_PATH = PROJECT_ROOT / "data" / "tasks.json"
+DEFAULT_DB_PATH = PROJECT_ROOT / "data" / "friend.db"
 
 SCHEDULE_TYPES = ("daily", "weekly", "once", "interval")
 WEEKDAY_NAMES = {
@@ -77,6 +62,8 @@ MAX_NAME_CHARS = 120
 MAX_PROMPT_CHARS = 4000
 MAX_RESULT_CHARS = 8000
 MAX_RUNS = 20
+
+_MIGRATION_KEY = "tasks_migrated"
 
 
 class ScheduledTaskError(ValueError):
@@ -303,51 +290,153 @@ def _validate_schedule_fields(
     raise ScheduledTaskError("未知的重复方式")
 
 
-class ScheduledTaskStore:
-    """读写定时任务与执行记录。"""
+_TASK_COLUMNS = (
+    "id", "name", "prompt", "schedule", "time", "weekdays", "date",
+    "interval_minutes", "notify_chat", "enabled", "created_at", "updated_at",
+    "deleted_at", "next_run_at", "last_run_at", "last_status", "last_result",
+    "last_error", "run_count", "runs",
+)
 
-    def __init__(self, tasks_path: Optional[str] = None) -> None:
+
+def _row_to_task(row: Any) -> Dict[str, Any]:
+    try:
+        weekdays = json.loads(row["weekdays"] or "[]")
+    except (TypeError, ValueError):
+        weekdays = []
+    try:
+        runs = json.loads(row["runs"] or "[]")
+    except (TypeError, ValueError):
+        runs = []
+    return {
+        "id": str(row["id"] or ""),
+        "name": str(row["name"] or ""),
+        "prompt": str(row["prompt"] or ""),
+        "schedule": str(row["schedule"] or ""),
+        "time": str(row["time"] or ""),
+        "weekdays": weekdays if isinstance(weekdays, list) else [],
+        "date": str(row["date"] or ""),
+        "interval_minutes": int(row["interval_minutes"] or 0),
+        "notify_chat": bool(row["notify_chat"]),
+        "enabled": bool(row["enabled"]),
+        "created_at": str(row["created_at"] or ""),
+        "updated_at": str(row["updated_at"] or ""),
+        "deleted_at": str(row["deleted_at"] or ""),
+        "next_run_at": str(row["next_run_at"] or ""),
+        "last_run_at": str(row["last_run_at"] or ""),
+        "last_status": str(row["last_status"] or ""),
+        "last_result": str(row["last_result"] or ""),
+        "last_error": str(row["last_error"] or ""),
+        "run_count": int(row["run_count"] or 0),
+        "runs": runs if isinstance(runs, list) else [],
+    }
+
+
+def _task_row_values(task: Dict[str, Any]) -> tuple:
+    return (
+        task.get("id"),
+        task.get("name", ""),
+        task.get("prompt", ""),
+        task.get("schedule", "daily"),
+        task.get("time", ""),
+        json.dumps(task.get("weekdays") or [], ensure_ascii=False),
+        task.get("date", ""),
+        int(task.get("interval_minutes") or 0),
+        1 if task.get("notify_chat", True) else 0,
+        1 if task.get("enabled", True) else 0,
+        task.get("created_at", ""),
+        task.get("updated_at", ""),
+        task.get("deleted_at", ""),
+        task.get("next_run_at", ""),
+        task.get("last_run_at", ""),
+        task.get("last_status", ""),
+        task.get("last_result", ""),
+        task.get("last_error", ""),
+        int(task.get("run_count") or 0),
+        json.dumps(task.get("runs") or [], ensure_ascii=False),
+    )
+
+
+_INSERT_SQL = (
+    "INSERT OR REPLACE INTO scheduled_tasks("
+    + ", ".join(_TASK_COLUMNS)
+    + ") VALUES("
+    + ",".join("?" for _ in _TASK_COLUMNS)
+    + ")"
+)
+
+_UPDATE_SQL = (
+    "UPDATE scheduled_tasks SET "
+    + ", ".join(f"{name} = ?" for name in _TASK_COLUMNS[1:])
+    + " WHERE id = ?"
+)
+
+
+class ScheduledTaskStore:
+    """读写 SQLite 里的定时任务与执行记录（逻辑删除）。"""
+
+    def __init__(
+        self,
+        tasks_path: Optional[str] = None,
+        *,
+        db_path: Optional[str] = None,
+    ) -> None:
         self.tasks_path = Path(tasks_path) if tasks_path else DEFAULT_TASKS_PATH
+        self.db_path = (
+            Path(db_path) if db_path else self.tasks_path.with_name("friend.db")
+        )
         self.tasks: List[Dict[str, Any]] = []
         self.updated_at = ""
-        self._lock = threading.RLock()
+        self._lock = lock_for(self.db_path)
+        ensure_schema(self.db_path)
         self.load()
 
-    # ------------------------- 读写文件 -------------------------
+    # ------------------------- 旧 JSON 迁移 -------------------------
+    def _migrate_legacy(self) -> None:
+        with self._lock, connection(self.db_path) as conn:
+            legacy_exists = self.tasks_path.is_file()
+            raw = read_json(self.tasks_path) if legacy_exists else None
+            with transaction(conn):
+                tasks = raw.get("tasks") if isinstance(raw, dict) else None
+                if isinstance(tasks, list):
+                    for item in tasks:
+                        if not isinstance(item, dict):
+                            continue
+                        try:
+                            task = self._normalize_task(item)
+                        except (ScheduledTaskError, ValueError):
+                            continue
+                        task["deleted_at"] = str(item.get("deleted_at") or "")
+                        conn.execute(_INSERT_SQL, _task_row_values(task))
+                set_meta(conn, _MIGRATION_KEY, "1")
+            if legacy_exists:
+                target = self.tasks_path.with_name(self.tasks_path.name + ".migrated")
+                try:
+                    self.tasks_path.replace(target)
+                except OSError as e:  # pragma: no cover
+                    print(f"重命名旧定时任务文件失败：{self.tasks_path}：{e}")
+
     def load(self) -> None:
         with self._lock:
-            self.tasks = []
-            self.updated_at = ""
-            if not self.tasks_path.exists():
-                return
-            raw = read_json(self.tasks_path)
-            if not isinstance(raw, dict):
-                print(f"定时任务文件格式不正确：{self.tasks_path}，将使用空任务列表")
-                return
-            self.updated_at = str(raw.get("updated_at") or "")
-            tasks = raw.get("tasks")
-            if not isinstance(tasks, list):
-                return
-            for item in tasks:
-                if not isinstance(item, dict):
-                    continue
+            self._migrate_legacy()
+            with connection(self.db_path) as conn:
+                rows = conn.execute(
+                    "SELECT * FROM scheduled_tasks WHERE deleted_at = ''"
+                ).fetchall()
+            tasks: List[Dict[str, Any]] = []
+            for row in rows:
+                raw_task = _row_to_task(row)
                 try:
-                    task = self._normalize_task(item)
+                    task = self._normalize_task(raw_task)
                 except (ScheduledTaskError, ValueError):
                     continue
-                self.tasks.append(task)
+                task["deleted_at"] = ""
+                tasks.append(task)
+            self.tasks = tasks
             self._sort()
-
-    def _save(self) -> None:
-        self.updated_at = datetime.now().isoformat()
-        write_json(
-            self.tasks_path,
-            {
-                "version": "1.0",
-                "updated_at": self.updated_at,
-                "tasks": self.tasks,
-            },
-        )
+            stamps = [
+                str(task.get("updated_at") or "") for task in self.tasks
+            ]
+            self.updated_at = max(stamps, default="")
 
     @staticmethod
     def _normalize_task(item: Dict[str, Any]) -> Dict[str, Any]:
@@ -368,6 +457,7 @@ class ScheduledTaskStore:
             "enabled": bool(item.get("enabled", True)),
             "created_at": str(item.get("created_at") or now),
             "updated_at": str(item.get("updated_at") or now),
+            "deleted_at": str(item.get("deleted_at") or ""),
             "last_run_at": str(item.get("last_run_at") or ""),
             "last_status": str(item.get("last_status") or ""),
             "last_result": str(item.get("last_result") or "")[:MAX_RESULT_CHARS],
@@ -416,6 +506,7 @@ class ScheduledTaskStore:
     def _public(task: Dict[str, Any], include_runs: bool = False) -> Dict[str, Any]:
         data = dict(task)
         data["schedule_text"] = describe_schedule(task)
+        data.pop("deleted_at", None)
         if not include_runs:
             data.pop("runs", None)
         return data
@@ -428,19 +519,56 @@ class ScheduledTaskStore:
                 for task in self.tasks
             ]
 
+    def list_deleted_tasks(self, include_runs: bool = False) -> List[Dict[str, Any]]:
+        with self._lock, connection(self.db_path) as conn:
+            rows = conn.execute(
+                "SELECT * FROM scheduled_tasks WHERE deleted_at != '' "
+                "ORDER BY deleted_at DESC, updated_at DESC, id DESC"
+            ).fetchall()
+        result: List[Dict[str, Any]] = []
+        for row in rows:
+            raw_task = _row_to_task(row)
+            try:
+                task = self._normalize_task(raw_task)
+            except (ScheduledTaskError, ValueError):
+                continue
+            task["deleted_at"] = str(row["deleted_at"] or "")
+            item = self._public(task, include_runs=include_runs)
+            item["deleted_at"] = task["deleted_at"]
+            item["were_enabled"] = bool(task.get("enabled"))
+            item["enabled"] = False
+            result.append(item)
+        return result
+
     def get_task(
         self,
         task_id: str,
         include_runs: bool = True,
+        *,
+        include_deleted: bool = False,
     ) -> Optional[Dict[str, Any]]:
         target = str(task_id or "").strip()
         if not target:
             return None
-        with self._lock:
-            for task in self.tasks:
-                if task.get("id") == target:
-                    return self._public(task, include_runs=include_runs)
-        return None
+        with connection(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT * FROM scheduled_tasks WHERE id = ?", (target,)
+            ).fetchone()
+        if row is None:
+            return None
+        raw_task = _row_to_task(row)
+        if raw_task.get("deleted_at") and not include_deleted:
+            return None
+        try:
+            task = self._normalize_task(raw_task)
+        except (ScheduledTaskError, ValueError):
+            return None
+        if raw_task.get("deleted_at"):
+            task["deleted_at"] = raw_task["deleted_at"]
+        data = self._public(task, include_runs=include_runs)
+        if raw_task.get("deleted_at"):
+            data["deleted_at"] = raw_task["deleted_at"]
+        return data
 
     def due_tasks(self, now: Optional[datetime] = None) -> List[Dict[str, Any]]:
         current = now or datetime.now()
@@ -462,13 +590,22 @@ class ScheduledTaskStore:
                 key=lambda task: task.get("next_run_at") or "9999",
                 default=None,
             )
+            deleted_count = self._count_deleted()
             return {
                 "tasks": len(self.tasks),
                 "enabled": len(enabled),
+                "deleted": deleted_count,
                 "next_run_at": next_task.get("next_run_at") if next_task else "",
                 "next_task": next_task.get("name") if next_task else "",
                 "updated_at": self.updated_at,
             }
+
+    def _count_deleted(self) -> int:
+        with connection(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS n FROM scheduled_tasks WHERE deleted_at != ''"
+            ).fetchone()
+        return int(row["n"] or 0)
 
     # ------------------------- 写入 -------------------------
     def add_task(
@@ -509,6 +646,7 @@ class ScheduledTaskStore:
             "next_run_at": next_run if enabled else "",
             "created_at": timestamp,
             "updated_at": timestamp,
+            "deleted_at": "",
             "last_run_at": "",
             "last_status": "",
             "last_result": "",
@@ -519,12 +657,15 @@ class ScheduledTaskStore:
         with self._lock:
             if len(self.tasks) >= MAX_TASKS:
                 raise ScheduledTaskError(f"定时任务最多 {MAX_TASKS} 个")
+            with connection(self.db_path) as conn:
+                conn.execute(_INSERT_SQL, _task_row_values(task))
             self.tasks.append(task)
             self._sort()
-            self._save()
+            self.updated_at = timestamp
         return self._public(task, include_runs=True)
 
     def update_task(self, task_id: str, **fields: Any) -> Dict[str, Any]:
+        """页面上编辑任务（模型工具不再提供修改能力）。"""
         target = str(task_id or "").strip()
         if not target:
             raise ScheduledTaskError("缺少任务 ID")
@@ -584,22 +725,65 @@ class ScheduledTaskStore:
             # 全部校验通过后再替换原任务，避免失败时留下半截修改
             task.clear()
             task.update(updated)
+            with connection(self.db_path) as conn:
+                conn.execute(_UPDATE_SQL, _task_row_values(task)[1:] + (task["id"],))
             self._sort()
-            self._save()
+            self.updated_at = updated["updated_at"]
             return self._public(task, include_runs=True)
 
     def delete_task(self, task_id: str) -> Dict[str, Any]:
+        """逻辑删除：写 deleted_at，停止调度，任务仍留在回收站。"""
         target = str(task_id or "").strip()
         if not target:
             raise ScheduledTaskError("缺少任务 ID")
         with self._lock:
-            before = len(self.tasks)
-            self.tasks = [task for task in self.tasks if task.get("id") != target]
-            if len(self.tasks) == before:
+            task = next(
+                (item for item in self.tasks if item.get("id") == target),
+                None,
+            )
+            if task is None:
                 raise ScheduledTaskError(f"找不到任务：{target}")
-            self._sort()
-            self._save()
-        return {"ok": True, "id": target}
+            now = datetime.now().isoformat()
+            task["deleted_at"] = now
+            task["updated_at"] = now
+            task["enabled"] = False
+            task["next_run_at"] = ""
+            with connection(self.db_path) as conn:
+                conn.execute(_UPDATE_SQL, _task_row_values(task)[1:] + (target,))
+            self.tasks = [item for item in self.tasks if item.get("id") != target]
+            self.updated_at = now
+            deleted = dict(task)
+        return {
+            "ok": True,
+            "id": target,
+            "deleted": True,
+            "logical_delete": True,
+            "deleted_at": now,
+            "task": self._public(deleted, include_runs=True),
+        }
+
+    def purge_task(self, task_id: str) -> Dict[str, Any]:
+        """彻底删除一个已逻辑删除的任务（页面回收站里由用户手动触发）。"""
+        target = str(task_id or "").strip()
+        if not target:
+            raise ScheduledTaskError("缺少任务 ID")
+        with self._lock, connection(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT deleted_at FROM scheduled_tasks WHERE id = ?", (target,)
+            ).fetchone()
+            if row is None:
+                raise ScheduledTaskError(f"找不到任务：{target}")
+            if not row["deleted_at"]:
+                raise ScheduledTaskError("只能彻底删除已逻辑删除的任务")
+            conn.execute("DELETE FROM scheduled_tasks WHERE id = ?", (target,))
+        return {"ok": True, "id": target, "purged": True}
+
+    def purge_deleted_tasks(self) -> int:
+        with self._lock, connection(self.db_path) as conn:
+            cur = conn.execute(
+                "DELETE FROM scheduled_tasks WHERE deleted_at != ''"
+            )
+            return int(cur.rowcount or 0)
 
     def record_run(
         self,
@@ -651,8 +835,10 @@ class ScheduledTaskStore:
             runs = list(task.get("runs") or [])
             runs.append(run)
             task["runs"] = runs[-MAX_RUNS:]
+            with connection(self.db_path) as conn:
+                conn.execute(_UPDATE_SQL, _task_row_values(task)[1:] + (task["id"],))
             self._sort()
-            self._save()
+            self.updated_at = task["updated_at"]
             return self._public(task, include_runs=True)
 
     def next_run_for(self, task: Dict[str, Any]) -> str:
