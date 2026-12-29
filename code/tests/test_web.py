@@ -230,7 +230,9 @@ class WebAPITestCase(unittest.TestCase):
         self.assertIn('id="stopBtn"', text)
         self.assertIn('data-mode="send"', text)
         self.assertIn("stopActiveTurn", text)
-        self.assertIn("interjectQueuedMessage", text)
+        self.assertIn("sendQueuedFirst", text)
+        self.assertIn("refreshQueuePanel", text)
+        self.assertIn("recoverAfterPageRestore", text)
         self.assertIn("queueSendBtn.disabled = false", text)
         self.assertIn("retryLastMessage", text)
         self.assertIn("context_usage", text)
@@ -737,28 +739,39 @@ class WebAPITestCase(unittest.TestCase):
 
         second_thread = threading.Thread(target=consume_second)
         second_thread.start()
+        second_thread.join(timeout=10)
 
-        # 回复中直接发送会取消旧轮次并开启新轮次（插话），不再返回 409
-        deadline = time.time() + 5
-        second_turn_id = None
-        while time.time() < deadline:
-            status, data = self._get_json("/api/chat/status")
-            if data.get("active") and data.get("turn_id") != first_turn_id:
-                second_turn_id = data.get("turn_id")
-                break
-            time.sleep(0.05)
-        self.assertTrue(second_turn_id)
+        # 回复中直接发送：进入后端待发送队列，返回 queued JSON，不取消旧轮次
+        self.assertEqual(second_result.get("status"), 200)
+        second_data = json.loads(second_result["body"])
+        self.assertTrue(second_data["queued"])
+        self.assertTrue(second_data["queue_id"])
+
+        status, data = self._get_json("/api/chat/queue")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(data["items"]), 1)
+        self.assertEqual(data["items"][0]["message"], "第二句")
+
+        # 旧轮次仍在进行，没有被取消
+        status, data = self._get_json("/api/chat/status")
+        self.assertTrue(data["active"])
+        self.assertEqual(data["turn_id"], first_turn_id)
 
         adapter.release.set()
         first_thread.join(timeout=10)
         resume_thread.join(timeout=10)
-        second_thread.join(timeout=10)
 
-        self.assertIn("cancelled", first_result["body"])
-        self.assertIn("cancelled", resume_result["body"])
-        self.assertEqual(second_result.get("status"), 200)
-        self.assertIn("慢回复", second_result["body"])
-        self.assertIn("done", second_result["body"])
+        # 第一轮结束后自动排空队列：第二轮开始并完成
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            status, data = self._get_json("/api/chat/status")
+            if not data["active"]:
+                break
+            time.sleep(0.05)
+        self.assertFalse(data["active"])
+
+        self.assertIn("done", first_result["body"])
+        self.assertIn("done", resume_result["body"])
         contents = [
             entry.get("content")
             for entry in web_interface._friend.memory.get_visible_history(0)
@@ -766,8 +779,37 @@ class WebAPITestCase(unittest.TestCase):
         self.assertIn("第一句", contents)
         self.assertIn("第二句", contents)
 
+        # 队列已排空
+        status, data = self._get_json("/api/chat/queue")
+        self.assertEqual(data["items"], [])
+
+        # interrupt=true 才插话：取消旧轮次立即开新轮次
+        adapter2 = SlowAdapter()
+        web_interface._friend.llm_adapter = adapter2
+        third_result = {}
+
+        def consume_third():
+            request = urllib.request.Request(
+                self.base + "/api/chat/stream",
+                data=json.dumps({"message": "第三句", "interrupt": True}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(request, timeout=10) as response:
+                third_result["status"] = response.status
+                third_result["body"] = response.read().decode("utf-8")
+
+        third_thread = threading.Thread(target=consume_third)
+        third_thread.start()
+        self.assertTrue(adapter2.started.wait(5))
         status, data = self._get_json("/api/chat/status")
-        self.assertFalse(data["active"])
+        self.assertTrue(data["active"])
+        adapter2.release.set()
+        third_thread.join(timeout=10)
+        self.assertEqual(third_result.get("status"), 200)
+        self.assertIn("慢回复", third_result["body"])
+        self.assertIn("done", third_result["body"])
+        web_interface._friend.llm_adapter = None
 
     def test_main_session_persists_across_runtime_reset(self):
         status, answer = self._post(

@@ -19,6 +19,8 @@ Web 交互界面 - 提供网页聊天、SSE 流式对话与设置页面
     GET  /api/sessions/deleted 设置页「已删除会话」列表
     POST /api/sessions/purge 用户手动彻底删除一条已逻辑删除的会话
     GET  /api/chat/status      当前是否有回复在进行
+    GET  /api/chat/queue       查看后端待发送队列
+    POST /api/chat/queue/discard  丢弃一条或全部待发送消息
     GET  /api/chat/resume      续接正在进行的 SSE 回复（刷新页面后使用）
     GET  /api/events           全局事件推送（分叉完成、日历提醒、自动轮次）
     GET  /api/friend           当前朋友的名称与系统提示词
@@ -35,7 +37,9 @@ Web 交互界面 - 提供网页聊天、SSE 流式对话与设置页面
     GET  /api/rag/documents    知识文档列表（?q=&status=active|deleted|all）
     GET  /api/rag/document     单篇知识文档（?id=&include_deleted=1）
     POST /api/chat             非流式聊天（兼容接口，始终主会话）
-    POST /api/chat/stream      SSE 流式聊天 {"message": "..."}（始终主会话）
+    POST /api/chat/stream      SSE 流式聊天 {"message": "..."}（始终主会话）；
+                               回复进行中默认进入后端待发送队列并返回 {"queued": true}，
+                               带 "interrupt": true 时停止旧回复立即插话
     POST /api/chat/new         主动开启新会话（等价于发送 /new）：归档旧主会话、历史层级 +1、重置空白主会话
     POST /api/friend           保存朋友名称与系统提示词 {"name","system_prompt"}
     POST /api/memory/settings  保存记忆设置（小黑板内容长度）
@@ -140,6 +144,8 @@ MAX_BODY_BYTES = 1024 * 1024       # 1 MB
 MAX_UPLOAD_BODY_BYTES = MAX_ATTACHMENT_BYTES + 64 * 1024
 MAX_LOGIN_BODY_BYTES = 16 * 1024
 MAX_MESSAGE_LENGTH = 4000
+# 后端待发送队列上限
+MAX_QUEUED_MESSAGES = 20
 MAX_PROMPT_LENGTH = 20000
 MAX_NAME_LENGTH = 80
 BACKEND_DEFAULTS = {
@@ -226,6 +232,10 @@ class ChatSession:
         self.chat_lock = chat_lock or threading.Lock()
         self.turn_lock = _turn_lock if primary else threading.Lock()
         self.turn: Optional[ChatTurn] = None
+        # 后端待发送队列：回复进行中收到的消息在这里排队，
+        # 页面关闭 / 刷新都不会丢失；当前轮次结束后自动依次发送。
+        self.pending_lock = threading.Lock()
+        self.pending: list[Dict[str, Any]] = []
 
     @property
     def friend(self) -> AIFriend:
@@ -434,6 +444,13 @@ def _run_turn(
             len(turn.events),
             elapsed_ms(started),
         )
+        # 本轮结束（正常 / 取消 / 出错）后，自动发送后端队列里的下一条消息
+        try:
+            runtime = _get_session_runtime(turn.session_id)
+            if runtime is not None:
+                drain_pending_queue(runtime)
+        except Exception:
+            traceback.print_exc()
 
 
 def start_chat_turn(
@@ -526,6 +543,88 @@ def start_chat_turn(
 def _current_turn_is_active(session_id: Optional[str] = None) -> bool:
     runtime = _get_session_runtime(session_id)
     return bool(runtime and runtime.is_active())
+
+
+def enqueue_pending_message(
+    runtime: "ChatSession",
+    message: str,
+    attachments: Optional[list[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """把一条消息放进会话的后端待发送队列。"""
+    item = {
+        "id": uuid.uuid4().hex,
+        "message": message,
+        "attachments": list(attachments or []),
+        "created_at": datetime.now().isoformat(),
+    }
+    with runtime.pending_lock:
+        runtime.pending.append(item)
+    return item
+
+
+def pop_pending_message(runtime: "ChatSession") -> Optional[Dict[str, Any]]:
+    with runtime.pending_lock:
+        if runtime.pending:
+            return runtime.pending.pop(0)
+    return None
+
+
+def discard_pending_message(
+    runtime: "ChatSession",
+    queue_id: Optional[str] = None,
+) -> list[Dict[str, Any]]:
+    """丢弃一条（指定 id）或全部待发送消息，返回剩余队列。"""
+    with runtime.pending_lock:
+        if queue_id:
+            runtime.pending = [
+                item for item in runtime.pending if item.get("id") != queue_id
+            ]
+        else:
+            runtime.pending = []
+        return [dict(item) for item in runtime.pending]
+
+
+def pending_queue_payload(runtime: "ChatSession") -> list[Dict[str, Any]]:
+    with runtime.pending_lock:
+        return [
+            {
+                "id": item.get("id"),
+                "message": item.get("message"),
+                "attachments": item.get("attachments") or [],
+                "created_at": item.get("created_at"),
+            }
+            for item in runtime.pending
+        ]
+
+
+def drain_pending_queue(runtime: "ChatSession") -> None:
+    """当前轮次结束后调用：队列里还有消息就自动开启下一轮。"""
+    try:
+        friend = runtime.friend
+    except Exception:
+        return
+    if friend is None or friend.llm_adapter is None:
+        return
+    item = pop_pending_message(runtime)
+    if item is None:
+        return
+    turn = start_chat_turn(
+        friend,
+        str(item.get("message") or ""),
+        attachments=item.get("attachments") or None,
+        session_id=runtime.id,
+    )
+    if turn is None:
+        # 被其它轮次抢占了，放回队首稍后再试
+        with runtime.pending_lock:
+            runtime.pending.insert(0, item)
+        return
+    publish_event({
+        "type": "turn_started",
+        "turn_id": turn.id,
+        "session_id": runtime.id,
+        "queued": True,
+    })
 
 
 def cancel_current_turn(
@@ -1385,19 +1484,48 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
-        # 同一会话内插话：先停止主会话正在生成的旧回复。
+        # 回复进行中：默认放进后端待发送队列（页面关了也不会丢）；
+        # 带 interrupt=true 时才停止旧回复立即插话。
         if _current_turn_is_active(session_id):
+            if not data.get("interrupt"):
+                with runtime.pending_lock:
+                    if len(runtime.pending) >= MAX_QUEUED_MESSAGES:
+                        self._send_json(
+                            {
+                                "success": False,
+                                "error": f"待发送消息太多了（最多 {MAX_QUEUED_MESSAGES} 条）",
+                            },
+                            HTTPStatus.CONFLICT,
+                        )
+                        return
+                item = enqueue_pending_message(runtime, message, attachments)
+                with runtime.pending_lock:
+                    position = len(runtime.pending)
+                logger.info(
+                    "消息已排队 -> session=%s queue_id=%s position=%d",
+                    session_id,
+                    item["id"],
+                    position,
+                )
+                self._send_json({
+                    "success": True,
+                    "queued": True,
+                    "queue_id": item["id"],
+                    "position": position,
+                    "session_id": session_id,
+                })
+                return
             cancel_current_turn(wait_timeout=5.0, session_id=session_id)
-        if _current_turn_is_active(session_id):
-            self._send_json(
-                {
-                    "success": False,
-                    "busy": True,
-                    "error": "上一轮回复仍在停止中，请稍后再试",
-                },
-                HTTPStatus.CONFLICT,
-            )
-            return
+            if _current_turn_is_active(session_id):
+                self._send_json(
+                    {
+                        "success": False,
+                        "busy": True,
+                        "error": "上一轮回复仍在停止中，请稍后再试",
+                    },
+                    HTTPStatus.CONFLICT,
+                )
+                return
 
         turn = start_chat_turn(
             friend,
@@ -1440,6 +1568,10 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
         """在取消旧轮次后归档旧主会话并重置为空白主会话。"""
         with _chat_lock:
             result = friend.new_conversation()
+        # 新会话清空待发送队列，旧消息不该带进来
+        runtime = _get_session_runtime(MAIN_SESSION_ID)
+        if runtime is not None:
+            discard_pending_message(runtime)
         result["success"] = True
         result["session_id"] = MAIN_SESSION_ID
         result["session"] = friend.get_current_session()
@@ -1696,6 +1828,36 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
             "failed": bool(turn and turn.failed),
             "retryable": retryable,
             "last_user_message_id": last_user_message_id,
+            "queued_count": len(pending_queue_payload(runtime)),
+        })
+
+    def _handle_chat_queue(self) -> None:
+        """``GET /api/chat/queue``：查看后端待发送队列。"""
+        requested_session = self._request_session_id()
+        runtime = _get_session_runtime(requested_session)
+        if runtime is None:
+            self._send_session_not_found(requested_session)
+            return
+        self._send_json({
+            "success": True,
+            "session_id": runtime.id,
+            "items": pending_queue_payload(runtime),
+        })
+
+    def _handle_chat_queue_discard(self, data: Optional[Dict[str, Any]] = None) -> None:
+        """``POST /api/chat/queue/discard``：丢弃一条或全部待发送消息。"""
+        data = data or {}
+        requested_session = self._request_session_id(data)
+        runtime = _get_session_runtime(requested_session)
+        if runtime is None:
+            self._send_session_not_found(requested_session)
+            return
+        queue_id = str(data.get("queue_id") or "").strip() or None
+        remaining = discard_pending_message(runtime, queue_id)
+        self._send_json({
+            "success": True,
+            "session_id": runtime.id,
+            "items": remaining,
         })
 
     def _handle_events(self) -> None:
@@ -2991,6 +3153,8 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                 })
             elif path == "/api/chat/status":
                 self._handle_chat_status()
+            elif path == "/api/chat/queue":
+                self._handle_chat_queue()
             elif path == "/api/chat/resume":
                 self._handle_chat_resume()
             elif path == "/api/sessions/deleted":
@@ -3093,6 +3257,10 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/chat/new":
             self._handle_chat_new(data)
+            return
+
+        if path == "/api/chat/queue/discard":
+            self._handle_chat_queue_discard(data)
             return
 
         if path == "/api/chat/stream":
