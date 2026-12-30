@@ -36,7 +36,7 @@ services:
     # .env 可选，仅在没有已保存配置时生效；不存在时自动忽略
     env_file:
       - path: .env
-        required: false
+        required: true
 
     # 让容器内可以用 host.docker.internal 访问宿主机的本地 LLM 服务
     extra_hosts:
