@@ -1,6 +1,7 @@
 """Web API 集成测试（使用随机空闲端口，不依赖外部服务）。"""
 
 import json
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -197,7 +198,6 @@ class WebAPITestCase(unittest.TestCase):
         current = nav.split('aria-current="page"', 1)[0].rsplit("<a ", 1)[1]
         self.assertIn(f'href="{active_href}"', current)
         for redundant in (
-            'href="/settings/deleted-sessions"',
             'href="/settings#ragBody"',
             "返回聊天",
         ):
@@ -282,12 +282,10 @@ class WebAPITestCase(unittest.TestCase):
         self.assertIn("Embedding / RAG", text)
         self.assertIn("MCP 工具", text)
         self.assertIn('aria-controls="mcpBody"', text)
-        self.assertIn("已删除会话", text)
-        self.assertIn('aria-controls="deletedSessionsBody"', text)
-        self.assertIn('id="deletedSessionList"', text)
-        self.assertIn("/api/sessions/deleted", text)
-        self.assertIn("/api/sessions/purge", text)
-        self.assertIn("彻底删除", text)
+        self.assertNotIn("已删除会话", text)
+        self.assertNotIn("deletedSessionsBody", text)
+        self.assertNotIn("/api/sessions/deleted", text)
+        self.assertNotIn("/api/sessions/purge", text)
         self.assertIn('class="card-header"', text)
         self.assertIn('href="/planner"', text)
         # 朋友设定应位于 LLM 后端之上，且各块都可折叠
@@ -307,19 +305,12 @@ class WebAPITestCase(unittest.TestCase):
         friend_body = text[text.index('id="friendBody"'):text.index('aria-controls="systemBody"')]
         self.assertNotIn('id="sendKey"', friend_body)
 
-        # 设置页的「已删除会话」也有独立地址（直接打开对应卡片）。
-        status, content_type, body = self._get("/settings/deleted-sessions")
-        self.assertEqual(status, 200)
-        self.assertEqual(content_type, "text/html")
-        self.assertIn("已删除会话", body.decode("utf-8"))
-
     def test_shared_primary_navigation(self):
         pages = {
             "/": "/",
             "/planner": "/planner",
             "/knowledge": "/knowledge",
             "/settings": "/settings",
-            "/settings/deleted-sessions": "/settings",
         }
         shared_nav = []
         for path, active_href in pages.items():
@@ -937,12 +928,14 @@ class WebAPITestCase(unittest.TestCase):
         )
         self.assertEqual(history["session"]["session_id"], "main")
         self.assertEqual(web_interface._friend.memory.get_session()["id"], old_session_id)
-        status, sessions = self._get_json("/api/sessions/deleted")
-        self.assertEqual(status, 200)
-        self.assertEqual(sessions["sessions"], [])
 
     def test_removed_conversation_management_routes(self):
-        for path in ("/api/sessions", "/api/sessions/all", "/api/chat/sessions"):
+        for path in (
+            "/api/sessions",
+            "/api/sessions/all",
+            "/api/chat/sessions",
+            "/api/sessions/deleted",
+        ):
             with self.assertRaises(urllib.error.HTTPError) as ctx:
                 self._get(path)
             self.assertEqual(ctx.exception.code, 404, path)
@@ -951,7 +944,9 @@ class WebAPITestCase(unittest.TestCase):
             "/api/chat/sessions/new",
             "/api/sessions/new",
             "/api/sessions/delete",
+            "/api/sessions/purge",
             "/api/history/sessions/delete",
+            "/api/history/sessions/purge",
             "/api/history/sessions/continue",
         ):
             status, data = self._post(path, {})
@@ -963,9 +958,13 @@ class WebAPITestCase(unittest.TestCase):
         friend.memory.append_message("user", "旧主会话内容")
         old_memory_id = friend.memory.get_session()["id"]
         # 模拟数据库里完全没有主会话（首次打开）。
-        friend.conversation_store.hard_delete_session(
-            "main", require_deleted=False
-        )
+        conn = sqlite3.connect(str(friend.db_path))
+        try:
+            conn.execute("PRAGMA foreign_keys = ON")
+            conn.execute("DELETE FROM sessions WHERE id = 'main'")
+            conn.commit()
+        finally:
+            conn.close()
         self.assertIsNone(friend.conversation_store.get_session_row("main"))
 
         status, _, body = self._get("/")
@@ -2253,52 +2252,6 @@ class WebAPITestCase(unittest.TestCase):
             (Path(self._test_tmp.name) / "mcp.json").read_text(encoding="utf-8")
         )
         self.assertFalse(saved["servers"][0]["enabled"])
-
-    def test_deleted_session_is_visible_and_purgeable_from_settings(self):
-        friend = web_interface._friend
-        friend.memory.append_message("user", "要查看的已删除会话")
-        friend.memory.append_message("ai", "已删除会话的回答")
-        archive_id = self._archive_main()["id"]
-        friend.conversation_store.soft_delete_session(archive_id)
-
-        status, deleted = self._get_json("/api/sessions/deleted")
-        self.assertEqual(status, 200)
-        self.assertEqual(deleted["total"], 1)
-        item = deleted["sessions"][0]
-        self.assertEqual(item["id"], archive_id)
-        self.assertEqual(item["title"], "要查看的已删除会话")
-        self.assertEqual(item["message_count"], 2)
-        self.assertTrue(item["deleted_at"])
-
-        # 已删除会话默认不可读；设置页带 include_deleted=1 可以查看原文。
-        with self.assertRaises(urllib.error.HTTPError) as ctx:
-            self._get(f"/api/history/sessions/{archive_id}")
-        self.assertEqual(ctx.exception.code, 404)
-        ctx.exception.close()
-        status, detail = self._get_json(
-            f"/api/history/sessions/{archive_id}?include_deleted=1&include_hidden=1"
-        )
-        self.assertEqual(status, 200)
-        self.assertTrue(detail["session"]["deleted_at"])
-        self.assertEqual(
-            [m["content"] for m in detail["session"]["messages"]],
-            ["要查看的已删除会话", "已删除会话的回答"],
-        )
-
-        # 设置页里能手动彻底删除。
-        status, data = self._post(
-            "/api/sessions/purge", {"id": archive_id}
-        )
-        self.assertEqual(status, 200, data)
-        self.assertTrue(data["purged"])
-        status, deleted = self._get_json("/api/sessions/deleted")
-        self.assertEqual(deleted["total"], 0)
-        self.assertEqual(deleted["sessions"], [])
-        self.assertEqual(friend.conversation_store.load_messages(archive_id), [])
-        with self.assertRaises(urllib.error.HTTPError) as ctx:
-            self._get(f"/api/history/sessions/{archive_id}?include_deleted=1")
-        self.assertEqual(ctx.exception.code, 404)
-        ctx.exception.close()
 
     def test_distill_summary_history_and_expandable_source_api(self):
         friend = web_interface._friend

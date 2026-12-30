@@ -120,35 +120,6 @@ class MainSessionTestCase(unittest.TestCase):
         row = self.friend.conversation_store.get_session_row("main")
         self.assertEqual(row["kind"], "live")
 
-    def test_deleted_main_is_recreated_only_when_opened_again(self):
-        self.friend.memory.append_message("user", "旧主会话内容")
-        self.friend.close()
-        store = ConversationStore(
-            str(self.tmp / "friend.db"), legacy_dir=str(self.tmp)
-        )
-        old_memory_id = store.get_session_row("main")["memory_session_id"]
-        store.soft_delete_session("main")
-
-        # 删除后库里暂时没有可用的 main；再次打开页面时会新建一条空白 main。
-        self.assertIsNone(store.get_session_row("main"))
-        reopened = self._make_friend()
-        try:
-            row = reopened.conversation_store.get_session_row("main")
-            self.assertIsNotNone(row)
-            self.assertEqual(row["kind"], "live")
-            self.assertNotEqual(row["memory_session_id"], old_memory_id)
-            self.assertEqual(reopened.memory.get_recent_history(0), [])
-            deleted = reopened.conversation_store.list_sessions(deleted=True)
-            self.assertEqual(len(deleted), 1)
-            self.assertTrue(deleted[0]["id"].startswith("deleted-main-"))
-            self.assertEqual(
-                [m["content"] for m in reopened.conversation_store.load_messages(
-                    deleted[0]["id"]
-                )],
-                ["旧主会话内容"],
-            )
-        finally:
-            reopened.close()
 
 
 if __name__ == "__main__":

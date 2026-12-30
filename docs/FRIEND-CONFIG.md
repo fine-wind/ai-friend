@@ -176,9 +176,9 @@ SQLite `data/friend.db` 的 `calendar_events` 表里。旧 `memory.md` 不会被
 
 - 聊天页不再显示左侧会话列表；聊天始终使用唯一主会话 `main`。各页面顶部统一显示「聊天」「日程」「知识库」「设置」（启用登录时还有「退出登录」）这组主导航，当前页高亮
 - 会话层级 `level`：主会话恒为 1，历史会话 2、3、4……越大越旧。`/new`、`distill` 压缩或 `POST /api/context/conversation` 实际修改 / 删除消息时，`ConversationStore.advance_levels()` 把全部历史会话（含回收站）层级 +1；`/api/history` 的 `session` 与工具结果带 `level` / `current_level`
-- 历史归档为只读：`GET /api/history/sessions` 列出摘要（带 `level`），`GET /api/history/sessions/<id>` 读取原文；已删除会话在设置页「已删除会话」查看原文并用 `POST /api/sessions/purge` 彻底删除（只能删已逻辑删除的会话）
-- 模型工具：`list_history_sessions` 列出全部未删除会话摘要（含 `level`），支持 `query` 搜索与 `level` 过滤；`read_history_session` 读取简洁转录（`role` / `content` / `timestamp`，`limit` / `offset` 分页，返回 `level`）；`search_conversation_history` 逐条搜索并分页返回片段（带 `level`，支持 `level` 过滤）。已逻辑删除的会话对工具与搜索不可见
-- `search_memory` 同时搜索记忆和全部未删除会话的对话记录（SQLite 全文关键词匹配，多个关键词需全部命中），对话结果带 `level`，可选 `level` 过滤
+- 历史归档为只读：`GET /api/history/sessions` 列出摘要（带 `level`），`GET /api/history/sessions/<id>` 读取原文
+- 模型工具：`list_history_sessions` 列出全部会话摘要（含 `level`），支持 `query` 搜索与 `level` 过滤；`read_history_session` 读取简洁转录（`role` / `content` / `timestamp`，`limit` / `offset` 分页，返回 `level`）；`search_conversation_history` 逐条搜索并分页返回片段（带 `level`，支持 `level` 过滤）
+- `search_memory` 同时搜索记忆和全部会话的对话记录（SQLite 全文关键词匹配，多个关键词需全部命中），对话结果带 `level`，可选 `level` 过滤
 - 归档标题跳过以旧版固定自动提示开头的用户消息（消息本身仍保留在正文中）；`data/distill/` 的提炼记录与归档相互独立
 
 ## `data/friend.db`（SQLite：日历与提醒）

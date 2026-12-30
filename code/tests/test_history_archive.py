@@ -307,62 +307,6 @@ class HistoryArchiveTestCase(unittest.TestCase):
         self.assertFalse((archive_dir / "main-20250102-030405.json").exists())
         self.assertTrue((archive_dir / "main-20250102-030405.json.migrated").exists())
 
-    def test_delete_session_is_logical_and_can_be_purged(self):
-        self._archive("待删除的历史", "待删除的回答")
-        self._archive("保留的历史", "保留的回答")
-        sessions = self.friend.archive_store.list_sessions()
-        target = next(item for item in sessions if item["title"] == "待删除的历史")
-        keep = next(item for item in sessions if item["title"] == "保留的历史")
-        self.friend.memory.append_message("user", "当前会话不受影响")
-
-        deleted = self.friend.archive_store.delete_session(target["id"])
-
-        self.assertEqual(deleted["id"], target["id"])
-        self.assertTrue(deleted["deleted_at"])
-        remaining = self.friend.archive_store.list_sessions()
-        self.assertEqual([item["id"] for item in remaining], [keep["id"]])
-        self.assertEqual(
-            [item["content"] for item in self.friend.memory.get_recent_history(0)],
-            ["当前会话不受影响"],
-        )
-        # 逻辑删除后，默认列表 / 读取 / 模型搜索都看不到它。
-        with self.assertRaises(ValueError):
-            self.friend.archive_store.read(target["id"])
-        self.assertEqual(
-            [item["id"] for item in self.friend.archive_store.list_deleted_sessions()],
-            [target["id"]],
-        )
-        self.assertTrue(
-            any(
-                item["id"] == target["id"]
-                for item in self.friend.archive_store.list_deleted_sessions()
-            )
-        )
-        found = json.loads(self.friend.tools.execute(
-            "search_conversation_history", {"query": "待删除"}
-        ))
-        self.assertEqual(found["total"], 0)
-        # 已删除会话不进左侧统一列表，但消息仍在 SQLite 里。
-        self.assertNotIn(
-            target["id"],
-            [item["id"] for item in self.friend.archive_store.list_all_sessions()],
-        )
-        conn_messages = self.friend.conversation_store.load_messages(target["id"])
-        self.assertEqual([m["content"] for m in conn_messages], ["待删除的历史", "待删除的回答"])
-        # 设置页可以查看并手动彻底删除。
-        record = self.friend.archive_store.read(
-            target["id"], include_deleted=True, allow_live=True
-        )
-        self.assertEqual(record["title"], "待删除的历史")
-        purged = self.friend.archive_store.purge_session(target["id"])
-        self.assertEqual(purged["id"], target["id"])
-        self.assertEqual(self.friend.archive_store.list_deleted_sessions(), [])
-        self.assertEqual(self.friend.conversation_store.load_messages(target["id"]), [])
-        with self.assertRaises(ValueError):
-            self.friend.archive_store.purge_session(target["id"])
-        with self.assertRaises(ValueError):
-            self.friend.archive_store.delete_session("../main")
-
     def test_history_sessions_expose_archive_metadata(self):
         self._archive("带层级的历史", "带层级的回答")
         session = self.friend.archive_store.list_sessions()[0]

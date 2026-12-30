@@ -7,8 +7,7 @@
 - **长期记忆在这个 agent 自己的日历里**：SQLite `calendar_events` 表中 `type=memory` 的事项，按日期记录；保存时标题放预览、超长内容放备注。`data/memory.md` 不再读取或写入
 - **看板用 JSON**：`data/blackboard.json` 保存多条独立事项（每条含 `id / content / created_at / updated_at / updated_by`），可以单独增删改；每次编辑前把所有事项拼接的旧内容备份到 `data/blackboard-backups/blackboard-<时间>.txt`。旧版纯文本 `data/blackboard.txt` 或旧 `content` 格式首次读取时迁移为一条事项，旧文件改名保留
 - **会话与消息（SQLite）**：`sessions` 表一行一个会话（`id`、`kind=live|archive`、`title`、`started_at`、`archived_at`、`updated_at`、`deleted_at`、`memory_session_id`、`level`），`messages` 表一行一条消息（`session_id`、`id`、`seq`、`role`、`content`、`timestamp`、`hidden`、`kind`、`data` JSON）。消息的 `steps` / `reasoning` / `attachments` / `options` / `tool_arguments` 等全部保存在 `data` JSON 里。`hidden=true` 的后台事件默认不进聊天历史，页面用 `include_hidden=1` 单独展示。`distill` 的压缩摘要是主线里一条 `role=ai`、`kind=distill_summary` 的可见消息，`data.distill` 记录 `time`（对应提炼记录）、`source_ids`（被压缩的原消息 id）、`source_count` / `content_count`、`archived_session_id` 与 `level`
-- **唯一主会话 + 会话层级**：聊天永远使用 `main`（`kind=live` 只有这一条）。聊天页没有新建按钮 / 左侧会话列表，`/api/sessions/new`、`/api/sessions/delete`、`/api/history/sessions/continue` 等接口已删除；网页不再发送 `session_id`（接口仍接受缺省 / `main`，其它 id 返回 404）。发送 `/new` 或 `POST /api/chat/new` 会主动开启新会话：当前主会话归档为历史层级 2，全部旧历史层级 +1，`main` 清空消息、换新的 `memory_session_id` / `started_at`、层级重置为 1。`main` 只在第一次打开（或旧主会话被逻辑删除后再次打开）时由 `ensure_main_session()` 创建，之后每次打开复用同一条。旧版遗留的非 `main` live 会话在 `ensure_schema()` 中一次性转为 `kind=archive`（消息保留，可被历史工具读取）。`sessions.level`：主会话恒为 1，历史会话按新旧为 2、3、4……（越大越旧；旧库升级时按 `archived_at / updated_at` 从新到旧分配 2、3、4……）。`ConversationStore.advance_levels(reason)` 把全部历史会话（含回收站）层级 +1，由 `/new`、`distill` 与 `POST /api/context/conversation` 的实际修改触发；`start_new_main_conversation()` 负责 `/new` 的原子操作（旧主会话归档为层级 2、旧历史 +1、主会话重置为层级 1）。`get_current_session()`、`/api/history` 的 `session` 与历史工具结果都带 `level` / `current_level` / `level_summary`
-- **会话逻辑删除**：`sessions.deleted_at` 非空即已逻辑删除（消息仍保留在 SQLite）。删除主会话后旧会话改名为 `deleted-main-<时间>` 留在已删除列表，下次打开时才会新建空白 `main`（沿用原层级）。设置页「已删除会话」页面可查看已删除会话原文并手动**彻底删除**（`DELETE` 会话，消息级联删除）。模型工具与搜索都看不到已删除会话
+- **唯一主会话 + 会话层级**：聊天永远使用 `main`（`kind=live` 只有这一条）。聊天页没有新建按钮 / 左侧会话列表，`/api/sessions/new`、`/api/sessions/delete`、`/api/history/sessions/continue` 等接口已删除；网页不再发送 `session_id`（接口仍接受缺省 / `main`，其它 id 返回 404）。发送 `/new` 或 `POST /api/chat/new` 会主动开启新会话：当前主会话归档为历史层级 2，全部旧历史层级 +1，`main` 清空消息、换新的 `memory_session_id` / `started_at`、层级重置为 1。`main` 只在第一次打开（数据库里还没有主会话）时由 `ensure_main_session()` 创建，之后每次打开复用同一条。旧版遗留的非 `main` live 会话在 `ensure_schema()` 中一次性转为 `kind=archive`（消息保留，可被历史工具读取）。`sessions.level`：主会话恒为 1，历史会话按新旧为 2、3、4……（越大越旧；旧库升级时按 `archived_at / updated_at` 从新到旧分配 2、3、4……）。`ConversationStore.advance_levels(reason)` 把全部历史会话（含回收站）层级 +1，由 `/new`、`distill` 与 `POST /api/context/conversation` 的实际修改触发；`start_new_main_conversation()` 负责 `/new` 的原子操作（旧主会话归档为层级 2、旧历史 +1、主会话重置为层级 1）。`get_current_session()`、`/api/history` 的 `session` 与历史工具结果都带 `level` / `current_level` / `level_summary`
 - **聊天附件**：`data/uploads/<id>.bin` 存二进制，`<id>.json` 存名称、MIME、类型和大小；消息里的 `attachments` 只保存元数据
 - **对话提炼记录**：`data/distill/<YYYYMMDD-HHMMSS>.json`（`{"提炼": 总结, "原内容": [原消息...], "level": 2, "session_id": "main", "summary_message_id": 摘要消息 id, "source_message_ids": [原消息 id...], "source_count": 原消息数, "source_start": 起始序号, "source_end": 结束序号, "archived_session_id": 归档会话 id}`）。`level` 是对应的历史层级，同秒冲突追加序号；归档完成后补写 `archived_session_id`。旧记录没有来源字段时仍可读取
 - **知识库**：`data/knowledge/` 保存原文 Markdown/文本；`data/knowledge_catalog.json` 保存稳定文档 ID、标题、源文件、时间与 `deleted_at` 逻辑删除标记；`data/rag_index.json` 保存向量索引（向量由独立的 Embedding 服务生成，与 LLM 适配器无关）
@@ -27,8 +26,8 @@
 │   ├── main.py                    # 启动入口
 │   ├── core/
 │   │   ├── ai_friend.py           # 消息拼装、异步分叉、工具循环、RAG、后台事件
-│   │   ├── archive_store.py        # 会话（归档）摘要、详情、模型转录、逻辑删除与彻底删除接口
-│   │   ├── conversation_store.py   # SQLite 会话/消息存储、搜索、归档、逻辑删除、彻底删除
+│   │   ├── archive_store.py        # 会话（归档）摘要、详情与模型转录接口
+│   │   ├── conversation_store.py   # SQLite 会话/消息存储、搜索与归档
 │   │   ├── sqlite_store.py         # SQLite schema、短连接、事务、迁移辅助
 │   │   ├── attachments.py        # 聊天附件存储与多模态内容块
 │   │   ├── cancellation.py       # 停止生成的取消令牌
@@ -108,14 +107,12 @@
 | GET  | `/api/history?limit=50`  | 本次会话历史（`include_hidden=1` 时含后台事件；提醒消息带 `ackable` / `event_id`；AI 消息可带 `steps` 展示步骤） |
 | GET  | `/api/chat/status`       | 指定会话是否有回复在进行（`?session_id=`；`active` / `turn_id`，不传时为主会话） |
 | GET  | `/api/chat/resume`       | 续接指定会话正在进行的 SSE 回复（`?session_id=`；刷新页面后使用） |
-| GET  | `/api/sessions/deleted`  | 设置页「已删除会话」：列出所有已逻辑删除的会话（含 `deleted_at` / `title` / `message_count` / `preview` / `level`） |
 | GET  | `/api/attachments/<id>`  | 读取已上传的聊天附件                                          |
 | GET  | `/api/events`            | 全局事件推送（SSE：自动轮次、分叉完成、日历提醒等） |
 | GET  | `/api/history/sessions`  | 未删除的归档会话列表（SQLite；`?limit=` 控制条数） |
-| GET  | `/api/history/sessions/<id>` | 某个归档会话的完整消息（`?include_hidden=1` 含隐藏消息；`?include_deleted=1` 供设置页查看已删除会话；找不到返回 404） |
+| GET  | `/api/history/sessions/<id>` | 某个归档会话的完整消息（`?include_hidden=1` 含隐藏消息；找不到返回 404） |
 | GET  | `/api/distill/<time>`    | 一次对话压缩的完整记录：`提炼`（摘要）、`原内容`（被压缩的原消息）、`summary_message_id` / `source_message_ids` / `archived_session_id` 等来源字段；找不到返回 404。聊天页展开压缩摘要时用它懒加载原对话 |
 | POST | `/api/chat/new`         | 与发送 `/new` 命令相同：归档当前主会话到历史层级 2、全部旧历史层级 +1、重置空白主会话（正在回复时先取消旧轮次）；返回 `archived_session_id` / `archived_messages` / `history_level` / `session` |
-| POST | `/api/sessions/purge` | 手动彻底删除一条**已逻辑删除**的会话 `{"id"}`，消息随外键级联删除；未逻辑删除返回 400 |
 | GET  | `/api/friend`            | 朋友名称、用户名称、系统提示词（含兼容字段 `send_key`）      |
 | GET  | `/api/system/settings`   | 系统设定（`send_key` / `dynamic_session_title`）             |
 | GET  | `/api/memory/settings`   | 记忆设置（看板内容长度）与当前状态                        |

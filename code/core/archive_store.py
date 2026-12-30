@@ -3,11 +3,8 @@
 底层数据现在全部保存在 SQLite 的 ``sessions`` / ``messages`` 表里（见
 ``conversation_store.py``）。这个模块保留原来的调用接口，并负责：
 
-- ``list_sessions()``：按归档时间从新到旧返回未删除的归档会话摘要；
-- ``list_deleted_sessions()``：已逻辑删除的会话（设置页「已删除会话」页面使用）；
-- ``read()`` / ``read_transcript()``：读取完整消息或给模型阅读的简洁转录；
-- ``delete_session()``：逻辑删除（写 ``deleted_at``，消息仍保留）；
-- ``purge_session()``：用户手动彻底删除（从 SQLite 中删除会话和消息）。
+- ``list_sessions()``：按归档时间从新到旧返回归档会话摘要；
+- ``read()`` / ``read_transcript()``：读取完整消息或给模型阅读的简洁转录。
 
 当前唯一的主会话与历史会话的存储使用同一个 ``ConversationStore``；主会话是
 ``id == 'main'`` 的 live 会话，历史会话是 ``kind == 'archive'`` 的归档，按时间
@@ -41,7 +38,7 @@ TRANSCRIPT_MAX_CONTENT_CHARS = 6000
 
 
 class ArchiveStore:
-    """SQLite 里的会话读取 / 逻辑删除 / 彻底删除接口。"""
+    """SQLite 里的会话读取接口。"""
 
     # 兼容旧调用：web_interface / 测试会通过 ArchiveStore._extract_title 取标题。
     _extract_title = staticmethod(extract_title)
@@ -61,34 +58,18 @@ class ArchiveStore:
             legacy_dir = str(self.directory.resolve().parent)
             self.store = ConversationStore(str(db_path), legacy_dir=legacy_dir)
     # ------------------------- 列表 -------------------------
-    def list_sessions(
-        self,
-        limit: Optional[int] = None,
-        *,
-        include_deleted: bool = False,
-    ) -> List[Dict[str, Any]]:
-        """未删除的归档会话摘要，按归档时间从新到旧。"""
+    def list_sessions(self, limit: Optional[int] = None) -> List[Dict[str, Any]]:
+        """归档会话摘要，按归档时间从新到旧。"""
         self.store.import_pending_legacy()
-        summaries = self.store.list_sessions(
-            kind="archive", deleted=None
-        )
-        if include_deleted:
-            summaries = self.store.list_sessions(kind="archive", deleted=None)
-            summaries += self.store.list_sessions(kind="archive", deleted=True)
-            summaries.sort(key=lambda item: str(item.get("archived_at") or ""), reverse=True)
+        summaries = self.store.list_sessions(kind="archive")
         if limit is not None and limit > 0:
             summaries = summaries[: int(limit)]
         return summaries
 
-    def list_deleted_sessions(self) -> List[Dict[str, Any]]:
-        """所有已逻辑删除的会话（包括历史归档与旧主会话）。"""
-        self.store.import_pending_legacy()
-        return self.store.list_deleted_sessions()
-
     def list_all_sessions(self, limit: Optional[int] = None) -> List[Dict[str, Any]]:
-        """未删除的全部会话（live 与 archive 统一返回）。"""
+        """全部会话（live 与 archive 统一返回）。"""
         self.store.import_pending_legacy()
-        return self.store.list_sessions(deleted=None, limit=limit)
+        return self.store.list_sessions(limit=limit)
 
     # ------------------------- 读取 -------------------------
     @staticmethod
@@ -114,12 +95,11 @@ class ArchiveStore:
         self,
         session_id: str,
         *,
-        include_deleted: bool = False,
         allow_live: bool = False,
     ) -> Dict[str, Any]:
         self.store.import_pending_legacy()
         sid = self._validate_id(session_id)
-        row = self.store.get_session_row(sid, include_deleted=include_deleted)
+        row = self.store.get_session_row(sid)
         if row is None:
             available = "、".join(
                 str(item.get("id")) for item in self.list_sessions()
@@ -127,11 +107,7 @@ class ArchiveStore:
             raise ValueError(
                 f"找不到历史会话「{session_id}」；可用的会话 id：{available}"
             )
-        if (
-            not include_deleted
-            and row.get("kind") != "archive"
-            and not allow_live
-        ):
+        if row.get("kind") != "archive" and not allow_live:
             raise ValueError(f"找不到历史会话「{session_id}」")
         return row
 
@@ -139,17 +115,10 @@ class ArchiveStore:
         self,
         session_id: str,
         *,
-        include_deleted: bool = False,
         allow_live: bool = False,
     ) -> Dict[str, Any]:
-        row = self._resolve_row(
-            session_id,
-            include_deleted=include_deleted,
-            allow_live=allow_live,
-        )
-        summary = self.store.summarize_session(
-            row["id"], include_deleted=True
-        ) or {}
+        row = self._resolve_row(session_id, allow_live=allow_live)
+        summary = self.store.summarize_session(row["id"]) or {}
         raw_messages = self.store.load_messages(row["id"])
         messages = self._normalize_messages(raw_messages)
         visible = [
@@ -177,31 +146,15 @@ class ArchiveStore:
         session_id: str,
         include_hidden: bool = True,
         *,
-        include_deleted: bool = False,
         allow_live: bool = False,
     ) -> Dict[str, Any]:
-        """读取一次会话的完整消息；已逻辑删除的会话默认不可读。"""
-        record = self._read_record(
-            session_id,
-            include_deleted=include_deleted,
-            allow_live=allow_live,
-        )
+        """读取一次会话的完整消息。"""
+        record = self._read_record(session_id, allow_live=allow_live)
         if not include_hidden:
             record["messages"] = [
                 entry for entry in record["messages"] if not entry.get("hidden")
             ]
         return record
-
-    def delete_session(self, session_id: str) -> Dict[str, Any]:
-        """逻辑删除一个会话（写 deleted_at，消息保留，可由用户彻底删除）。"""
-        sid = self._validate_id(session_id)
-        summary = self.store.soft_delete_session(sid)
-        return summary
-
-    def purge_session(self, session_id: str) -> Dict[str, Any]:
-        """彻底删除一个已经逻辑删除的会话。"""
-        sid = self._validate_id(session_id)
-        return self.store.hard_delete_session(sid)
 
     # ------------------------- 给模型的简洁转录 -------------------------
     @staticmethod

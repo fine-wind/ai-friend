@@ -403,75 +403,6 @@
         .mcp-form h3 { font-size: 0.96rem; margin-bottom: 14px; color: #2d3748; }
         .mcp-hidden { display: none !important; }
 
-        .deleted-session-list { display: flex; flex-direction: column; gap: 10px; }
-
-        .deleted-session {
-            padding: 12px 14px;
-            border: 1px solid #e6e9f2;
-            border-radius: 12px;
-            background: #f8f9fd;
-        }
-
-        .deleted-session-head {
-            display: flex;
-            align-items: flex-start;
-            justify-content: space-between;
-            gap: 10px 14px;
-            flex-wrap: wrap;
-        }
-
-        .deleted-session-main { flex: 1 1 280px; min-width: 0; }
-
-        .deleted-session-title {
-            font-weight: 600;
-            font-size: 0.93rem;
-            overflow-wrap: anywhere;
-        }
-
-        .deleted-session-meta {
-            margin-top: 4px;
-            color: #718096;
-            font-size: 0.78rem;
-            line-height: 1.5;
-            overflow-wrap: anywhere;
-        }
-
-        .deleted-session-preview {
-            margin-top: 6px;
-            color: #4a5568;
-            font-size: 0.8rem;
-            line-height: 1.5;
-            overflow-wrap: anywhere;
-        }
-
-        .deleted-session-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
-        .deleted-session-actions .btn { padding: 6px 11px; font-size: 0.79rem; border-radius: 8px; }
-        .deleted-session-actions .btn:disabled { opacity: 0.55; cursor: not-allowed; }
-
-        .deleted-session-messages {
-            margin-top: 12px;
-            padding-top: 12px;
-            border-top: 1px solid #e4e8f2;
-            display: flex;
-            flex-direction: column;
-            gap: 8px;
-            max-height: 320px;
-            overflow-y: auto;
-        }
-
-        .deleted-message {
-            padding: 8px 10px;
-            border: 1px solid #edf0f7;
-            border-radius: 9px;
-            background: #fff;
-            font-size: 0.82rem;
-            line-height: 1.55;
-            white-space: pre-wrap;
-            overflow-wrap: anywhere;
-        }
-
-        .deleted-message-role { color: #5a67d8; font-weight: 600; margin-right: 6px; }
-
         @media (max-width: 760px) {
             .card-grid.has-expanded .card-header { padding: 14px; gap: 10px 8px; }
             .card-grid.has-expanded .card-icon { width: 34px; height: 34px; font-size: 1rem; }
@@ -923,29 +854,6 @@
             </div>
         </div>
 
-        <div class="card collapsed">
-            <button class="card-header" type="button" aria-expanded="false" aria-controls="deletedSessionsBody">
-                <span class="card-icon" aria-hidden="true">🗑</span>
-                <span class="card-heading">
-                    <span class="card-title">已删除会话</span>
-                    <span class="card-desc">查看逻辑删除的会话，手动彻底删除</span>
-                </span>
-                <span class="card-meta">
-                    <span class="card-summary muted" id="deletedSessionsCardSummary">读取中…</span>
-                    <span class="chevron" aria-hidden="true">▾</span>
-                </span>
-            </button>
-            <div class="card-body" id="deletedSessionsBody">
-                <p class="hint" style="margin-bottom: 14px;">
-                    这里显示已逻辑删除的历史会话（包括旧的主会话）。逻辑删除的消息仍保存在 SQLite 中；
-                    只有点击「彻底删除」才会真正移除且无法恢复。
-                </p>
-                <div class="deleted-session-list" id="deletedSessionList">
-                    <div class="mcp-empty">正在读取已删除会话…</div>
-                </div>
-                <div class="status" id="deletedSessionsStatus" hidden></div>
-            </div>
-        </div>
         </div>
     </div>
 
@@ -1027,9 +935,6 @@
         const mcpTimeoutInput = document.getElementById('mcpTimeout');
         const mcpSaveBtn = document.getElementById('mcpSaveBtn');
         const mcpCancelBtn = document.getElementById('mcpCancelBtn');
-        const deletedSessionsCardSummary = document.getElementById('deletedSessionsCardSummary');
-        const deletedSessionList = document.getElementById('deletedSessionList');
-        const deletedSessionsStatus = document.getElementById('deletedSessionsStatus');
 
         const BACKENDS = {
             ollama: {
@@ -2220,210 +2125,6 @@
             }
         }
 
-        // ------------------------- 已删除会话（逻辑删除 → 查看 / 彻底删除） -------------------------
-        let deletedSessions = [];
-
-        function setDeletedSessionsStatus(message, type = 'info') {
-            deletedSessionsStatus.hidden = !message;
-            if (!message) return;
-            deletedSessionsStatus.className = `status ${type}`;
-            deletedSessionsStatus.textContent = message;
-        }
-
-        function deletedMessageRoleLabel(role) {
-            if (role === 'user') return '用户';
-            if (role === 'ai' || role === 'assistant') return 'AI';
-            if (role === 'system') return '系统';
-            if (role === 'tool') return '工具';
-            return role || '消息';
-        }
-
-        function renderDeletedMessages(container, messages) {
-            container.innerHTML = '';
-            if (!Array.isArray(messages) || !messages.length) {
-                const empty = document.createElement('div');
-                empty.className = 'hint';
-                empty.textContent = '这条会话没有消息。';
-                container.appendChild(empty);
-                return;
-            }
-            messages.forEach((message) => {
-                const row = document.createElement('div');
-                row.className = 'deleted-message';
-                const role = document.createElement('span');
-                role.className = 'deleted-message-role';
-                role.textContent = deletedMessageRoleLabel(message.role)
-                    + (message.hidden ? ' · 后台' : '');
-                row.appendChild(role);
-                row.appendChild(document.createTextNode(String(message.content || '')));
-                container.appendChild(row);
-            });
-        }
-
-        function renderDeletedSessions(sessions) {
-            deletedSessions = Array.isArray(sessions) ? sessions : [];
-            deletedSessionList.innerHTML = '';
-            if (!deletedSessions.length) {
-                setCardSummary(deletedSessionsCardSummary, '无', true);
-                const empty = document.createElement('div');
-                empty.className = 'mcp-empty';
-                empty.textContent = '没有已删除的会话。在左侧会话列表删除会话后会出现在这里。';
-                deletedSessionList.appendChild(empty);
-                return;
-            }
-            setCardSummary(deletedSessionsCardSummary, `${deletedSessions.length} 个`, false);
-            deletedSessions.forEach((session) => {
-                const item = document.createElement('div');
-                item.className = 'deleted-session';
-                item.dataset.deletedSessionId = String(session.id || '');
-
-                const head = document.createElement('div');
-                head.className = 'deleted-session-head';
-
-                const main = document.createElement('div');
-                main.className = 'deleted-session-main';
-                const title = document.createElement('div');
-                title.className = 'deleted-session-title';
-                title.textContent = session.title || '未命名会话';
-                const meta = document.createElement('div');
-                meta.className = 'deleted-session-meta';
-                const count = Number(session.message_count);
-                meta.textContent = `删除于 ${formatTime(session.deleted_at)} · `
-                    + `${Number.isFinite(count) ? count : 0} 条消息 · `
-                    + `${session.archived ? '归档会话' : '会话'} · ${session.id || ''}`;
-                main.appendChild(title);
-                main.appendChild(meta);
-                if (session.preview) {
-                    const preview = document.createElement('div');
-                    preview.className = 'deleted-session-preview';
-                    preview.textContent = session.preview;
-                    main.appendChild(preview);
-                }
-
-                const actions = document.createElement('div');
-                actions.className = 'deleted-session-actions';
-                const viewBtn = document.createElement('button');
-                viewBtn.type = 'button';
-                viewBtn.className = 'btn secondary';
-                viewBtn.dataset.action = 'view-deleted-session';
-                viewBtn.textContent = '查看消息';
-                const purgeBtn = document.createElement('button');
-                purgeBtn.type = 'button';
-                purgeBtn.className = 'btn danger';
-                purgeBtn.dataset.action = 'purge-deleted-session';
-                purgeBtn.textContent = '彻底删除';
-                actions.appendChild(viewBtn);
-                actions.appendChild(purgeBtn);
-
-                head.appendChild(main);
-                head.appendChild(actions);
-                item.appendChild(head);
-
-                const messages = document.createElement('div');
-                messages.className = 'deleted-session-messages';
-                messages.hidden = true;
-                item.appendChild(messages);
-                deletedSessionList.appendChild(item);
-            });
-        }
-
-        async function loadDeletedSessions(showNote = false) {
-            try {
-                const data = await requestJson('/api/sessions/deleted');
-                renderDeletedSessions(data.sessions || []);
-                if (showNote) {
-                    setDeletedSessionsStatus(
-                        `共 ${Number(data.total) || 0} 个已删除会话。`,
-                        'info'
-                    );
-                } else {
-                    setDeletedSessionsStatus('');
-                }
-            } catch (error) {
-                setCardSummary(deletedSessionsCardSummary, '读取失败', true);
-                deletedSessionList.innerHTML = '';
-                const empty = document.createElement('div');
-                empty.className = 'mcp-empty';
-                empty.textContent = `读取已删除会话失败：${error.message}`;
-                deletedSessionList.appendChild(empty);
-            }
-        }
-
-        async function toggleDeletedSessionMessages(sessionId, triggerButton) {
-            const item = Array.from(deletedSessionList.children).find(
-                (element) => element.dataset.deletedSessionId === String(sessionId)
-            );
-            if (!item) return;
-            const container = item.querySelector('.deleted-session-messages');
-            if (!container || !triggerButton) return;
-            if (!container.hidden) {
-                container.hidden = true;
-                triggerButton.textContent = '查看消息';
-                return;
-            }
-            container.hidden = false;
-            triggerButton.textContent = '收起消息';
-            if (container.dataset.loaded === '1') return;
-            container.innerHTML = '';
-            const loading = document.createElement('div');
-            loading.className = 'hint';
-            loading.textContent = '正在读取消息…';
-            container.appendChild(loading);
-            try {
-                const data = await requestJson(
-                    `/api/history/sessions/${encodeURIComponent(sessionId)}?include_deleted=1&include_hidden=1`
-                );
-                const record = data.session || {};
-                renderDeletedMessages(container, record.messages || []);
-                container.dataset.loaded = '1';
-            } catch (error) {
-                container.innerHTML = '';
-                const failed = document.createElement('div');
-                failed.className = 'hint';
-                failed.textContent = `读取消息失败：${error.message}`;
-                container.appendChild(failed);
-            }
-        }
-
-        async function purgeDeletedSession(sessionId, triggerButton) {
-            const target = deletedSessions.find(
-                (item) => String(item.id) === String(sessionId)
-            );
-            const label = target && target.title ? target.title : sessionId;
-            if (!window.confirm(
-                `确定彻底删除会话「${label}」吗？\n彻底删除后消息将从 SQLite 中移除，无法恢复。`
-            )) {
-                return;
-            }
-            if (triggerButton) triggerButton.disabled = true;
-            setDeletedSessionsStatus(`正在彻底删除「${label}」…`, 'info');
-            try {
-                await requestJson('/api/sessions/purge', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ id: sessionId }),
-                });
-                await loadDeletedSessions();
-                setDeletedSessionsStatus(`已彻底删除会话「${label}」。`, 'success');
-            } catch (error) {
-                if (triggerButton) triggerButton.disabled = false;
-                setDeletedSessionsStatus(`彻底删除失败：${error.message}`, 'error');
-            }
-        }
-
-        deletedSessionList.addEventListener('click', (event) => {
-            const button = event.target.closest('[data-action]');
-            if (!button) return;
-            const item = button.closest('[data-deleted-session-id]');
-            if (!item) return;
-            const sessionId = item.dataset.deletedSessionId;
-            if (button.dataset.action === 'view-deleted-session') {
-                void toggleDeletedSessionMessages(sessionId, button);
-            } else if (button.dataset.action === 'purge-deleted-session') {
-                void purgeDeletedSession(sessionId, button);
-            }
-        });
-
         backendSelect.addEventListener('change', () => {
             updateBackendUi();
             modelList.innerHTML = '';
@@ -2457,10 +2158,6 @@
         });
 
         setupCollapsibleCards();
-        if (location.pathname.replace(/\/+$/, '') === '/settings/deleted-sessions') {
-            const deletedCard = deletedSessionList.closest('.card');
-            if (deletedCard) setCardExpanded(deletedCard, true);
-        }
         loadConfig();
         loadFriend();
         loadSystemSettings();
@@ -2468,7 +2165,6 @@
         loadMemorySettings();
         loadRagStatus();
         loadMcpState();
-        loadDeletedSessions();
     </script>
 </body>
 </html>

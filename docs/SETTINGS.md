@@ -1,6 +1,6 @@
 # 系统配置
 
-打开 <http://127.0.0.1:5000/settings>（任意页面顶部主导航的「设置」也可进入）。页面包含八张可折叠卡片，默认收起为紧凑的单行（图标、标题、摘要、箭头都在同一行，整行都可点击）并排成两列；点击展开（每次只展开一张，展开后占据整行），再次点击收起；卡片标题会显示当前配置摘要。刷新页面后（包括带 `#ragBody` 等锚点刷新）全部恢复收起，从聊天页携带锚点新进入时仍会自动展开对应卡片。
+打开 <http://127.0.0.1:5000/settings>（任意页面顶部主导航的「设置」也可进入）。页面包含七张可折叠卡片，默认收起为紧凑的单行（图标、标题、摘要、箭头都在同一行，整行都可点击）并排成两列；点击展开（每次只展开一张，展开后占据整行），再次点击收起；卡片标题会显示当前配置摘要。刷新页面后（包括带 `#ragBody` 等锚点刷新）全部恢复收起，从聊天页携带锚点新进入时仍会自动展开对应卡片。
 
 - **朋友设定**：朋友名称、你的名称（用户名称）、系统提示词，保存到 `config/friend.json`，立即生效
 - **系统设定**：发送消息快捷键、内部开关「是否动态更新会话标题」，保存到 `config/system.json`，立即生效
@@ -9,7 +9,6 @@
 - **LLM 后端**：选择后端、填写地址和密钥、获取模型列表，可设置是否允许思考、思考等级（`reasoning_effort`）及响应等待时间，保存到 `config/llm.json`，立即生效
 - **Embedding / RAG**：单独填写 Embedding 接口地址、密钥、模型并启停 RAG，写入 `config/rag.json`；与 LLM 后端的地址和密钥完全独立，知识文档的日常维护在 `/knowledge` 页面完成
 - **MCP 工具**：添加 / 编辑 / 启停 / 重连 / 删除外部 MCP 服务器，保存到 `config/mcp.json`，连接成功后工具立即注册给模型
-- **已删除会话**：查看已逻辑删除的历史会话（含旧主会话），可展开原文并手动「彻底删除」；数据在 SQLite 的 `sessions` / `messages` 表
 
 > 设置页没有登录鉴权，默认只监听 `127.0.0.1`，不要直接暴露到公网。
 
@@ -65,12 +64,6 @@
 
 配置用 JSON；对话记录、日历和定时任务用 SQLite `data/friend.db`；看板正文及其备份用纯文本；格式见
 [配置与记忆](FRIEND-CONFIG.md)。
-
-### 已删除会话
-
-- 聊天页不再有会话列表和删除入口；`POST /api/sessions/delete`、`/api/history/sessions/delete` 等接口已移除
-- 「已删除会话」卡片通过 `GET /api/sessions/deleted` 列出全部已逻辑删除会话（每条带 `level`）；「查看消息」调用 `GET /api/history/sessions/<id>?include_deleted=1&include_hidden=1`
-- 「彻底删除」调用 `POST /api/sessions/purge`，从 SQLite 真正删除会话和消息，无法恢复；只能删除已逻辑删除的会话
 
 ## 知识库
 
@@ -138,9 +131,9 @@
 | `ask_user`              | **仅主线可用**，向用户提问并给出 2-6 个选项 |
 | `distill`（提炼）       | **仅主线可用**，把提炼结果与原消息按时间存盘、把被压缩前缀归档为历史层级 2、旧历史层级 +1，并在主会话写入带来源记录的压缩摘要（页面可展开查看原对话），主会话仍为层级 1（不新建会话） |
 | `read_distill`（读取提炼内容） | **仅主线可用**，读最近一次 / 某次提炼结果，或 `raw=true` 读原聊天记录 |
-| `list_history_sessions` | 列出全部未删除会话摘要（含 `archived` / `level`，结果带 `current_level` / `level_summary` 层级统计）；可传 `query` 按关键词搜索并返回 `match_count` / `snippet`，可传 `level` 过滤（1=主会话，2=最近历史，越大越旧；主线和分叉都可用） |
-| `read_history_session` | 按 `id` 读取任意未删除会话的简洁转录，`limit` / `offset` 分页（主线和分叉都可用，只读；已删除会话不可见） |
-| `search_conversation_history` | 按关键词在 SQLite 消息表里搜索全部未删除会话，返回命中的消息片段（`session_id` / `level` / `role` / `timestamp` / `content`），支持 `limit` / `offset` 分页与 `level` 过滤 |
+| `list_history_sessions` | 列出全部会话摘要（含 `archived` / `level`，结果带 `current_level` / `level_summary` 层级统计）；可传 `query` 按关键词搜索并返回 `match_count` / `snippet`，可传 `level` 过滤（1=主会话，2=最近历史，越大越旧；主线和分叉都可用） |
+| `read_history_session` | 按 `id` 读取任意会话的简洁转录，`limit` / `offset` 分页（主线和分叉都可用，只读） |
+| `search_conversation_history` | 按关键词在 SQLite 消息表里搜索全部会话，返回命中的消息片段（`session_id` / `level` / `role` / `timestamp` / `content`），支持 `limit` / `offset` 分页与 `level` 过滤 |
 | `add_calendar_event` / `list_calendar_events` / `delete_calendar_event` | 日历事项只有新增 / 查询 / 删除（逻辑删除），**没有修改工具**；删除后可在日程页回收站查看，并由用户手动彻底删除 |
 | `add_scheduled_task` / `list_scheduled_tasks` / `delete_scheduled_task` | 定时任务只有新增 / 查询 / 删除（逻辑删除），**没有修改工具**；删除后不再执行，可在日程页回收站查看并彻底删除 |
 

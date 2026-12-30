@@ -6,8 +6,6 @@
   ``archive`` 是只读的历史会话。旧版本遗留的并行 live 会话会在首次启动时转成
   ``archive``，不会丢消息。主会话 / 历史会话就用 ``id == 'main'`` 和 ``kind``
   区分，历史会话按时间排序。
-- ``sessions.deleted_at``：逻辑删除时间。非空表示已删除，默认查询与模型工具都看不到；
-  只有设置页的「已删除会话」页面能看到，并由用户手动彻底删除。
 - ``messages.data``：单条消息的完整 JSON（steps / reasoning / attachments /
   options 等展示字段全部保留），其余列用于排序、计数与搜索。
 
@@ -569,8 +567,6 @@ class ConversationStore:
     def get_session_row(
         self,
         session_id: str,
-        *,
-        include_deleted: bool = False,
     ) -> Optional[Dict[str, Any]]:
         target = str(session_id or "").strip()
         if not target:
@@ -580,8 +576,6 @@ class ConversationStore:
                 "SELECT * FROM sessions WHERE id = ?", (target,)
             ).fetchone()
         if row is None:
-            return None
-        if row["deleted_at"] and not include_deleted:
             return None
         return self._row_to_session(row)
 
@@ -643,7 +637,7 @@ class ConversationStore:
         memory_session_id: Optional[str] = None,
         started_at: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """确保 live 会话存在；已存在时原样返回（不复活已删除会话）。"""
+        """确保 live 会话存在；已存在时原样返回。"""
         sid = str(session_id or "").strip()
         if not self.valid_session_id(sid):
             raise ValueError(f"无效的会话 id：{session_id}")
@@ -653,8 +647,6 @@ class ConversationStore:
                 "SELECT * FROM sessions WHERE id = ?", (sid,)
             ).fetchone()
             if row is not None:
-                if row["deleted_at"]:
-                    raise ValueError(f"会话已删除：{sid}")
                 return self._row_to_session(row)
             with transaction(conn):
                 self._insert_session(
@@ -676,53 +668,15 @@ class ConversationStore:
     def ensure_main_session(self) -> Dict[str, Any]:
         """确保唯一的主会话 ``main`` 存在；已存在时原样返回。
 
-        只有这里会新建主会话：第一次打开（数据库里还没有 ``main``），或者用户
-        逻辑删除了旧的主会话（旧行改名成 ``deleted-main-<时间>`` 留在回收站，
-        新建一条空白 ``main``）。
+        只有这里会新建主会话：第一次打开（数据库里还没有 ``main``）。
         """
         with self._lock, connection(self.db_path) as conn:
             row = conn.execute(
                 "SELECT * FROM sessions WHERE id = 'main'"
             ).fetchone()
-            if row is not None and not row["deleted_at"]:
+            if row is not None:
                 return self._row_to_session(row)
             with transaction(conn):
-                if row is not None:
-                    now = datetime.now().isoformat()
-                    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-                    tombstone = f"deleted-main-{stamp}"
-                    counter = 1
-                    while conn.execute(
-                        "SELECT 1 FROM sessions WHERE id = ?", (tombstone,)
-                    ).fetchone() is not None:
-                        tombstone = f"deleted-main-{stamp}-{counter}"
-                        counter += 1
-                    title = str(row["title"] or "")
-                    if not title:
-                        entries: List[Dict[str, Any]] = []
-                        for item in conn.execute(
-                            "SELECT data FROM messages WHERE session_id = 'main' ORDER BY seq"
-                        ).fetchall():
-                            try:
-                                parsed = json.loads(item["data"] or "{}")
-                            except (TypeError, ValueError):
-                                continue
-                            if (
-                                isinstance(parsed, dict)
-                                and str(parsed.get("role") or "") != TOOL_ROLE
-                            ):
-                                entries.append(parsed)
-                        title = extract_title(entries)
-                    # 外键 ON UPDATE CASCADE 会把 messages.session_id 一起改掉。
-                    conn.execute(
-                        """
-                        UPDATE sessions
-                        SET id = ?, kind = 'archive', title = ?, archived_at = ?,
-                            updated_at = ?, memory_session_id = ''
-                        WHERE id = 'main'
-                        """,
-                        (tombstone, title, now, now),
-                    )
                 now = datetime.now().isoformat()
                 self._insert_session(
                     conn,
@@ -754,7 +708,7 @@ class ConversationStore:
                 row = conn.execute(
                     "SELECT * FROM sessions WHERE id = 'main'"
                 ).fetchone()
-                if row is None or row["deleted_at"]:
+                if row is None:
                     raise ValueError("找不到主会话")
                 messages: List[Dict[str, Any]] = []
                 parsed_items: List[Dict[str, Any]] = []
@@ -824,7 +778,6 @@ class ConversationStore:
             "started_at",
             "archived_at",
             "updated_at",
-            "deleted_at",
             "memory_session_id",
             "kind",
             "meta",
@@ -1036,8 +989,6 @@ class ConversationStore:
     def summarize_session(
         self,
         session_id: str,
-        *,
-        include_deleted: bool = False,
     ) -> Optional[Dict[str, Any]]:
         with connection(self.db_path) as conn:
             row = conn.execute(
@@ -1045,66 +996,40 @@ class ConversationStore:
             ).fetchone()
             if row is None:
                 return None
-            if row["deleted_at"] and not include_deleted:
-                return None
             return self._summary_from_row(conn, self._row_to_session(row))
 
     def list_sessions(
         self,
         *,
         kind: Optional[str] = None,
-        deleted: Optional[bool] = None,
         limit: Optional[int] = None,
     ) -> List[Dict[str, Any]]:
-        """列出会话摘要。
-
-        ``deleted=None`` 只返回未删除；``deleted=True`` 只返回已删除；
-        ``deleted=False`` 同 None。``kind`` 可筛选 live / archive。
-        """
-        clauses: List[str] = []
+        """列出会话摘要；``kind`` 可筛选 live / archive。"""
+        clauses: List[str] = ["deleted_at = ''"]
         params: List[Any] = []
         if kind:
             clauses.append("kind = ?")
             params.append(kind)
-        if deleted is True:
-            clauses.append("deleted_at != ''")
-        elif deleted is False or deleted is None:
-            clauses.append("deleted_at = ''")
-        sql = "SELECT * FROM sessions"
-        if clauses:
-            sql += " WHERE " + " AND ".join(clauses)
+        sql = "SELECT * FROM sessions WHERE " + " AND ".join(clauses)
         with connection(self.db_path) as conn:
             rows = [
                 self._row_to_session(row)
                 for row in conn.execute(sql, params).fetchall()
             ]
             summaries = [self._summary_from_row(conn, row) for row in rows]
-        if deleted is True:
-            summaries.sort(
-                key=lambda item: (
-                    str(item.get("deleted_at") or ""),
-                    str(item.get("updated_at") or ""),
-                    str(item.get("id") or ""),
-                ),
-                reverse=True,
-            )
-        else:
-            summaries.sort(
-                key=lambda item: (
-                    str(item.get("archived_at") or item.get("updated_at") or ""),
-                    str(item.get("last_message_at") or ""),
-                    str(item.get("id") or ""),
-                ),
-                reverse=True,
-            )
+        summaries.sort(
+            key=lambda item: (
+                str(item.get("archived_at") or item.get("updated_at") or ""),
+                str(item.get("last_message_at") or ""),
+                str(item.get("id") or ""),
+            ),
+            reverse=True,
+        )
         if limit is not None and limit > 0:
             summaries = summaries[:limit]
         return summaries
 
-    def list_deleted_sessions(self) -> List[Dict[str, Any]]:
-        return self.list_sessions(deleted=True)
-
-    # ------------------------- 归档 / 逻辑删除 -------------------------
+    # ------------------------- 归档 -------------------------
     def archive_session(
         self,
         session_id: str,
@@ -1160,63 +1085,6 @@ class ConversationStore:
             )
         return summary
 
-    def soft_delete_session(self, session_id: str) -> Dict[str, Any]:
-        """逻辑删除一个会话：只写入 deleted_at，消息仍保留在数据库里。"""
-        sid = str(session_id or "").strip()
-        if not sid:
-            raise ValueError("缺少会话 id")
-        now = datetime.now().isoformat()
-        with self._lock, connection(self.db_path) as conn:
-            with transaction(conn):
-                row = conn.execute(
-                    "SELECT * FROM sessions WHERE id = ?", (sid,)
-                ).fetchone()
-                if row is None or row["deleted_at"]:
-                    raise ValueError(f"找不到会话：{sid}")
-                title = str(row["title"] or "")
-                if not title:
-                    counts = self._message_counts(conn, sid)
-                    if counts["total"]:
-                        title = extract_title(self.load_messages(sid))
-                conn.execute(
-                    "UPDATE sessions SET deleted_at = ?, title = ?, updated_at = ? WHERE id = ?",
-                    (now, title, now, sid),
-                )
-            summary = self._summary_from_row(
-                conn,
-                self._row_to_session(
-                    conn.execute(
-                        "SELECT * FROM sessions WHERE id = ?", (sid,)
-                    ).fetchone()
-                ),
-            )
-        return summary
-
-    def hard_delete_session(
-        self,
-        session_id: str,
-        *,
-        require_deleted: bool = True,
-    ) -> Dict[str, Any]:
-        """彻底删除一个已逻辑删除的会话（消息随外键级联删除）。"""
-        sid = str(session_id or "").strip()
-        if not sid:
-            raise ValueError("缺少会话 id")
-        with self._lock, connection(self.db_path) as conn:
-            with transaction(conn):
-                row = conn.execute(
-                    "SELECT * FROM sessions WHERE id = ?", (sid,)
-                ).fetchone()
-                if row is None:
-                    raise ValueError(f"找不到会话：{sid}")
-                if require_deleted and not row["deleted_at"]:
-                    raise ValueError("只能彻底删除已在回收站里的会话")
-                summary = self._summary_from_row(
-                    conn, self._row_to_session(row)
-                )
-                conn.execute("DELETE FROM sessions WHERE id = ?", (sid,))
-        return summary
-
     # ------------------------- 搜索 -------------------------
     @staticmethod
     def _match_clause(terms: Sequence[str]) -> Tuple[str, List[Any]]:
@@ -1233,7 +1101,6 @@ class ConversationStore:
         *,
         limit: int = 10,
         offset: int = 0,
-        include_deleted: bool = False,
         include_hidden: bool = True,
         kind: Optional[str] = None,
     ) -> Dict[str, Any]:
@@ -1252,9 +1119,7 @@ class ConversationStore:
         where, params = self._match_clause(terms)
         # 工具调用行单独成行后不参与正文搜索，保持搜索结果与拆分前一致。
         where += " AND m.role != 'tool'"
-        extra: List[str] = []
-        if not include_deleted:
-            extra.append("s.deleted_at = ''")
+        extra: List[str] = ["s.deleted_at = ''"]
         if not include_hidden:
             extra.append("m.hidden = 0")
         if kind:
@@ -1335,7 +1200,6 @@ class ConversationStore:
         terms: Sequence[str],
         *,
         limit: int = 20,
-        include_deleted: bool = False,
         kind: Optional[str] = None,
     ) -> Dict[str, Any]:
         """按消息正文搜索会话，返回带命中片段的会话摘要列表。"""
@@ -1345,7 +1209,7 @@ class ConversationStore:
         where, params = self._match_clause(terms)
         # 工具调用行单独成行后不参与正文搜索，保持搜索结果与拆分前一致。
         where += " AND m.role != 'tool'"
-        extra = [] if include_deleted else ["s.deleted_at = ''"]
+        extra = ["s.deleted_at = ''"]
         if kind:
             extra.append("s.kind = ?")
             params.append(kind)

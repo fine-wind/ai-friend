@@ -16,8 +16,6 @@ Web 交互界面 - 提供网页聊天、SSE 流式对话与设置页面
     GET  /api/history/sessions 历史会话（归档）列表（读取 SQLite，不含已逻辑删除）
     GET  /api/history/sessions/<id> 某个会话的完整消息（只读）
     GET  /api/distill/<time>   一次对话压缩的摘要、原消息与来源记录
-    GET  /api/sessions/deleted 设置页「已删除会话」列表
-    POST /api/sessions/purge 用户手动彻底删除一条已逻辑删除的会话
     GET  /api/chat/status      当前是否有回复在进行
     GET  /api/chat/queue       查看后端待发送队列
     POST /api/chat/queue/discard  丢弃一条或全部待发送消息
@@ -1380,20 +1378,15 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
         })
 
     def _handle_history_session_detail(self, raw_id: str, parsed) -> None:
-        """读取单个归档会话；聊天页只读查看 / 设置页已删除会话查看。"""
+        """读取单个归档会话（聊天页只读查看）。"""
         query = parse_qs(parsed.query)
         include_hidden = str(
             query.get("include_hidden", [""])[0]
-        ).strip().lower() in ("1", "true", "yes", "on")
-        include_deleted = str(
-            query.get("include_deleted", [""])[0]
         ).strip().lower() in ("1", "true", "yes", "on")
         try:
             session = get_friend().archive_store.read(
                 unquote(raw_id),
                 include_hidden=include_hidden,
-                include_deleted=include_deleted,
-                allow_live=include_deleted,
             )
         except ValueError as e:
             self._send_json(
@@ -1430,45 +1423,6 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
         record = dict(record)
         record.pop("file", None)
         self._send_json({"success": True, "record": record})
-
-    def _handle_sessions_deleted_list(self) -> None:
-        """设置页「已删除会话」：列出所有已逻辑删除的会话。"""
-        sessions = get_friend().archive_store.list_deleted_sessions()
-        self._send_json({
-            "success": True,
-            "sessions": sessions,
-            "total": len(sessions),
-        })
-
-    def _handle_session_purge(self, data: Dict[str, Any]) -> None:
-        """用户在设置页手动彻底删除一条已逻辑删除的会话。"""
-        session_id = str(
-            data.get("id") or data.get("session_id") or ""
-        ).strip()
-        if not session_id:
-            self._send_json(
-                {"success": False, "error": "缺少要彻底删除的会话 id"},
-                HTTPStatus.BAD_REQUEST,
-            )
-            return
-        friend = get_friend()
-        try:
-            deleted = friend.conversation_store.hard_delete_session(session_id)
-        except ValueError as e:
-            status = (
-                HTTPStatus.BAD_REQUEST
-                if "只能彻底删除" in str(e)
-                else HTTPStatus.NOT_FOUND
-            )
-            self._send_json({"success": False, "error": str(e)}, status)
-            return
-        self._send_json({
-            "success": True,
-            "id": session_id,
-            "purged": True,
-            "deleted": deleted,
-            "total": len(friend.archive_store.list_deleted_sessions()),
-        })
 
     def _handle_chat_stream(self, data: Dict[str, Any]) -> None:
         message = str(data.get("message") or "").strip()
@@ -3255,15 +3209,15 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                     **auth.session_payload(self._session_token()),
                 })
             elif path in ("/", "/index.html"):
-                # 每次打开聊天页都确认唯一的主会话存在：只有第一次（或旧主会话
-                # 已被删除）时才会新建 main，之后始终复用同一条主会话。
+                # 每次打开聊天页都确认唯一的主会话存在：数据库里还没有 main
+                # 时新建，之后始终复用同一条主会话。
                 get_friend().memory.ensure_main_session_loaded()
                 self._serve_template("chat.html")
             elif path.startswith("/api/attachments/"):
                 self._handle_attachment_get(path.rsplit("/", 1)[-1])
             elif path.startswith("/api/uploads/"):
                 self._handle_attachment_get(path.rsplit("/", 1)[-1])
-            elif path in ("/settings", "/settings/deleted-sessions"):
+            elif path == "/settings":
                 self._serve_template("settings.html")
             elif path == "/planner":
                 self._serve_template("planner.html")
@@ -3359,8 +3313,6 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                 self._handle_chat_queue()
             elif path == "/api/chat/resume":
                 self._handle_chat_resume()
-            elif path == "/api/sessions/deleted":
-                self._handle_sessions_deleted_list()
             elif path == "/api/events":
                 self._handle_events()
             elif path == "/api/history/sessions":
@@ -3451,10 +3403,6 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                 {"success": False, "error": str(e)},
                 HTTPStatus.BAD_REQUEST,
             )
-            return
-
-        if path in ("/api/sessions/purge", "/api/history/sessions/purge"):
-            self._handle_session_purge(data)
             return
 
         if path == "/api/chat/new":

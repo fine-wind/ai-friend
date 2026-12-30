@@ -31,7 +31,7 @@ messages = [
 
 ## 本次会话（唯一主会话 + 会话层级）
 
-- **只有一条主会话**：聊天始终使用 SQLite `data/friend.db` 里的 `main`（`kind=live`）。聊天页没有 ＋ 按钮、没有会话列表；`/api/sessions/new`、`/api/sessions/delete`、`/api/history/sessions/continue` 等接口已移除。`main` 只在第一次打开（数据库里还没有主会话）时由 `ConversationStore.ensure_main_session()` 创建，之后每次打开（包括重启）都复用同一条主会话及其全部消息。旧主会话被逻辑删除后，再次打开才会新建空白 `main`，旧主会话改名为 `deleted-main-<时间>` 留在回收站。
+- **只有一条主会话**：聊天始终使用 SQLite `data/friend.db` 里的 `main`（`kind=live`）。聊天页没有 ＋ 按钮、没有会话列表；`/api/sessions/new`、`/api/sessions/delete`、`/api/history/sessions/continue` 等接口已移除。`main` 只在第一次打开（数据库里还没有主会话）时由 `ConversationStore.ensure_main_session()` 创建，之后每次打开（包括重启）都复用同一条主会话及其全部消息。
 - 全部会话（主会话 `main` 与只读历史归档 `main-...` / `s-...`）都存在 SQLite `sessions` + `messages` 表里：`sessions` 存会话元数据与 `started_at` / `archived_at` / `deleted_at` / `level`，`messages` 逐条保存消息（`data` 列是完整消息 JSON）。旧版 `main.json` / `sessions/*.json` / `archive/*.json` 首次启动自动迁移并改名为 `*.migrated`。
 - **旧并行会话迁移**：新版本首次启动时，除 `main` 以外的旧 `live` 会话（`s-...`）自动转为 `kind=archive` 的历史会话（`archived_at` 取最后更新时间），消息一条不丢；它们不能再继续聊天，但可被历史会话工具检索。
 - **会话层级 `level`**：`sessions.level` 列。主会话**恒为 1**（当前正在聊的永远是第一层）；历史会话按新旧排列为 2、3、4……（2 = 最近一段历史，数字越大越旧）。旧库首次升级时，其余历史会话按 `archived_at / updated_at` 从新到旧依次分配 2、3、4……。发生「其他动作」（`/new`、`distill` 压缩、手工修改 / 删除会话消息 `POST /api/context/conversation`）时，`ConversationStore.advance_levels(reason)` 把**全部历史会话**（含回收站）层级 +1（2→3、3→4……），主会话仍保持 1。`GET /api/history`、`get_current_session()` 等返回的 `session` 带 `level`，工具结果也带 `level`、`current_level` 与 `level_summary`。
@@ -40,10 +40,9 @@ messages = [
 
 ### 历史会话与回收站（只读）
 
-- 聊天页已移除左侧会话列表与「历史会话」只读查看条。各页面顶部统一使用同一组主导航：「聊天」「日程」「知识库」「设置」（启用登录时还有「退出登录」），当前页高亮；不再额外放置返回聊天、Embedding 配置、已删除会话等重复入口。
-- 历史会话只读接口保留：`GET /api/history/sessions` 列出未删除归档会话摘要（每条带 `level`），`GET /api/history/sessions/<id>` 读取完整消息（`?include_hidden=1` / `?include_deleted=1`）。当前没有通过网页继续 / 载入历史会话的入口。
-- 设置页「已删除会话」卡片：`GET /api/sessions/deleted` 列出全部逻辑删除的会话（标题、删除时间、消息数、预览、层级），点「查看消息」通过 `GET /api/history/sessions/<id>?include_deleted=1` 读取原文；点「彻底删除」调用 `POST /api/sessions/purge` 真正删除该会话及消息（只能删除已逻辑删除的会话），无法恢复。
-- 模型工具（主线和分叉都可用，看不到已逻辑删除的会话）：`list_history_sessions` 列出未删除会话摘要（含 `archived`、`level`，支持 `query` 关键词搜索与 `level` 过滤，结果带 `current_level` 与 `level_summary` 各层级会话数）；`read_history_session` 按 `id` 读取任意未删除会话的简洁转录，支持 `limit` / `offset` 分页，返回会话的 `level`；`search_conversation_history` 逐条搜索并分页，支持 `level` 过滤，命中带 `level`。`search_memory` 的对话命中带 `level`，也可选 `level` 过滤。`read_distill` 返回该条提炼记录对应的历史层级。
+- 聊天页已移除左侧会话列表与「历史会话」只读查看条。各页面顶部统一使用同一组主导航：「聊天」「日程」「知识库」「设置」（启用登录时还有「退出登录」），当前页高亮；不再额外放置返回聊天、Embedding 配置等重复入口。
+- 历史会话只读接口保留：`GET /api/history/sessions` 列出归档会话摘要（每条带 `level`），`GET /api/history/sessions/<id>` 读取完整消息（`?include_hidden=1`）。当前没有通过网页继续 / 载入历史会话的入口。
+- 模型工具（主线和分叉都可用）：`list_history_sessions` 列出会话摘要（含 `archived`、`level`，支持 `query` 关键词搜索与 `level` 过滤，结果带 `current_level` 与 `level_summary` 各层级会话数）；`read_history_session` 按 `id` 读取任意会话的简洁转录，支持 `limit` / `offset` 分页，返回会话的 `level`；`search_conversation_history` 逐条搜索并分页，支持 `level` 过滤，命中带 `level`。`search_memory` 的对话命中带 `level`，也可选 `level` 过滤。`read_distill` 返回该条提炼记录对应的历史层级。
 - 搜索层级结构的推荐流程：先 `list_history_sessions()` 看 `level_summary` → 用 `list_history_sessions(level=N, query="关键词")` 找该层的会话 → `read_history_session(id=...)` 读全文；逐条搜索用 `search_conversation_history(query=..., level=N)`。
 
 ### 对话提炼（distill）
