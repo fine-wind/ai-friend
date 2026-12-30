@@ -24,7 +24,7 @@ from .attachments import (
     is_text_attachment,
 )
 from .blackboard import DEFAULT_MAX_CHARS, BlackboardStore
-from .cancellation import GenerationCancelled
+from .cancellation import CancelToken, GenerationCancelled
 from .context_budget import estimate_tokens
 from .conversation_store import ConversationStore
 from .distill_store import DistillStore
@@ -41,12 +41,15 @@ from .system_settings import (
     DEFAULT_IDLE_COMPACT_MINUTES,
     SystemSettingsStore,
 )
+from .branch_tasks import BranchTaskStore
 from .tools import (
     ASK_TOOL_NAME,
+    CHECK_TASK_TOOL_NAME,
     DELEGATE_TOOL_NAME,
     DISTILL_DEFAULT_KEEP_LATEST,
     DISTILL_TOOL_NAME,
     DISTILL_SUMMARY_KIND,
+    STOP_TASK_TOOL_NAME,
     VIEW_IMAGE_TOOL_NAME,
     ToolRegistry,
     parse_ask,
@@ -56,7 +59,6 @@ from .workspace import Workspace
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_MEMORY_PATH = PROJECT_ROOT / "data" / "memory.md"
 BRANCH_DIR = PROJECT_ROOT / "data" / "branches"
-MAX_BRANCH_ROUNDS = 6
 MAX_HISTORY_MESSAGE_LENGTH = 20000
 # 本次会话最多带多少条消息。
 MAX_SESSION_MESSAGES = 200
@@ -78,7 +80,8 @@ BRANCH_HINT = (
     "所有路径都相对于工作空间根目录。"
     "需要记录日期事项或创建/调整定时任务时，使用 add_calendar_event、list_calendar_events、"
     "add_scheduled_task、list_scheduled_tasks 等工具。"
-    "结果会作为 delegate_task 的工具结果回到主线，用户看不到分叉过程；默认只给概况，"
+    "完成后结果写入任务存储，主线收到完成通知后用 check_task(task_id) 查询；"
+    "用户看不到分叉过程；默认只给概况，"
     "任务明确需要时才附上详细或原生数据。"
     "需要时可以继续使用其他工具（提炼 distill / read_distill 只在主线可用）；"
     "完成后直接返回结果本身，不要寒暄，不要重复任务描述。"
@@ -287,6 +290,11 @@ class AIFriend:
         self.db_path = (
             Path(db_path) if db_path else memory_file.with_name("friend.db")
         )
+        # 分叉任务持久化在 SQLite（与对话同库），重启后仍可查询
+        self.branch_tasks = BranchTaskStore(str(self.db_path))
+        # task_id -> CancelToken：stop_task / 页面停止按钮用它中断运行中的分叉
+        self._branch_cancel_tokens: Dict[str, CancelToken] = {}
+        self._branch_cancel_tokens_lock = threading.Lock()
         self.conversation_store = ConversationStore(
             str(self.db_path), legacy_dir=str(memory_file.parent)
         )
@@ -353,6 +361,9 @@ class AIFriend:
         self._last_rag_query = ""
         # 后台事件回调：由 web 层注入，用来在分叉完成 / 日历提醒后自动开一轮主线
         self.turn_trigger: Optional[Callable[..., None]] = None
+        # 分叉结果入队回调：由 web 层注入。设置后分叉完成不再向主线写
+        # 隐藏后台消息，而是把完成通知放进待发送队列，由主线按序消费。
+        self.branch_result_enqueue: Optional[Callable[[str, str], None]] = None
         # 事件接收器：由 web 层注入，用来把后台事件推给聊天页
         self.event_sink: Optional[Callable[[Dict[str, Any]], None]] = None
         # 正在执行的后台分叉（便于优雅退出与测试等待）
@@ -1314,6 +1325,10 @@ class AIFriend:
         branch_id = uuid.uuid4().hex[:12]
         context = list(parent_messages)
         tool_arguments = dict(arguments)
+        self.branch_tasks.register(branch_id, task)
+        cancel_token = CancelToken()
+        with self._branch_cancel_tokens_lock:
+            self._branch_cancel_tokens[branch_id] = cancel_token
         try:
             thread = threading.Thread(
                 target=self._run_branch_async,
@@ -1325,6 +1340,7 @@ class AIFriend:
                     tool_arguments,
                     call_reasoning,
                     call_reasoning_field,
+                    cancel_token,
                 ),
                 name=f"branch-{branch_id}",
                 daemon=True,
@@ -1346,12 +1362,64 @@ class AIFriend:
                 "task_id": branch_id,
                 "status": "running",
                 "note": (
-                    "分叉已在后台执行，分支输出会自动作为 delegate_task 的工具结果回到主线；"
-                    "现在只需简短告诉用户已经在处理了，不要等待，也不要重复调用。"
+                    "分叉已受理，结果不会自动推送：任务完成后系统会发一条完成通知，"
+                    "届时用 check_task(task_id) 查询完整结果；"
+                    "现在只需简短告诉用户已经启动（附上 task_id），不要等待，也不要重复调用。"
                 ),
             },
             ensure_ascii=False,
         )
+
+    def _check_task(
+        self,
+        arguments: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """按 task_id 查询后台分叉任务的状态和结果。"""
+        task_id = str(arguments.get("task_id") or "").strip()
+        if not task_id:
+            return {"ok": False, "error": "task_id 不能为空"}
+        entry = self.branch_tasks.get(task_id)
+        if entry is None:
+            return {
+                "ok": False,
+                "error": f"未找到任务 {task_id}，请确认 task_id 是否正确",
+            }
+        return {"ok": True, **entry}
+
+    def _stop_task(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        """stop_task 工具入口：按 task_id 停止运行中的分叉。"""
+        return self.stop_branch_task(str(arguments.get("task_id") or ""))
+
+    def stop_branch_task(self, task_id: str) -> Dict[str, Any]:
+        """停止一个运行中的分叉任务；供模型工具和 Web 页面共用。"""
+        task_id = str(task_id or "").strip()
+        if not task_id:
+            return {"ok": False, "error": "task_id 不能为空"}
+        entry = self.branch_tasks.get(task_id)
+        if entry is None:
+            return {"ok": False, "error": f"未找到任务 {task_id}，请确认 task_id 是否正确"}
+        status = str(entry.get("status") or "")
+        if status != BranchTaskStore.STATUS_RUNNING:
+            return {"ok": False, "error": f"任务 {task_id} 已结束（status={status}），无需停止"}
+        if not self.branch_tasks.stop(task_id):
+            return {"ok": False, "error": f"任务 {task_id} 不在运行中"}
+        with self._branch_cancel_tokens_lock:
+            token = self._branch_cancel_tokens.pop(task_id, None)
+        if token is not None:
+            token.cancel()
+        self._publish({
+            "type": "branch_done",
+            "task_id": task_id,
+            "ok": True,
+            "status": BranchTaskStore.STATUS_STOPPED,
+        })
+        logger.info("分叉任务被手动停止：id=%s", task_id)
+        return {
+            "ok": True,
+            "task_id": task_id,
+            "status": BranchTaskStore.STATUS_STOPPED,
+            "note": "停止请求已发出，分叉线程会很快退出；被停止的任务不会再回写主线",
+        }
 
     def _track_background_thread(self, thread: threading.Thread) -> None:
         """登记后台线程，供等待 / 清理使用。"""
@@ -1384,12 +1452,22 @@ class AIFriend:
         tool_arguments: Optional[Dict[str, Any]] = None,
         call_reasoning: str = "",
         call_reasoning_field: str = "",
+        cancel_token: Optional[CancelToken] = None,
     ) -> None:
         """后台执行分叉，并把结果送回主线。"""
         started = time.monotonic()
         logger.info("支线任务开始：id=%s task=%s", branch_id, preview(task, 300))
         try:
-            result = self._run_branch(task, parent_messages)
+            result = self._run_branch(
+                task,
+                parent_messages,
+                cancel_event=cancel_token,
+            )
+            entry = self.branch_tasks.get(branch_id)
+            if entry is not None and entry.get("status") == BranchTaskStore.STATUS_STOPPED:
+                # 被手动停止的任务不再回写主线通知
+                logger.info("支线任务已停止，跳过回写：id=%s（%dms）", branch_id, elapsed_ms(started))
+                return
             logger.info(
                 "支线任务完成：id=%s result=%d chars（%dms）",
                 branch_id,
@@ -1418,6 +1496,9 @@ class AIFriend:
                 call_reasoning=call_reasoning,
                 call_reasoning_field=call_reasoning_field,
             )
+        finally:
+            with self._branch_cancel_tokens_lock:
+                self._branch_cancel_tokens.pop(branch_id, None)
 
     def _deliver_background_result(
         self,
@@ -1436,7 +1517,37 @@ class AIFriend:
         分叉完成后的输出就是工具结果本身，不再额外拼固定话术，也不再追加
         触发用的 user 消息；主线通过空 trigger 的后台续接继续生成回复。
         """
-        content = str(error or result or "").strip() or "（分叉没有返回内容）"
+        self.branch_tasks.finish(branch_id, result=result, error=error)
+        if error:
+            content = (
+                f"后台任务 {branch_id} 执行失败：{error}。"
+                f'可用 check_task(task_id="{branch_id}") 查看详情。'
+            )
+        else:
+            content = (
+                f"后台任务 {branch_id} 进行中"
+                f'用 check_task(task_id="{branch_id}") 获取完整结果。'
+            )
+        # 队列模式：web 层注入了入队回调时，不再向主线写隐藏后台消息，
+        # 而是把完成通知放进待发送队列，由主线作为普通消息按序消费。
+        if callable(self.branch_result_enqueue):
+            self._publish({
+                "type": "branch_done",
+                "task_id": branch_id,
+                "ok": not error,
+            })
+            if error:
+                queue_content = (
+                    f"后台任务 {branch_id} 执行失败：{error}。"
+                    f'可用 check_task(task_id="{branch_id}") 查看详情。'
+                )
+            else:
+                queue_content = (
+                    f"后台任务 {branch_id} 已完成。"
+                    f'可用 check_task(task_id="{branch_id}") 查看完整结果。'
+                )
+            self.branch_result_enqueue(queue_content, branch_id)
+            return
         tool_args = tool_arguments if isinstance(tool_arguments, dict) else {"task": task}
         notice = self.memory.append_message(
             "tool",
@@ -1464,6 +1575,7 @@ class AIFriend:
         save_record: bool = True,
         prompt_label: str = "分叉任务",
         system_prompt: Optional[str] = None,
+        cancel_event: Optional[Any] = None,
     ) -> str:
         """在分叉里独立执行任务，完成后只把结果带回主线"""
         context: List[Dict[str, Any]] = []
@@ -1512,14 +1624,22 @@ class AIFriend:
             self.workspace.root,
         )
 
-        for branch_round in range(MAX_BRANCH_ROUNDS):
+        stopped = False
+        # 不设轮次上限：模型停止调用工具或任务被手动停止时才结束
+        branch_round = 0
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                stopped = True
+                break
+            branch_round += 1
+            round_tools: List[Dict[str, Any]] = tools
             logger.info(
                 "支线模型请求 -> round=%d messages=%d tools=%d",
                 branch_round + 1,
                 len(messages),
-                len(tools),
+                len(round_tools),
             )
-            for tool in tools:
+            for tool in round_tools:
                 logger.info("支线模型请求-tool -> %s", tool)
             collector: Dict[str, Any] = {
                 "text": [],
@@ -1527,20 +1647,26 @@ class AIFriend:
                 "thinking": [],
                 "reasoning_fields": [],
             }
-            for event in self.llm_adapter.stream_chat(messages, tools=tools):
-                if event.get("type") == "text":
-                    text = str(event.get("text") or "")
-                    if text:
-                        collector["text"].append(text)
-                elif event.get("type") == "reasoning":
-                    text = str(event.get("text") or "")
-                    if text:
-                        collector["thinking"].append(text)
-                        collector["reasoning_fields"].append(
-                            str(event.get("field") or "reasoning_content")
-                        )
-                elif event.get("type") == "tool_calls":
-                    collector["tool_calls"].extend(event.get("tool_calls") or [])
+            try:
+                for event in self._iter_adapter_events(
+                    self.llm_adapter, messages, round_tools, cancel_event
+                ):
+                    if event.get("type") == "text":
+                        text = str(event.get("text") or "")
+                        if text:
+                            collector["text"].append(text)
+                    elif event.get("type") == "reasoning":
+                        text = str(event.get("text") or "")
+                        if text:
+                            collector["thinking"].append(text)
+                            collector["reasoning_fields"].append(
+                                str(event.get("field") or "reasoning_content")
+                            )
+                    elif event.get("type") == "tool_calls":
+                        collector["tool_calls"].extend(event.get("tool_calls") or [])
+            except GenerationCancelled:
+                stopped = True
+                break
 
             round_text = "".join(collector["text"]).strip()
             logger.info(
@@ -1644,7 +1770,10 @@ class AIFriend:
                 if image_message:
                     messages.append(image_message)
 
-        result = "\n".join(texts).strip() or f"{prompt_label}没有返回内容"
+        if stopped:
+            result = "\n".join(texts).strip() or f"{prompt_label}被手动停止"
+        else:
+            result = "\n".join(texts).strip() or f"{prompt_label}没有返回内容"
         if save_record:
             self._save_branch_record(task, result)
         return result
@@ -2321,6 +2450,16 @@ class AIFriend:
                             tool_call_id=call["id"],
                             call_reasoning=round_reasoning,
                             call_reasoning_field=round_reasoning_field,
+                        )
+                    elif call["name"] == CHECK_TASK_TOOL_NAME:
+                        result = json.dumps(
+                            self._check_task(call["arguments"]),
+                            ensure_ascii=False,
+                        )
+                    elif call["name"] == STOP_TASK_TOOL_NAME:
+                        result = json.dumps(
+                            self._stop_task(call["arguments"]),
+                            ensure_ascii=False,
                         )
                     else:
                         result = self.tools.execute(

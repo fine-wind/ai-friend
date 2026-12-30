@@ -47,6 +47,8 @@ logger = get_logger("tools")
 MAX_WAIT_MS = 120000
 
 DELEGATE_TOOL_NAME = "delegate_task"
+CHECK_TASK_TOOL_NAME = "check_task"
+STOP_TASK_TOOL_NAME = "stop_task"
 ASK_TOOL_NAME = "ask_user"
 DISTILL_TOOL_NAME = "distill"
 READ_DISTILL_TOOL_NAME = "read_distill"
@@ -1001,8 +1003,9 @@ class ToolRegistry:
                     "查时间、检索记忆或知识库、读写工作空间文件、执行命令、"
                     "记录日历事项、创建或调整定时任务、保存重要信息、整理资料等工作，"
                     "主线也可以直接用工具完成；需要异步执行、长时间运行或把完整任务交给分支时再调用它。"
-                    "分叉是异步的：调用后立即返回受理结果，不要等待，也不要为同一件事重复调用；"
-                    "先简短告诉用户已经在处理，分叉完成后分支输出会作为 delegate_task 的工具结果回到主线。"
+                    "分叉是异步的：调用后立即返回受理结果和 task_id，不要等待，也不要为同一件事重复调用；"
+                    "先简短告诉用户已经启动（附上 task_id）；任务完成后系统会发完成通知，"
+                    "届时用 check_task(task_id) 查询完整结果。"
                     "普通闲聊不要调用。",
                     {
                         "task": {
@@ -1011,6 +1014,33 @@ class ToolRegistry:
                         },
                     },
                     ["task"],
+                ),
+                _tool(
+                    CHECK_TASK_TOOL_NAME,
+                    "按 task_id 查询后台分叉任务的状态和结果。"
+                    "delegate_task 受理后立即返回 task_id；任务完成后用本工具获取完整结果。"
+                    "status 为 running 表示还在执行，done 表示已完成（result 是完整输出），"
+                    "error 表示失败（error 是原因）。",
+                    {
+                        "task_id": {
+                            "type": "string",
+                            "description": "delegate_task 返回的任务 ID",
+                        },
+                    },
+                    ["task_id"],
+                ),
+                _tool(
+                    STOP_TASK_TOOL_NAME,
+                    "按 task_id 停止一个仍在运行中的后台分叉任务，用于任务卡死、"
+                    "方向跑偏或不再需要继续时。停止后任务状态变为 stopped，"
+                    "不会再回写主线通知；已完成或已失败的任务不能再次停止。",
+                    {
+                        "task_id": {
+                            "type": "string",
+                            "description": "delegate_task 返回的任务 ID",
+                        },
+                    },
+                    ["task_id"],
                 ),
                 _tool(
                     ASK_TOOL_NAME,

@@ -98,6 +98,17 @@ CREATE TABLE IF NOT EXISTS scheduled_tasks (
     runs TEXT NOT NULL DEFAULT '[]'
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_deleted ON scheduled_tasks(deleted_at);
+
+CREATE TABLE IF NOT EXISTS branch_tasks (
+    id TEXT PRIMARY KEY,
+    task TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'running',
+    result TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL DEFAULT 0,
+    finished_at REAL
+);
+CREATE INDEX IF NOT EXISTS idx_branch_tasks_created ON branch_tasks(created_at);
 """
 
 

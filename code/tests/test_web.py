@@ -190,7 +190,7 @@ class WebAPITestCase(unittest.TestCase):
         nav_start = text.index('<nav class="site-nav"')
         nav_end = text.index('</nav>', nav_start) + len('</nav>')
         nav = text[nav_start:nav_end]
-        for href in ("/", "/planner", "/knowledge", "/settings"):
+        for href in ("/", "/planner", "/tasks", "/knowledge", "/settings"):
             self.assertEqual(nav.count(f'href="{href}"'), 1, href)
         self.assertEqual(nav.count("data-auth-logout"), 1)
         self.assertIn("退出登录", nav)

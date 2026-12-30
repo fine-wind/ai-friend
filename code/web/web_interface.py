@@ -29,6 +29,9 @@ Web 交互界面 - 提供网页聊天、SSE 流式对话与设置页面
     GET  /api/calendar/events  日历事项与当月记忆（?month=YYYY-MM 或 ?start=&end=&query=）
     GET  /api/tasks            定时任务列表与调度器状态
     GET  /api/tasks/detail     单个定时任务及运行历史（?id=）
+    GET  /api/branch/tasks     后台分叉任务列表（?limit=；结果截断预览）
+    GET  /api/branch/tasks/detail  单个后台任务详情（?id=；含完整结果）
+    POST /api/branch/tasks/stop   停止运行中的后台任务 {"task_id"}
     GET  /api/blackboard       读取 planner 页面上的看板
     GET  /api/llm/config       当前 LLM 配置（不含密钥）
     GET  /api/rag/config       当前独立的 Embedding 配置（不含密钥）
@@ -138,6 +141,7 @@ SITE_NAV_TEMPLATE = TEMPLATE_DIR / "_site_nav.html"
 SITE_NAV_ACTIVE = {
     "chat.html": "chat",
     "planner.html": "planner",
+    "tasks.html": "tasks",
     "knowledge.html": "knowledge",
     "settings.html": "settings",
 }
@@ -382,6 +386,29 @@ def bind_background_hooks(
     friend.turn_trigger = lambda text, trigger_id=None: _auto_turn(
         friend, text, trigger_id, session_id=sid
     )
+
+    def _enqueue_branch_result(content: str, task_id: str) -> None:
+        """分叉完成通知：不写后台消息，放进待发送队列由主线按序消费。
+
+        主线忙时排队，等当前轮次结束后自动排空；主线空闲时立即开一轮。
+        """
+        runtime = _get_session_runtime(sid)
+        if runtime is None:
+            logger.warning("找不到会话运行时，丢弃分叉完成通知：task=%s", task_id)
+            return
+        with runtime.pending_lock:
+            if len(runtime.pending) >= MAX_QUEUED_MESSAGES:
+                logger.warning(
+                    "待发送队列已满（%d 条），丢弃分叉完成通知：task=%s",
+                    len(runtime.pending), task_id,
+                )
+                return
+        enqueue_pending_message(runtime, content)
+        logger.info("分叉完成通知已入队 -> session=%s task=%s", sid, task_id)
+        if not _current_turn_is_active(sid):
+            drain_pending_queue(runtime)
+
+    friend.branch_result_enqueue = _enqueue_branch_result
     return friend
 
 
@@ -2856,6 +2883,45 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
             "scheduler": get_scheduler(friend).status(),
         }
 
+    def _handle_branch_tasks_list(self, parsed: Any) -> None:
+        """``GET /api/branch/tasks``：后台分叉任务列表（结果截断预览）。"""
+        query = parse_qs(parsed.query)
+        try:
+            limit = int((query.get("limit") or ["50"])[0])
+        except ValueError:
+            limit = 50
+        entries = get_friend().branch_tasks.list(limit=max(1, min(limit, 200)))
+        tasks = []
+        for entry in entries:
+            item = dict(entry)
+            result = item.get("result") or ""
+            item["result_truncated"] = len(result) > 400
+            if item["result_truncated"]:
+                item["result"] = result[:400] + "…"
+            tasks.append(item)
+        self._send_json({"success": True, "tasks": tasks})
+
+    def _handle_branch_task_detail(self, parsed: Any) -> None:
+        """``GET /api/branch/tasks/detail``：单个后台任务详情（含完整结果）。"""
+        query = parse_qs(parsed.query)
+        task_id = (query.get("id") or [""])[0].strip()
+        entry = get_friend().branch_tasks.get(task_id)
+        if entry is None:
+            self._send_json(
+                {"success": False, "error": f"未找到任务 {task_id or '（未指定）'}"},
+                HTTPStatus.NOT_FOUND,
+            )
+            return
+        self._send_json({"success": True, "task": entry})
+
+    def _handle_branch_task_stop(self, data: Dict[str, Any]) -> None:
+        """``POST /api/branch/tasks/stop``：停止运行中的后台任务。"""
+        result = get_friend().stop_branch_task(str(data.get("task_id") or ""))
+        self._send_json(
+            result,
+            HTTPStatus.OK if result.get("ok") else HTTPStatus.BAD_REQUEST,
+        )
+
     def _handle_tasks_list(self) -> None:
         friend = get_friend()
         payload = self._task_payload(friend)
@@ -3221,6 +3287,8 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                 self._serve_template("settings.html")
             elif path == "/planner":
                 self._serve_template("planner.html")
+            elif path == "/tasks":
+                self._serve_template("tasks.html")
             elif path == "/knowledge":
                 self._serve_template("knowledge.html")
             elif path == "/favicon.ico":
@@ -3302,6 +3370,10 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                 self._handle_tasks_list()
             elif path == "/api/tasks/detail":
                 self._handle_task_detail(parsed)
+            elif path == "/api/branch/tasks":
+                self._handle_branch_tasks_list(parsed)
+            elif path == "/api/branch/tasks/detail":
+                self._handle_branch_task_detail(parsed)
             elif path == "/api/blackboard":
                 self._send_json({
                     "success": True,
@@ -3427,6 +3499,10 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/chat/retry":
             self._handle_chat_retry(data)
+            return
+
+        if path == "/api/branch/tasks/stop":
+            self._handle_branch_task_stop(data)
             return
 
         if path == "/api/chat/stop":

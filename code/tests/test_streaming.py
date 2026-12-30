@@ -418,8 +418,22 @@ class StreamAndBranchTestCase(unittest.TestCase):
         self.assertEqual(history[2]["kind"], "branch_result")
         self.assertTrue(history[2]["hidden"])
         self.assertEqual(history[2]["tool_call_id"], "call_1")
-        self.assertEqual(history[2]["content"], "现在时间已经查到了。")
-        self.assertNotIn("分叉任务完成", history[2]["content"])
+        # 轮询模式：回写主线的只是完成通知，完整结果存在任务存储里
+        entries = self.friend.branch_tasks.list()
+        self.assertEqual(len(entries), 1)
+        task_id = entries[0]["task_id"]
+        self.assertEqual(entries[0]["status"], "done")
+        self.assertEqual(entries[0]["result"], "现在时间已经查到了。")
+        self.assertIn(task_id, history[2]["content"])
+        self.assertIn("check_task", history[2]["content"])
+        self.assertNotIn("现在时间已经查到了", history[2]["content"])
+
+        checked = self.friend._check_task({"task_id": task_id})
+        self.assertTrue(checked["ok"])
+        self.assertEqual(checked["status"], "done")
+        self.assertEqual(checked["result"], "现在时间已经查到了。")
+        missing = self.friend._check_task({"task_id": "no_such_id"})
+        self.assertFalse(missing["ok"])
 
         built = self.friend._build_messages([])
         tool_messages = [
@@ -428,7 +442,8 @@ class StreamAndBranchTestCase(unittest.TestCase):
             and item["tool_call_id"] == "call_1"
         ]
         self.assertEqual(len(tool_messages), 1)
-        self.assertEqual(tool_messages[0]["content"], "现在时间已经查到了。")
+        self.assertIn(task_id, tool_messages[0]["content"])
+        self.assertIn("check_task", tool_messages[0]["content"])
         tool_index = built.index(tool_messages[0])
         tool_call = built[tool_index - 1]
         self.assertEqual(tool_call["role"], "assistant")
@@ -471,6 +486,43 @@ class StreamAndBranchTestCase(unittest.TestCase):
         self.assertTrue(triggers)
         self.assertEqual(triggers[0], "")
         self.assertTrue(trigger_ids[0])
+
+    def test_branch_result_goes_to_queue(self):
+        """注入入队回调后，分叉完成不再写隐藏后台消息，而是通知入队。"""
+        adapter = DelegatingAdapter()
+        self.friend.llm_adapter = adapter
+        queued = []
+
+        def capture(content, task_id):
+            queued.append((content, task_id))
+
+        self.friend.branch_result_enqueue = capture
+
+        list(self.friend.stream_message("现在几点了？"))
+        self.assertTrue(self.friend.wait_for_branches(10))
+
+        deadline = time.time() + 5
+        while not queued and time.time() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(queued)
+        content, task_id = queued[0]
+        self.assertIn(task_id, content)
+        self.assertIn("check_task", content)
+        self.assertNotIn("现在时间已经查到了", content)
+
+        # 队列模式：主线历史里不再出现隐藏的 branch_result 消息
+        history = self.friend.get_recent_history(10)
+        self.assertFalse(
+            any(entry.get("kind") == "branch_result" for entry in history)
+        )
+
+        # 完整结果仍存任务存储，check_task 可取
+        entries = self.friend.branch_tasks.list()
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["status"], "done")
+        checked = self.friend._check_task({"task_id": task_id})
+        self.assertTrue(checked["ok"])
+        self.assertEqual(checked["result"], "现在时间已经查到了。")
 
     def test_continuation_uses_tool_result_without_fake_user(self):
         adapter = CapturingAdapter()
