@@ -903,10 +903,10 @@ class StreamAndBranchTestCase(unittest.TestCase):
             self.friend.memory.get_session()["id"],
             old_session_id,
         )
-        self.assertEqual(self.friend.memory.get_session()["level"], 1)
+        self.assertEqual(self.friend.memory.get_session()["session_id"], "main")
 
         # 提炼压缩主会话：压缩摘要写回主会话并代替被压缩的原消息，
-        # 最后一条保留在摘要后面；被压缩的前缀成为历史层级 2。
+        # 最后一条保留在摘要后面；被压缩的前缀归档为历史会话。
         history = self.friend.get_recent_history(0)
         self.assertEqual(
             [entry["content"] for entry in history],
@@ -926,7 +926,6 @@ class StreamAndBranchTestCase(unittest.TestCase):
         self.assertEqual(len(record_files), 1)
         record = json.loads(record_files[0].read_text(encoding="utf-8"))
         self.assertEqual(record["提炼"], "提炼后的总结")
-        self.assertEqual(record["level"], 2)
         self.assertEqual(
             [item["content"] for item in record["原内容"]],
             ["消息B", "消息C", "消息D", "消息E"],
@@ -951,7 +950,7 @@ class StreamAndBranchTestCase(unittest.TestCase):
             for item in adapter.mainline_requests[1]
         )
         self.assertIn("read_distill", latest)
-        self.assertIn("旧历史层级 +1", latest)
+        self.assertIn("已归档为历史会话", latest)
 
         # 第三轮请求才拿到 read_distill 的结果。
         read_result_text = "\n".join(

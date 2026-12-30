@@ -36,10 +36,15 @@ from .mcp import MCPManager
 from .rag import RAGIndex
 from .scheduled_tasks import ScheduledTaskStore
 from .storage import write_text_atomic
-from .system_settings import SystemSettingsStore
+from .system_settings import (
+    DEFAULT_AUTO_COMPACT_PERCENT,
+    DEFAULT_IDLE_COMPACT_MINUTES,
+    SystemSettingsStore,
+)
 from .tools import (
     ASK_TOOL_NAME,
     DELEGATE_TOOL_NAME,
+    DISTILL_DEFAULT_KEEP_LATEST,
     DISTILL_TOOL_NAME,
     DISTILL_SUMMARY_KIND,
     VIEW_IMAGE_TOOL_NAME,
@@ -55,6 +60,15 @@ MAX_BRANCH_ROUNDS = 6
 MAX_HISTORY_MESSAGE_LENGTH = 20000
 # 本次会话最多带多少条消息。
 MAX_SESSION_MESSAGES = 200
+# 自动压缩最少要覆盖几条（不含已有的压缩摘要）才值得做
+MIN_COMPACT_MESSAGES = 2
+# 阈值触发后，上下文占用要再涨这么多（百分点）才会再次触发，避免反复压缩
+AUTO_COMPACT_GROWTH_MARGIN = 3.0
+COMPACT_SUMMARY_SYSTEM_PROMPT = (
+    "你负责把一段较早的对话压缩成摘要。保留关键事实、结论、决定、偏好、情绪和未决问题；"
+    "不要寒暄、不要标题、不要额外解释；用一段简洁的中文叙述，以「用户」「助手」指代双方。"
+)
+COMPACT_SUMMARY_USER_PROMPT = "请把下面这段对话提炼成一段可以继续使用的摘要："
 
 BRANCH_HINT = (
     "你现在位于主线分叉出来的执行分支，只负责完成交给你的任务。"
@@ -224,7 +238,7 @@ class AIFriend:
         :param tasks_path: 定时任务文件（默认与 memory_path 同级的 tasks.json）
         :param db_path: SQLite 数据库路径（默认与 memory_path 同级 data/friend.db；
             对话记录、日历、定时任务都存放在这里）
-        :param blackboard_path: 小黑板纯文本文件（默认与 memory_path 同级的 blackboard.txt）
+        :param blackboard_path: 看板纯文本文件（默认与 memory_path 同级的 blackboard.txt）
         :param workspace_dir: 工作空间根目录（默认 /work，可用 AIFRIEND_WORKSPACE 覆盖）
         :param distill_dir: 提炼记录目录（默认与 memory_path 同级的 distill/）
         :param attachment_dir: 聊天附件目录（默认与 memory_path 同级的 uploads/）
@@ -247,6 +261,18 @@ class AIFriend:
         self.dynamic_session_title = bool(
             self.system_settings.data.get("dynamic_session_title", True)
         )
+        self.auto_compact_percent = int(
+            self.system_settings.data.get(
+                "auto_compact_percent", DEFAULT_AUTO_COMPACT_PERCENT
+            )
+        )
+        self.idle_compact_minutes = int(
+            self.system_settings.data.get(
+                "idle_compact_minutes", DEFAULT_IDLE_COMPACT_MINUTES
+            )
+        )
+        self._auto_compact_guard: Optional[float] = None
+        self._idle_compact_at: Optional[datetime] = None
         # 与旧版 /api/friend 的 send_key 字段保持一致（兼容旧调用方）。
         self.profile.send_key = self.send_key
         # memory_path 仅作为数据目录基准（默认 data/memory.md）；profile_path 默认 config/friend.json
@@ -2502,16 +2528,16 @@ class AIFriend:
         return {key: value for key, value in done_event.items() if key != "type"}
 
     def new_conversation(self) -> Dict[str, Any]:
-        """发送 ``/new``：把当前主会话归档为历史第 2 层，旧历史全部下移一层。
+        """发送 ``/new``：把当前主会话归档为历史会话。
 
         聊天仍是唯一主会话 ``main``（同一行），但它会被清空消息并换新的
-        ``memory_session_id`` / ``started_at``，层级重置为 1。
+        ``memory_session_id`` / ``started_at``。
         """
         result = self.memory.start_new_conversation()
         result["success"] = True
         result["session"] = self.get_current_session()
         logger.info(
-            "开启新会话：archived=%s messages=%d history_level=2",
+            "开启新会话：archived=%s messages=%d",
             result.get("archived_session_id"),
             result.get("archived_messages", 0),
         )
@@ -2545,6 +2571,16 @@ class AIFriend:
         self.dynamic_session_title = bool(
             system_data["dynamic_session_title"]
         )
+        self.auto_compact_percent = int(
+            system_data.get(
+                "auto_compact_percent", DEFAULT_AUTO_COMPACT_PERCENT
+            )
+        )
+        self.idle_compact_minutes = int(
+            system_data.get(
+                "idle_compact_minutes", DEFAULT_IDLE_COMPACT_MINUTES
+            )
+        )
         self.profile.send_key = self.send_key
         self._refresh_tool_definitions()
 
@@ -2574,11 +2610,235 @@ class AIFriend:
                     kwargs["dynamic_session_title"]
                 )
             )
+        if (
+            "auto_compact_percent" in kwargs
+            and kwargs["auto_compact_percent"] is not None
+        ):
+            updates["auto_compact_percent"] = (
+                self.system_settings.validate_auto_compact_percent(
+                    kwargs["auto_compact_percent"]
+                )
+            )
+        if (
+            "idle_compact_minutes" in kwargs
+            and kwargs["idle_compact_minutes"] is not None
+        ):
+            updates["idle_compact_minutes"] = (
+                self.system_settings.validate_idle_compact_minutes(
+                    kwargs["idle_compact_minutes"]
+                )
+            )
         if not updates:
             raise ValueError("没有需要保存的设置")
         self.system_settings.save(**updates)
         self.reload_profile()
         return self.get_system_settings()
+
+    # ------------------------- 对话压缩 -------------------------
+    def _compactable_range(self) -> Optional[Dict[str, Any]]:
+        """当前主会话里可以压缩的一段前缀；没有可压缩的内容时返回 None。"""
+        try:
+            target = self.memory.resolve_distill_range(
+                DISTILL_DEFAULT_KEEP_LATEST
+            )
+        except ValueError:
+            return None
+        entries = list(target.get("entries") or [])
+        real = [
+            entry
+            for entry in entries
+            if str(entry.get("kind") or "") != DISTILL_SUMMARY_KIND
+        ]
+        if len(real) < MIN_COMPACT_MESSAGES:
+            return None
+        return target
+
+    @staticmethod
+    def _compact_transcript(entries: List[Dict[str, Any]]) -> str:
+        """把要压缩的原消息拼成一段纯文本，交给模型写摘要。"""
+        lines: List[str] = []
+        for entry in entries:
+            content = str(entry.get("content") or "").strip()
+            if not content:
+                continue
+            role = str(entry.get("role") or "")
+            if role == "user":
+                label = "用户"
+            elif role in ("ai", "assistant"):
+                label = "助手"
+            elif role == "tool":
+                label = "工具结果"
+            else:
+                label = role or "消息"
+            lines.append(f"[{label}] {content}")
+        return "\n".join(lines)
+
+    def compact_conversation(
+        self,
+        reason: str = "manual",
+        percent: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """把主线较早的消息压缩成一条摘要。
+
+        ``/compact`` 命令、上下文占用超过阈值、会话空闲超时三种触发都走这里：
+        先让模型把要压缩的对话提炼成摘要，再复用 distill 工具的流程——
+        原消息归档为历史会话，摘要作为一条 distill_summary 写回主线，
+        最近几条消息保持原样。
+        """
+        if self.llm_adapter is None:
+            return {"ok": False, "error": "尚未配置 LLM 后端，无法压缩"}
+        target = self._compactable_range()
+        if target is None:
+            return {
+                "ok": False,
+                "error": (
+                    "没有可压缩的消息（至少要超过最近 "
+                    f"{DISTILL_DEFAULT_KEEP_LATEST} 条）"
+                ),
+            }
+        entries = list(target.get("entries") or [])
+        transcript = self._compact_transcript(entries)
+        if not transcript:
+            return {"ok": False, "error": "没有可压缩的消息"}
+        messages = [
+            {"role": "system", "content": COMPACT_SUMMARY_SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": f"{COMPACT_SUMMARY_USER_PROMPT}\n\n{transcript}",
+            },
+        ]
+        parts: List[str] = []
+        try:
+            for event in self.llm_adapter.stream_chat(messages):
+                event_type = str((event or {}).get("type") or "")
+                if event_type == "text":
+                    parts.append(str(event.get("text") or ""))
+        except Exception as e:
+            logger.exception("压缩摘要生成失败")
+            return {"ok": False, "error": f"生成摘要失败：{e}"}
+        summary = "".join(parts).strip()
+        if not summary:
+            return {"ok": False, "error": "模型没有返回摘要"}
+        raw = self.tools.execute(
+            DISTILL_TOOL_NAME,
+            {
+                "keep_latest": DISTILL_DEFAULT_KEEP_LATEST,
+                "instruction": summary,
+                "content_count": len(entries),
+            },
+        )
+        try:
+            result = json.loads(raw)
+        except (TypeError, ValueError):
+            result = {"ok": False, "error": str(raw)[:200]}
+        if not isinstance(result, dict):
+            result = {"ok": False, "error": str(result)[:200]}
+        if not result.get("ok"):
+            return {
+                "ok": False,
+                "error": str(result.get("error") or "压缩失败"),
+            }
+        logger.info(
+            "对话已压缩 -> reason=%s messages=%d summary=%d chars",
+            reason,
+            len(entries),
+            len(summary),
+        )
+        result["summary"] = summary
+        result["reason"] = reason
+        if percent is not None:
+            result["percent"] = percent
+        return result
+
+    def maybe_auto_compact(self) -> Optional[Dict[str, Any]]:
+        """上下文占用达到设定阈值时自动压缩一次（每轮回复结束后检查）。"""
+        threshold = int(self.auto_compact_percent or 0)
+        if threshold <= 0 or self.llm_adapter is None:
+            return None
+        usage = self.get_context_usage()
+        used = usage.get("used_percent")
+        if used is None:
+            return None
+        if used < threshold:
+            self._auto_compact_guard = None
+            return None
+        guard = self._auto_compact_guard
+        if guard is not None and used < guard + AUTO_COMPACT_GROWTH_MARGIN:
+            return None
+        if self._compactable_range() is None:
+            return None
+        logger.info(
+            "自动压缩触发（上下文占用 %.1f%% ≥ 阈值 %s%%）", used, threshold
+        )
+        result = self.compact_conversation(reason="threshold", percent=used)
+        if result.get("ok"):
+            self._auto_compact_guard = used
+            self._publish({
+                "type": "auto_compacted",
+                "reason": "threshold",
+                "source_count": result.get("source_count"),
+                "history_changed": True,
+            })
+        else:
+            logger.info("自动压缩未执行：%s", result.get("error"))
+        return result
+
+    @staticmethod
+    def _history_latest_time(
+        history: List[Dict[str, Any]],
+    ) -> Optional[datetime]:
+        latest: Optional[datetime] = None
+        for entry in history:
+            raw = str(entry.get("timestamp") or "").strip()
+            if not raw:
+                continue
+            try:
+                stamp = datetime.fromisoformat(raw)
+            except ValueError:
+                continue
+            if latest is None or stamp > latest:
+                latest = stamp
+        return latest
+
+    def maybe_idle_compact(
+        self, now: Optional[datetime] = None
+    ) -> Optional[Dict[str, Any]]:
+        """会话空闲超过设定分钟数后自动压缩一次。"""
+        minutes = int(self.idle_compact_minutes or 0)
+        if minutes <= 0 or self.llm_adapter is None:
+            return None
+        current = now or datetime.now()
+        if (
+            self._idle_compact_at is not None
+            and (current - self._idle_compact_at).total_seconds()
+            < minutes * 60
+        ):
+            return None
+        history = self.memory.get_recent_history(0)
+        if not history:
+            return None
+        latest = self._history_latest_time(history)
+        if latest is None:
+            return None
+        if (current - latest).total_seconds() < minutes * 60:
+            return None
+        if self._compactable_range() is None:
+            return None
+        self._idle_compact_at = current
+        logger.info("空闲压缩触发（已空闲 %.0f 分钟）", (
+            current - latest
+        ).total_seconds() / 60)
+        result = self.compact_conversation(reason="idle")
+        if result.get("ok"):
+            self._publish({
+                "type": "auto_compacted",
+                "reason": "idle",
+                "source_count": result.get("source_count"),
+                "history_changed": True,
+            })
+        else:
+            logger.info("空闲压缩未执行：%s", result.get("error"))
+        return result
 
     def get_current_session(self) -> Dict[str, Any]:
         """返回当前会话信息；开启动态标题时附带根据会话内容生成的标题。"""
@@ -2592,7 +2852,7 @@ class AIFriend:
 
     # ------------------------- 记忆设置 -------------------------
     def get_memory_settings(self) -> Dict[str, Any]:
-        """返回记忆设置（小黑板内容长度）及当前状态。"""
+        """返回记忆设置（看板内容长度）及当前状态。"""
         data = self.memory_settings.public()
         data["status"] = self.get_memory_status()
         return data
@@ -2607,7 +2867,7 @@ class AIFriend:
             current_len = len(str(self.blackboard.read().get("content") or ""))
             if value < current_len:
                 raise ValueError(
-                    f"当前小黑板已有 {current_len} 字，长度上限不能小于当前内容长度"
+                    f"当前看板已有 {current_len} 字，长度上限不能小于当前内容长度"
                 )
             updates["blackboard_max_chars"] = value
         self.memory_settings.save(**updates)
@@ -2904,7 +3164,6 @@ class AIFriend:
             entry.pop("reasoning_field", None)
             changed += 1
 
-        level_info: Optional[Dict[str, Any]] = None
         if changed or delete_ids:
             if delete_ids:
                 delete_set = set(delete_ids)
@@ -2914,25 +3173,17 @@ class AIFriend:
                     if str(entry.get("id")) not in delete_set
                 ]
             self.memory.replace_history(history)
-            # 手工修改 / 删除会话内容也是一次「其他动作」：历史层级全部下移一层。
-            level_info = self.memory.advance_levels(reason="edit_conversation")
         logger.info(
-            "修改主线对话 -> updated=%d deleted=%d total=%d level=%s",
+            "修改主线对话 -> updated=%d deleted=%d total=%d",
             changed,
             len(delete_ids),
             len(history),
-            (level_info or {}).get("level"),
         )
-        result = {
+        return {
             "updated": changed,
             "deleted": len(delete_ids),
             "count": len(history),
         }
-        if level_info is not None:
-            result["level"] = level_info["level"]
-            result["history_level"] = level_info["history_level"]
-            result["shifted_sessions"] = level_info["shifted_sessions"]
-        return result
 
     def get_rag_context_detail(self) -> Dict[str, Any]:
         """返回 RAG 状态与最近一轮检索到的片段。"""

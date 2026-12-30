@@ -70,7 +70,6 @@ class DistillStore:
         original: Any,
         *,
         when: Optional[str] = None,
-        level: Optional[int] = None,
         session_id: str = "",
         metadata: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
@@ -98,8 +97,6 @@ class DistillStore:
             "提炼": text,
             "原内容": copy.deepcopy(original),
         }
-        if level is not None:
-            payload["level"] = max(1, int(level))
         if session_id:
             payload["session_id"] = str(session_id)
         if metadata:
@@ -117,7 +114,6 @@ class DistillStore:
         return {
             "time": path.stem,
             "file": str(path),
-            "level": int(level) if level is not None else None,
         }
 
     def update_metadata(self, ref: str, updates: Dict[str, Any]) -> Dict[str, Any]:
@@ -215,10 +211,6 @@ class DistillStore:
             "原内容": original,
             "is_latest": latest,
         }
-        try:
-            record["level"] = int(data.get("level")) if data.get("level") is not None else None
-        except (TypeError, ValueError):
-            record["level"] = None
         if data.get("session_id"):
             record["session_id"] = str(data.get("session_id"))
         # 压缩来源：摘要消息 ← 被压缩的原消息 / 对应的归档会话。

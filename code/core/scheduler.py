@@ -112,6 +112,11 @@ class TaskScheduler:
             except Exception as e:
                 self.last_error = str(e)
                 logger.exception("日历提醒检查失败")
+            try:
+                self.check_idle_compact()
+            except Exception as e:
+                self.last_error = str(e)
+                logger.exception("空闲压缩检查失败")
             self._stop.wait(self.check_interval)
 
     def check_reminders(self) -> None:
@@ -129,6 +134,13 @@ class TaskScheduler:
                     self.friend.notify_calendar_reminder(event)
             except Exception:
                 logger.exception("日历提醒推送失败：%s", event.get("title"))
+
+    def check_idle_compact(self) -> Optional[Dict[str, Any]]:
+        """主线会话空闲超过设定时间时自动压缩一次。"""
+        checker = getattr(self.friend, "maybe_idle_compact", None)
+        if not callable(checker):
+            return None
+        return checker()
 
     def check_due(self) -> None:
         self.last_check_at = datetime.now().isoformat()

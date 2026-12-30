@@ -12,7 +12,7 @@ docker compose up -d --build
 
 - `config/`、`data/`、`work/` 挂载自宿主机，朋友设定、LLM 配置、记忆和工作空间文件在删除容器后仍然保留
 - 工作空间 `work/` 挂载到容器 `/work`；支线可以在这个目录内读写文件、执行命令
-- 配置 JSON 放在 `config/`；对话记录、日历事项（含记忆）和定时任务保存在 SQLite `data/friend.db`，提炼记录用 JSON，小黑板正文和备份用纯文本，格式见 [配置与记忆](FRIEND-CONFIG.md) 与 [代码信息](CODE.md)
+- 配置 JSON 放在 `config/`；对话记录、日历事项（含记忆）和定时任务保存在 SQLite `data/friend.db`，提炼记录用 JSON，看板正文和备份用纯文本，格式见 [配置与记忆](FRIEND-CONFIG.md) 与 [代码信息](CODE.md)
 - `code/` 以 bind mount 挂载，改完代码执行 `docker compose restart` 即可生效
 - MCP 的 stdio 服务器命令也在容器里执行，需要先在镜像 / 容器中安装对应运行环境（默认 `python:3.13-slim` 没有 Node.js / `npx`）；MCP 配置文件 `config/mcp.json` 随 `config/` 挂载自动持久化，也可以在设置页「MCP 工具」里填写
 - 一个容器只跑一个朋友。默认使用根目录的 `config/`、`data/`；再开一个朋友时换目录和端口：
@@ -95,7 +95,7 @@ Get-ChildItem code/tests/test_*.py | ForEach-Object { python -u $_.FullName }
 
 - 测试只使用临时目录和随机空闲端口，不依赖外部 LLM 服务
 - `test_context_blocks.py` 覆盖「系统提示词 + 本次会话」的拼装与稳定性（记忆不再自动注入）
-- `test_blackboard.py` 覆盖小黑板存储；`test_tools.py` / `test_web.py` 覆盖小黑板工具与接口
+- `test_blackboard.py` 覆盖看板存储；`test_tools.py` / `test_web.py` 覆盖看板工具与接口
 - `test_streaming.py` 覆盖异步分叉与结果回调，`test_scheduler.py` 覆盖定时任务与日历提醒推送
 - `test_history_archive.py` 覆盖 SQLite 历史会话存储、只读 API 与 `list_history_sessions` / `read_history_session` / `search_conversation_history` 工具；`test_main_session.py` 验证唯一主会话（首次打开才新建、重启复用、旧并行会话迁移）；`test_session_levels.py` 覆盖主会话层级 1 / 历史层级 2、`/new`、`distill` 与编辑带来的历史层级 +1、以及工具 / 接口的层级过滤；`test_calendar.py` / `test_scheduled_tasks.py` 覆盖 SQLite 日历 / 定时任务的逻辑删除与回收站彻底删除
 - `test_mcp.py` 用测试用的本地 stdio / Streamable HTTP 假服务器覆盖 MCP 握手、工具调用、配置脱敏与工具注册；`test_web.py` 覆盖 MCP 设置接口

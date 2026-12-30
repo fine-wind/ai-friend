@@ -594,11 +594,49 @@
         </div>
 
         <div class="card collapsed">
+            <button class="card-header" type="button" aria-expanded="false" aria-controls="compactBody">
+                <span class="card-icon" aria-hidden="true">🗜️</span>
+                <span class="card-heading">
+                    <span class="card-title">对话压缩</span>
+                    <span class="card-desc">自动压缩的触发阈值与空闲时间</span>
+                </span>
+                <span class="card-meta">
+                    <span class="card-summary muted" id="compactCardSummary">未设置</span>
+                    <span class="chevron" aria-hidden="true">▾</span>
+                </span>
+            </button>
+            <div class="card-body" id="compactBody">
+                <p class="hint" style="margin-bottom: 18px;">
+                    在聊天里发送 <code>/compact</code> 可以手动压缩当前会话：模型把较早的消息
+                    提炼成一条摘要，原对话归档到历史会话里还能查看。这里设置两种自动触发。
+                </p>
+
+                <div class="field">
+                    <label for="autoCompactPercent">上下文占用阈值（%）</label>
+                    <input id="autoCompactPercent" type="number" min="0" max="100" step="1" value="50">
+                    <p class="hint">每轮回复结束后，上下文占用达到这个百分比就自动压缩一次；默认 50，填 0 关闭。</p>
+                </div>
+
+                <div class="field">
+                    <label for="idleCompactMinutes">会话空闲压缩时间（分钟）</label>
+                    <input id="idleCompactMinutes" type="number" min="0" max="1440" step="1" value="60">
+                    <p class="hint">主线会话超过这个时间没有新消息就自动压缩一次；默认 60，填 0 关闭。</p>
+                </div>
+
+                <div class="actions">
+                    <button class="btn primary" id="saveCompactBtn" type="button">保存压缩设定</button>
+                </div>
+
+                <div class="status" id="compactStatus" hidden></div>
+            </div>
+        </div>
+
+        <div class="card collapsed">
             <button class="card-header" type="button" aria-expanded="false" aria-controls="memoryBody">
                 <span class="card-icon" aria-hidden="true">🧠</span>
                 <span class="card-heading">
                     <span class="card-title">记忆</span>
-                    <span class="card-desc">小黑板内容长度</span>
+                    <span class="card-desc">看板内容长度</span>
                 </span>
                 <span class="card-meta">
                     <span class="card-summary muted" id="memoryCardSummary">未设置</span>
@@ -608,14 +646,14 @@
             <div class="card-body" id="memoryBody">
                 <p class="hint" style="margin-bottom: 18px;">
                     主线和分叉都不会自动把长期记忆注入模型请求，需要时由模型调用
-                    <code>search_memory</code> 检索。这里设置 planner 页面小黑板的内容
+                    <code>search_memory</code> 检索。这里设置 planner 页面看板的内容
                     最大长度，模型写入和页面编辑都受此限制。
                 </p>
 
                 <div class="field">
-                    <label for="blackboardMaxChars">小黑板内容最大长度（字）</label>
+                    <label for="blackboardMaxChars">看板内容最大长度（字）</label>
                     <input id="blackboardMaxChars" type="number" min="100" max="20000" step="1" value="4000">
-                    <p class="hint">默认 4000 字，范围 100-20000；调整后立即生效，不能小于小黑板当前已有内容的长度。</p>
+                    <p class="hint">默认 4000 字，范围 100-20000；调整后立即生效，不能小于看板当前已有内容的长度。</p>
                 </div>
 
                 <div class="actions">
@@ -939,6 +977,11 @@
         const systemStatusBox = document.getElementById('systemStatus');
         const saveSystemBtn = document.getElementById('saveSystemBtn');
         const systemCardSummary = document.getElementById('systemCardSummary');
+        const autoCompactPercentInput = document.getElementById('autoCompactPercent');
+        const idleCompactMinutesInput = document.getElementById('idleCompactMinutes');
+        const compactStatusBox = document.getElementById('compactStatus');
+        const saveCompactBtn = document.getElementById('saveCompactBtn');
+        const compactCardSummary = document.getElementById('compactCardSummary');
         const blackboardMaxCharsInput = document.getElementById('blackboardMaxChars');
         const memoryStatusBox = document.getElementById('memoryStatus');
         const memoryStatusHint = document.getElementById('memoryStatusHint');
@@ -1371,6 +1414,64 @@
             }
         }
 
+        function setCompactStatus(message, type = 'info') {
+            compactStatusBox.hidden = false;
+            compactStatusBox.className = `status ${type}`;
+            compactStatusBox.textContent = message;
+        }
+
+        function clearCompactStatus() {
+            compactStatusBox.hidden = true;
+            compactStatusBox.textContent = '';
+        }
+
+        function renderCompactSummary(data = {}) {
+            const percent = Number(data.auto_compact_percent ?? 50);
+            const minutes = Number(data.idle_compact_minutes ?? 60);
+            const percentText = percent > 0 ? `阈值 ${percent}%` : '阈值关闭';
+            const idleText = minutes > 0 ? `空闲 ${minutes} 分钟` : '空闲关闭';
+            setCardSummary(compactCardSummary, `${percentText} · ${idleText}`);
+        }
+
+        async function loadCompactSettings() {
+            try {
+                const data = await requestJson('/api/system/settings');
+                autoCompactPercentInput.value = data.auto_compact_percent ?? 50;
+                idleCompactMinutesInput.value = data.idle_compact_minutes ?? 60;
+                renderCompactSummary(data);
+            } catch (error) {
+                setCardSummary(compactCardSummary, '读取失败', true);
+                setCompactStatus(`加载压缩设定失败：${error.message}`, 'error');
+            }
+        }
+
+        async function saveCompactSettings() {
+            clearCompactStatus();
+            saveCompactBtn.disabled = true;
+            setCompactStatus('正在保存压缩设定...', 'info');
+            try {
+                const data = await requestJson('/api/system/settings', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        auto_compact_percent: autoCompactPercentInput.value,
+                        idle_compact_minutes: idleCompactMinutesInput.value
+                    })
+                });
+                if (!data.success) {
+                    throw new Error(data.error || '保存失败');
+                }
+                autoCompactPercentInput.value = data.auto_compact_percent ?? 50;
+                idleCompactMinutesInput.value = data.idle_compact_minutes ?? 60;
+                renderCompactSummary(data);
+                setCompactStatus('压缩设定已保存。', 'success');
+            } catch (error) {
+                setCompactStatus(`保存压缩设定失败：${error.message}`, 'error');
+            } finally {
+                saveCompactBtn.disabled = false;
+            }
+        }
+
         function setMemoryStatus(message, type = 'info') {
             memoryStatusBox.hidden = false;
             memoryStatusBox.className = `status ${type}`;
@@ -1380,14 +1481,14 @@
         function renderMemoryStatus(status = {}, note = '') {
             const parts = [];
             parts.push(`本次会话 ${status.mainline_messages ?? 0} 条 / 约 ${status.mainline_tokens ?? 0} tokens`);
-            parts.push(`小黑板 ${status.blackboard_chars ?? 0}/${status.blackboard_max_chars ?? 0} 字`);
+            parts.push(`看板 ${status.blackboard_chars ?? 0}/${status.blackboard_max_chars ?? 0} 字`);
             const text = note ? `${parts.join(' · ')}\n${note}` : parts.join(' · ');
             setMemoryStatus(text, note ? 'success' : 'info');
         }
 
         function renderMemorySummary(data = {}) {
             const maxChars = data.blackboard_max_chars ?? 4000;
-            setCardSummary(memoryCardSummary, `小黑板 ${maxChars} 字`);
+            setCardSummary(memoryCardSummary, `看板 ${maxChars} 字`);
         }
 
         async function loadMemorySettings() {
@@ -1414,7 +1515,7 @@
         async function saveMemorySettings() {
             let maxChars;
             try {
-                maxChars = readMemoryNumber(blackboardMaxCharsInput, '小黑板内容长度', 100, 20000);
+                maxChars = readMemoryNumber(blackboardMaxCharsInput, '看板内容长度', 100, 20000);
             } catch (error) {
                 setMemoryStatus(error.message, 'error');
                 return;
@@ -2335,6 +2436,7 @@
 
         saveFriendBtn.addEventListener('click', saveFriend);
         saveSystemBtn.addEventListener('click', saveSystemSettings);
+        saveCompactBtn.addEventListener('click', saveCompactSettings);
 
         saveMemoryBtn.addEventListener('click', saveMemorySettings);
 
@@ -2362,6 +2464,7 @@
         loadConfig();
         loadFriend();
         loadSystemSettings();
+        loadCompactSettings();
         loadMemorySettings();
         loadRagStatus();
         loadMcpState();

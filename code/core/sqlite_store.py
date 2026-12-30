@@ -38,8 +38,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     updated_at TEXT NOT NULL DEFAULT '',
     deleted_at TEXT NOT NULL DEFAULT '',
     memory_session_id TEXT NOT NULL DEFAULT '',
-    meta TEXT NOT NULL DEFAULT '{}',
-    level INTEGER NOT NULL DEFAULT 1
+    meta TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_kind ON sessions(kind);
 CREATE INDEX IF NOT EXISTS idx_sessions_deleted ON sessions(deleted_at);
@@ -118,11 +117,10 @@ def ensure_schema(db_path: Path | str) -> None:
 
     迁移内容：
 
-    - 旧库补上 ``sessions.level``（默认 1）；
     - 单主会话：除 ``main`` 以外的旧 live 会话统一转为历史会话（``archive``），
       不能再作为并行会话继续聊天（消息一条都不丢）；
-    - 会话层级：主会话 level 恒为 1；旧历史会话按 archivd_at / updated_at 从新
-      到旧依次分配 2、3、4……（越旧层级越大）。
+    - 移除旧库里的 ``sessions.level`` 列（会话层级概念已废弃，主会话 / 历史会话
+      改用 ``id == 'main'`` 与 ``kind`` 区分）。
     """
     path = Path(db_path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -136,10 +134,8 @@ def ensure_schema(db_path: Path | str) -> None:
                 str(row["name"])
                 for row in conn.execute("PRAGMA table_info(sessions)").fetchall()
             }
-            if "level" not in columns:
-                conn.execute(
-                    "ALTER TABLE sessions ADD COLUMN level INTEGER NOT NULL DEFAULT 1"
-                )
+            if "level" in columns:
+                conn.execute("ALTER TABLE sessions DROP COLUMN level")
             migrated = conn.execute(
                 "SELECT value FROM meta WHERE key = 'single_main_migrated'"
             ).fetchone()
@@ -160,34 +156,6 @@ def ensure_schema(db_path: Path | str) -> None:
                     )
                     conn.execute(
                         "INSERT INTO meta(key, value) VALUES('single_main_migrated', '1') "
-                        "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-                    )
-                    conn.execute("COMMIT")
-                except BaseException:
-                    conn.execute("ROLLBACK")
-                    raise
-            hierarchy = conn.execute(
-                "SELECT value FROM meta WHERE key = 'hierarchy_levels_migrated'"
-            ).fetchone()
-            if hierarchy is None or str(hierarchy["value"]) != "1":
-                conn.execute("BEGIN IMMEDIATE")
-                try:
-                    conn.execute(
-                        "UPDATE sessions SET level = 1 WHERE id = 'main'"
-                    )
-                    rows = conn.execute(
-                        "SELECT id FROM sessions WHERE id != 'main' "
-                        "ORDER BY COALESCE(NULLIF(archived_at, ''), "
-                        "NULLIF(updated_at, ''), created_at) DESC, id DESC"
-                    ).fetchall()
-                    for index, item in enumerate(rows, start=2):
-                        conn.execute(
-                            "UPDATE sessions SET level = ? WHERE id = ?",
-                            (index, item["id"]),
-                        )
-                    conn.execute(
-                        "INSERT INTO meta(key, value) "
-                        "VALUES('hierarchy_levels_migrated', '1') "
                         "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
                     )
                     conn.execute("COMMIT")

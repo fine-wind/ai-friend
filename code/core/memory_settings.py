@@ -7,7 +7,7 @@
       "updated_at": "2026-12-14T12:00:00"
     }
 
-- ``blackboard_max_chars``：小黑板内容最大长度（字）
+- ``blackboard_max_chars``：看板内容最大长度（字）
 
 主线和分叉都不会自动注入长期记忆，需要时由模型调用 ``search_memory`` 检索。
 """
@@ -48,7 +48,7 @@ def _coerce_int(
 
 
 class MemorySettingsStore:
-    """读写记忆设置（目前保存小黑板内容长度上限）。"""
+    """读写记忆设置（目前保存看板内容长度上限）。"""
 
     def __init__(self, config_path: Optional[str] = None) -> None:
         self.config_path = Path(config_path) if config_path else DEFAULT_CONFIG_PATH

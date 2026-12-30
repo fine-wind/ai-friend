@@ -2,10 +2,10 @@
 
 ## 存储格式
 
-- **配置用 JSON**：`config/friend.json`（朋友设定 / 系统提示词）、`config/system.json`（系统设定：发送消息快捷键、是否动态更新会话标题）、`config/memory.json`（记忆设置：小黑板内容长度）、`config/llm.json`（仅 LLM 后端）、`config/rag.json`（独立的 Embedding 接口地址 / 密钥 / 模型与 RAG 开关）、`config/mcp.json`（外部 MCP 服务器列表，含环境变量 / 请求头时文件权限为 600）
+- **配置用 JSON**：`config/friend.json`（朋友设定 / 系统提示词）、`config/system.json`（系统设定：发送消息快捷键、是否动态更新会话标题、自动压缩阈值与空闲压缩时间）、`config/memory.json`（记忆设置：看板内容长度）、`config/llm.json`（仅 LLM 后端）、`config/rag.json`（独立的 Embedding 接口地址 / 密钥 / 模型与 RAG 开关）、`config/mcp.json`（外部 MCP 服务器列表，含环境变量 / 请求头时文件权限为 600）
 - **SQLite 数据库**：`data/friend.db`（标准库 `sqlite3`）保存**全部对话记录**（`sessions` + `messages` 表）、**日历**（`calendar_events` 表）和**定时任务**（`scheduled_tasks` 表），外加 `meta` 表。旧版 `data/main.json`、`data/sessions/*.json`、`data/archive/*.json`、`data/calendar/YYYY-MM.json`、`data/tasks.json` 会在首次启动时自动迁移并改名为 `*.migrated`，之后只读写 SQLite。`code/core/sqlite_store.py` 负责建表与短连接，`code/core/conversation_store.py` 负责会话、消息与搜索
 - **长期记忆在这个 agent 自己的日历里**：SQLite `calendar_events` 表中 `type=memory` 的事项，按日期记录；保存时标题放预览、超长内容放备注。`data/memory.md` 不再读取或写入
-- **小黑板用纯文本**：`data/blackboard.txt` 保存正文原文；`data/blackboard.meta.txt` 用 `键=值` 文本保存更新时间与写入者；每次编辑前把旧正文备份到 `data/blackboard-backups/blackboard-<时间>.txt`。旧 `data/blackboard.json` 首次读取时迁移为 txt，原文件改名为 `.json.migrated`
+- **看板用 JSON**：`data/blackboard.json` 保存多条独立事项（每条含 `id / content / created_at / updated_at / updated_by`），可以单独增删改；每次编辑前把所有事项拼接的旧内容备份到 `data/blackboard-backups/blackboard-<时间>.txt`。旧版纯文本 `data/blackboard.txt` 或旧 `content` 格式首次读取时迁移为一条事项，旧文件改名保留
 - **会话与消息（SQLite）**：`sessions` 表一行一个会话（`id`、`kind=live|archive`、`title`、`started_at`、`archived_at`、`updated_at`、`deleted_at`、`memory_session_id`、`level`），`messages` 表一行一条消息（`session_id`、`id`、`seq`、`role`、`content`、`timestamp`、`hidden`、`kind`、`data` JSON）。消息的 `steps` / `reasoning` / `attachments` / `options` / `tool_arguments` 等全部保存在 `data` JSON 里。`hidden=true` 的后台事件默认不进聊天历史，页面用 `include_hidden=1` 单独展示。`distill` 的压缩摘要是主线里一条 `role=ai`、`kind=distill_summary` 的可见消息，`data.distill` 记录 `time`（对应提炼记录）、`source_ids`（被压缩的原消息 id）、`source_count` / `content_count`、`archived_session_id` 与 `level`
 - **唯一主会话 + 会话层级**：聊天永远使用 `main`（`kind=live` 只有这一条）。聊天页没有新建按钮 / 左侧会话列表，`/api/sessions/new`、`/api/sessions/delete`、`/api/history/sessions/continue` 等接口已删除；网页不再发送 `session_id`（接口仍接受缺省 / `main`，其它 id 返回 404）。发送 `/new` 或 `POST /api/chat/new` 会主动开启新会话：当前主会话归档为历史层级 2，全部旧历史层级 +1，`main` 清空消息、换新的 `memory_session_id` / `started_at`、层级重置为 1。`main` 只在第一次打开（或旧主会话被逻辑删除后再次打开）时由 `ensure_main_session()` 创建，之后每次打开复用同一条。旧版遗留的非 `main` live 会话在 `ensure_schema()` 中一次性转为 `kind=archive`（消息保留，可被历史工具读取）。`sessions.level`：主会话恒为 1，历史会话按新旧为 2、3、4……（越大越旧；旧库升级时按 `archived_at / updated_at` 从新到旧分配 2、3、4……）。`ConversationStore.advance_levels(reason)` 把全部历史会话（含回收站）层级 +1，由 `/new`、`distill` 与 `POST /api/context/conversation` 的实际修改触发；`start_new_main_conversation()` 负责 `/new` 的原子操作（旧主会话归档为层级 2、旧历史 +1、主会话重置为层级 1）。`get_current_session()`、`/api/history` 的 `session` 与历史工具结果都带 `level` / `current_level` / `level_summary`
 - **会话逻辑删除**：`sessions.deleted_at` 非空即已逻辑删除（消息仍保留在 SQLite）。删除主会话后旧会话改名为 `deleted-main-<时间>` 留在已删除列表，下次打开时才会新建空白 `main`（沿用原层级）。设置页「已删除会话」页面可查看已删除会话原文并手动**彻底删除**（`DELETE` 会话，消息级联删除）。模型工具与搜索都看不到已删除会话
@@ -32,7 +32,7 @@
 │   │   ├── sqlite_store.py         # SQLite schema、短连接、事务、迁移辅助
 │   │   ├── attachments.py        # 聊天附件存储与多模态内容块
 │   │   ├── cancellation.py       # 停止生成的取消令牌
-│   │   ├── blackboard.py          # 小黑板（纯文本 data/blackboard.txt，编辑前自动备份）
+│   │   ├── blackboard.py          # 看板（多条事项 data/blackboard.json，编辑前自动备份）
 │   │   ├── calendar.py            # 这个 agent 自己的日历事项与提醒（SQLite，逻辑删除/彻底删除）
 │   │   ├── context_budget.py      # token 估算、按预算截断
 │   │   ├── distill_store.py       # 对话提炼记录（按时间存盘的提炼结果与原消息）
@@ -44,7 +44,7 @@
 │   │   ├── mcp.py                 # MCP 客户端：stdio / Streamable HTTP、配置管理、工具映射
 │   │   ├── auth.py                # 单用户登录：scrypt 密码哈希、内存会话、失败限流
 │   │   ├── memory.py              # 记忆块渲染、操作日历里的记忆事项、唯一主会话（SQLite）
-│   │   ├── memory_settings.py     # 记忆设置：小黑板内容长度（config/memory.json）
+│   │   ├── memory_settings.py     # 记忆设置：看板内容长度（config/memory.json）
 │   │   ├── scheduled_tasks.py     # 定时任务（SQLite、下次执行时间、逻辑删除/彻底删除）
 │   │   ├── scheduler.py           # 后台调度：定时任务与日历提醒
 │   │   ├── storage.py             # JSON/文本原子写入、Markdown 解析
@@ -62,22 +62,21 @@
 │   │   ├── chat.html              # 聊天页面
 │   │   ├── knowledge.html         # 知识库查看、编辑、逻辑删除与回收站页面
 │   │   ├── login.html             # 登录页面（配置登录后公开）
-│   │   ├── planner.html           # 日历、定时任务与小黑板页面
+│   │   ├── planner.html           # 日历、定时任务与看板页面
 │   │   └── settings.html          # 设置页面
 │   ├── tests/                     # 测试
 │   └── Dockerfile                 # 容器镜像
 ├── config/                        # 全部配置（JSON）
 │   ├── friend.json                # 朋友名称、用户名称、系统提示词
 │   ├── system.json                # 系统设定：发送消息快捷键、动态更新会话标题开关
-│   ├── memory.json                # 记忆设置（小黑板内容长度）
+│   ├── memory.json                # 记忆设置（看板内容长度）
 │   ├── mcp.json                   # MCP 服务器配置（设置页「MCP 工具」保存；可不存在）
 │   ├── llm.json                   # 仅 LLM 配置（含密钥，已忽略）
 │   └── rag.json                   # 独立的 Embedding 配置（含密钥，勿提交）
 ├── data/                          # 记忆、知识库与 SQLite 数据库
 │   ├── friend.db                  # SQLite：对话记录 / 日历 / 定时任务（自动生成）
-│   ├── blackboard.txt             # 小黑板正文（纯文本，自动生成）
-│   ├── blackboard.meta.txt        # 小黑板更新时间与写入者（纯文本）
-│   ├── blackboard-backups/        # 每次编辑前的小黑板纯文本备份（自动生成）
+│   ├── blackboard.json            # 看板事项（JSON，自动生成）
+│   ├── blackboard-backups/        # 每次编辑前把旧内容备份成纯文本（自动生成）
 │   ├── *.json.migrated            # 旧版 JSON 迁移后的备份（main / sessions / archive / calendar / tasks）
 │   ├── distill/                   # 对话提炼记录（按时间命名的 JSON，自动生成）
 │   ├── branches/                  # 分叉记录（Markdown，自动生成）
@@ -103,7 +102,7 @@
 | POST | `/api/auth/login`        | 登录 `{"username","password"}`，成功后设置 HttpOnly 会话 Cookie；失败返回 401，限流返回 429 |
 | POST | `/api/auth/logout`       | 退出登录：注销服务端会话并清除 Cookie                          |
 | GET  | `/settings`              | 设置页面                                                      |
-| GET  | `/planner`               | 日历、定时任务与小黑板页面                                    |
+| GET  | `/planner`               | 日历、定时任务与看板页面                                    |
 | GET  | `/knowledge`             | 知识库页面：查看、新增、编辑、逻辑删除、回收站恢复             |
 | GET  | `/api/health`            | 健康检查（`friend_name` / `has_llm` / `memory` / `workspace`） |
 | GET  | `/api/history?limit=50`  | 本次会话历史（`include_hidden=1` 时含后台事件；提醒消息带 `ackable` / `event_id`；AI 消息可带 `steps` 展示步骤） |
@@ -119,13 +118,13 @@
 | POST | `/api/sessions/purge` | 手动彻底删除一条**已逻辑删除**的会话 `{"id"}`，消息随外键级联删除；未逻辑删除返回 400 |
 | GET  | `/api/friend`            | 朋友名称、用户名称、系统提示词（含兼容字段 `send_key`）      |
 | GET  | `/api/system/settings`   | 系统设定（`send_key` / `dynamic_session_title`）             |
-| GET  | `/api/memory/settings`   | 记忆设置（小黑板内容长度）与当前状态                        |
+| GET  | `/api/memory/settings`   | 记忆设置（看板内容长度）与当前状态                        |
 | GET  | `/api/context/usage`     | 当前主线上下文占用估算（系统提示词/工具/记忆预览/会话/RAG） |
 | GET  | `/api/context/detail`    | 某个上下文条目的详情（`?key=system/memory/tools/conversation/rag`） |
 | GET  | `/api/calendar/events`   | 未删除的日历事项与当月记忆（`?month=2026-12` 或 `?start=&end=&query=&type=`）；同时返回 `deleted_events` / `deleted_count` 给回收站 |
 | GET  | `/api/tasks`             | 未删除的定时任务、`deleted_tasks`（回收站）、任务状态与调度器状态 |
 | GET  | `/api/tasks/detail`      | 单个定时任务及最近执行记录（`?id=`）                          |
-| GET  | `/api/blackboard`        | 读取小黑板（content / updated_at / updated_by / max_chars）   |
+| GET  | `/api/blackboard`        | 读取看板（items / content / max_chars）                     |
 | GET  | `/api/llm/config`        | 当前 LLM 配置（不含密钥）                                     |
 | GET  | `/api/rag/config`        | 当前独立的 Embedding 配置（不含密钥）与知识库状态             |
 | GET  | `/api/rag/status`        | RAG 索引状态、活跃/回收站文档数与配置                         |
@@ -151,7 +150,7 @@
 | POST | `/api/tasks/delete`      | 逻辑删除定时任务 `{"id"}`（写 `deleted_at`，不再执行）              |
 | POST | `/api/tasks/purge`       | 彻底删除一条已逻辑删除的定时任务 `{"id"}`（用户在回收站手动操作） |
 | POST | `/api/tasks/run`         | 立即执行定时任务 `{"id"}`                                     |
-| POST | `/api/blackboard`        | 保存 / 清空小黑板纯文本 `{"content": "..."}`（空字符串即清空；先备份旧正文，另返回 `backup` 路径） |
+| POST | `/api/blackboard`        | 看板操作：`action=add/update/delete/replace/clear`（先备份旧内容，另返回 `backup` 路径） |
 | POST | `/api/llm/models`        | 获取模型列表 `{"backend","base_url","api_key"}`               |
 | POST | `/api/llm/config`        | 保存并应用 LLM 配置                                           |
 | POST | `/api/llm/clear`         | 清除已保存的 LLM 配置                                         |

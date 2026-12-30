@@ -5,7 +5,7 @@
 
     - 时间工具（time）        get_current_time / wait
     - 记忆工具（memory）      search_memory / save_memory / delete_memory
-    - 小黑板（blackboard）     read_blackboard / write_blackboard
+    - 看板（blackboard）     read_blackboard / write_blackboard
     - 知识库工具（knowledge） search / list / read / add / update / delete
     - 工作空间（workspace）   list_files / read_file / write_file / edit_file / run_command
     - 日历工具（calendar）    add / list / update / delete_calendar_event
@@ -306,13 +306,6 @@ class ToolRegistry:
                         "limit": {
                             "type": "integer",
                             "description": "最多返回多少条结果，默认 5",
-                        },
-                        "level": {
-                            "type": "integer",
-                            "description": (
-                                "可选，只搜索某一层级的对话记录：1=当前主会话，"
-                                "2=最近历史，数字越大越旧（记忆不受层级限制）"
-                            ),
                         },
                     },
                     ["query"],
@@ -794,7 +787,7 @@ class ToolRegistry:
             },
         )
 
-    # ------------------------- 分组：小黑板 -------------------------
+    # ------------------------- 分组：看板 -------------------------
     def _blackboard_tools(self) -> ToolGroup:
         if self.blackboard is None:
             return ToolGroup("blackboard")
@@ -803,25 +796,33 @@ class ToolRegistry:
             definitions=[
                 _tool(
                     "read_blackboard",
-                    "读取小黑板上的当前内容。小黑板是用户和你的共享记事板，"
-                    "显示在planner页面上；内容不会自动进入上下文，需要时调用本工具读取。"
+                    "读取看板上的当前内容。看板是用户和你的共享记事板，"
+                    "由多条独立事项组成，显示在planner页面上；"
+                    "内容不会自动进入上下文，需要时调用本工具读取。"
                     ,
                 ),
                 _tool(
                     "write_blackboard",
-                    "把信息写到小黑板（planner 页面上的共享记事板），可以随时记录临时信息。"
-                    "默认追加一段；mode=replace 覆盖全部内容；mode=clear 清空。"
-                    "内容长度上限由设置页的小黑板内容长度设定，read_blackboard 会返回 max_chars。"
-                    "需要修改已有内容时，先用 read_blackboard 读取再覆盖写入。",
+                    "把信息写到看板（planner 页面上的共享记事板）。"
+                    "看板由多条独立事项组成，每条事项可以单独增删改查："
+                    "mode=append 新增一条事项（默认）；mode=update 修改 item_id 指定的事项；"
+                    "mode=delete 删除 item_id 指定的事项；mode=replace 用一条事项覆盖整个看板；"
+                    "mode=clear 清空看板。"
+                    "单条事项长度上限由设置页的看板内容长度设定，read_blackboard 会返回 max_chars。"
+                    "需要修改已有事项时，先用 read_blackboard 读取拿到事项 id。",
                     {
                         "content": {
                             "type": "string",
-                            "description": "要写入的内容；mode=clear 时可不传",
+                            "description": "要写入的内容；mode=clear / mode=delete 时可不传",
                         },
                         "mode": {
                             "type": "string",
-                            "enum": ["append", "replace", "clear"],
-                            "description": "写入方式：append 追加（默认）、replace 覆盖、clear 清空",
+                            "enum": ["append", "update", "delete", "replace", "clear"],
+                            "description": "写入方式：append 新增事项（默认）、update 修改、delete 删除、replace 覆盖、clear 清空",
+                        },
+                        "item_id": {
+                            "type": "string",
+                            "description": "mode=update / mode=delete 时必填，指定要操作的事项 id",
                         },
                     },
                 ),
@@ -840,14 +841,11 @@ class ToolRegistry:
                 _tool(
                     "list_history_sessions",
                     "列出全部未删除的会话（唯一的主会话与历史会话统一存放），"
-                    "按最近活动时间从新到旧排列；每条包含 id、标题、层级 level、"
-                    "归档标记、时间和消息数。层级含义：1 = 当前主会话（正在聊的"
-                    "这一层）；2 = 最近一段历史（/new 刚归档的旧会话，或刚刚被"
-                    "distill 压缩出去的内容）；数字越大越旧。每次 /new、distill 或"
-                    "修改会话内容都会把全部历史会话下移一层（层级 +1）。"
+                    "按最近活动时间从新到旧排列；每条包含 id、标题、"
+                    "归档标记、时间和消息数。主会话是正在聊的这一条；"
+                    "历史会话是 /new 归档或 distill 压缩出去的旧会话。"
                     "传 query 时按关键词搜索这些会话的对话记录，只返回命中的会话，"
-                    "并附带命中次数与片段；传 level 时只返回该层级的会话（可先看"
-                    "结果里的 level_summary 了解各层级有多少会话）。"
+                    "并附带命中次数与片段。"
                     "已逻辑删除的会话不会返回。"
                     "需要查看某次会话的完整内容时，把对应的 id 传给 read_history_session；"
                     "需要逐条消息搜索时用 search_conversation_history。",
@@ -859,10 +857,6 @@ class ToolRegistry:
                         "limit": {
                             "type": "integer",
                             "description": "最多返回多少条，默认 20，最多 100",
-                        },
-                        "level": {
-                            "type": "integer",
-                            "description": "可选，只返回这一层级的会话（1=主会话，2=最近历史，越大越旧）",
                         },
                     },
                 ),
@@ -894,11 +888,9 @@ class ToolRegistry:
                 _tool(
                     "search_conversation_history",
                     "按关键词搜索全部未删除会话的对话记录（SQLite），返回命中的消息片段，"
-                    "带 session_id、会话层级 level、角色、时间和会话标题；"
-                    "层级：1=当前主会话，2=最近历史，数字越大越旧。"
+                    "带 session_id、角色、时间和会话标题。"
                     "多个关键词用空格或逗号分隔，"
-                    "结果需包含全部关键词（不区分大小写）。单个片段过长会截断并标记 truncated；"
-                    "可用 level 只搜索某一层级的会话。"
+                    "结果需包含全部关键词（不区分大小写）。单个片段过长会截断并标记 truncated。"
                     "结果受 limit / offset 分页限制，has_more 表示还有更多命中。"
                     "只看会话摘要用 list_history_sessions(query=...)，读完整会话用 read_history_session。",
                     {
@@ -913,10 +905,6 @@ class ToolRegistry:
                         "offset": {
                             "type": "integer",
                             "description": "跳过最前面多少条命中，默认 0；用于分页",
-                        },
-                        "level": {
-                            "type": "integer",
-                            "description": "可选，只搜索这一层级的会话",
                         },
                     },
                     ["query"],
@@ -941,8 +929,7 @@ class ToolRegistry:
                     "前面的连续消息作为原内容，和 instruction 的提炼结果一起按时间存盘，"
                     "然后从主会话中移除已提炼的前缀，只保留最后 keep_latest 条。"
                     "聊天始终在同一条主会话（main）中继续，不会新建会话；"
-                    "被压缩的前缀会作为新的历史会话保存到层级 2，所有旧历史层级 +1；"
-                    "主会话仍保持在层级 1。"
+                    "被压缩的前缀会作为新的历史会话保存，按时间从新到旧排列。"
                     "提炼结果还会作为一条压缩摘要消息写回主会话，记录它由哪些原消息压缩而成，"
                     "页面上可以展开查看被压缩的原对话；被压缩的原消息不再逐条发给模型。"
                     "压缩后必须立即调用 read_distill 读取最近一次提炼结果，再继续回复。",
@@ -975,7 +962,7 @@ class ToolRegistry:
                     "读取已保存的提炼记录。不传 time 读取最近一次提炼结果；"
                     "传 time（distill 返回的时间，如 20261216-110308）读取那一次；"
                     "传 raw=true 读取那次提炼的原消息（原聊天记录）。"
-                    "每条记录带它对应的历史层级 level。",
+                    "每条记录带它对应的提炼时间。",
                     {
                         "time": {
                             "type": "string",
@@ -1075,41 +1062,53 @@ class ToolRegistry:
     # ------------------------- 工具实现：时间 / 记忆 -------------------------
     def _read_blackboard(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         if self.blackboard is None:
-            raise RuntimeError("小黑板未启用")
+            raise RuntimeError("看板未启用")
         board = self.blackboard.read()
         result: Dict[str, Any] = {
             "ok": True,
             "content": board.get("content", ""),
+            "items": board.get("items", []),
             "updated_at": board.get("updated_at", ""),
             "updated_by": board.get("updated_by", ""),
             "max_chars": board.get("max_chars", 0),
         }
-        if not result["content"]:
-            result["note"] = "小黑板目前是空的。"
+        if not result["items"]:
+            result["note"] = "看板目前是空的。"
         return result
 
     def _write_blackboard(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         if self.blackboard is None:
-            raise RuntimeError("小黑板未启用")
+            raise RuntimeError("看板未启用")
         mode = str(arguments.get("mode") or "append").strip().lower()
         if mode in ("set", "overwrite", "覆盖"):
             mode = "replace"
         if mode in ("add", "追加"):
             mode = "append"
-        if mode not in ("append", "replace", "clear"):
-            raise ValueError("mode 只能是 append、replace 或 clear")
+        if mode in ("edit", "修改"):
+            mode = "update"
+        if mode in ("remove", "删除"):
+            mode = "delete"
+        if mode not in ("append", "update", "delete", "replace", "clear"):
+            raise ValueError(
+                "mode 只能是 append、update、delete、replace 或 clear"
+            )
+        item_id = arguments.get("item_id")
+        content = arguments.get("content")
         if mode == "clear":
             board = self.blackboard.clear(updated_by="model")
+        elif mode == "delete":
+            board = self.blackboard.delete_item(item_id, updated_by="model")
+        elif mode == "update":
+            board = self.blackboard.update_item(item_id, content, updated_by="model")
+        elif mode == "append":
+            board = self.blackboard.add_item(content, updated_by="model")
         else:
-            content = arguments.get("content")
-            if mode == "append":
-                board = self.blackboard.append(content, updated_by="model")
-            else:
-                board = self.blackboard.save(content, updated_by="model")
+            board = self.blackboard.save(content, updated_by="model")
         return {
             "ok": True,
             "mode": mode,
             "content": board.get("content", ""),
+            "items": board.get("items", []),
             "updated_at": board.get("updated_at", ""),
             "updated_by": board.get("updated_by", ""),
         }
@@ -1157,7 +1156,6 @@ class ToolRegistry:
         except (TypeError, ValueError):
             limit = 5
         limit = max(1, min(limit, 20))
-        level = self._optional_level(arguments)
 
         results: List[Dict[str, Any]] = []
 
@@ -1180,13 +1178,13 @@ class ToolRegistry:
                     break
 
         # 对话记录统一存放在 SQLite：在所有未删除会话（主会话 / 历史会话）里搜索，
-        # 不再只搜索当前会话最近 500 条；每条结果带会话层级 level。
+        # 不再只搜索当前会话最近 500 条。
         if len(results) <= limit:
             store = getattr(self.archive_store, "store", None)
             if store is not None:
                 remaining = limit + 1 - len(results)
                 found = store.search_messages(
-                    terms, limit=remaining, level=level
+                    terms, limit=remaining
                 )
                 for match in found.get("matches", []):
                     results.append({
@@ -1197,7 +1195,6 @@ class ToolRegistry:
                         "session_title": match.get("session_title", ""),
                         "message_id": match.get("message_id", ""),
                         "archived": bool(match.get("archived")),
-                        "level": match.get("level"),
                         "kind": match.get("kind", ""),
                         "truncated": bool(match.get("truncated")),
                     })
@@ -1426,34 +1423,10 @@ class ToolRegistry:
             raise ValueError(f"{name} 不能小于 {minimum}")
         return value
 
-    @staticmethod
-    def _optional_level(arguments: Dict[str, Any]) -> Optional[int]:
-        raw = arguments.get("level")
-        if raw is None or raw == "":
-            return None
-        try:
-            value = int(raw)
-        except (TypeError, ValueError) as e:
-            raise ValueError("level 必须是整数") from e
-        if value < 1:
-            raise ValueError("level 不能小于 1")
-        return value
-
     def _list_history_sessions(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         limit = max(
             1,
             min(self._int_argument(arguments, "limit", 20, minimum=1), 100),
-        )
-        level = self._optional_level(arguments)
-        current_level = (
-            self.archive_store.store.current_level()
-            if self.archive_store is not None
-            else 1
-        )
-        level_summary = (
-            self.archive_store.store.level_counts()
-            if self.archive_store is not None
-            else []
         )
         query = str(
             arguments.get("query") or arguments.get("q") or ""
@@ -1463,16 +1436,13 @@ class ToolRegistry:
             if not terms:
                 raise ValueError("query 不能为空")
             found = self.archive_store.store.search_sessions(
-                terms, limit=limit, level=level
+                terms, limit=limit
             )
             sessions = found.get("sessions", [])
             result: Dict[str, Any] = {
                 "ok": True,
                 "query": query,
                 "terms": terms,
-                "current_level": current_level,
-                "level_summary": level_summary,
-                "level": level,
                 "total": found.get("total", len(sessions)),
                 "total_matches": found.get("total_matches", 0),
                 "returned": len(sessions),
@@ -1487,13 +1457,10 @@ class ToolRegistry:
             else:
                 result["note"] = "没有会话的对话记录命中这些关键词。"
             return result
-        sessions = self.archive_store.store.list_sessions(level=level)
+        sessions = self.archive_store.store.list_sessions()
         selected = sessions[:limit]
         result: Dict[str, Any] = {
             "ok": True,
-            "current_level": current_level,
-            "level_summary": level_summary,
-            "level": level,
             "total": len(sessions),
             "returned": len(selected),
             "sessions": selected,
@@ -1501,7 +1468,7 @@ class ToolRegistry:
         if selected:
             result["note"] = (
                 "以上是未删除会话的摘要（主会话是唯一可以继续聊天的会话，"
-                "其余为只读历史会话）；每条带会话层级 level。"
+                "其余为只读历史会话，按最近活动时间从新到旧排列）。"
                 "需要阅读某次会话原文时，把它的 id 传给 read_history_session；"
                 "按关键词搜索对话记录用 search_conversation_history。"
             )
@@ -1553,17 +1520,13 @@ class ToolRegistry:
             min(self._int_argument(arguments, "limit", 10, minimum=1), 50),
         )
         offset = self._int_argument(arguments, "offset", 0, minimum=0)
-        level = self._optional_level(arguments)
-        current_level = self.archive_store.store.current_level()
         found = self.archive_store.store.search_messages(
-            terms, limit=limit, offset=offset, level=level
+            terms, limit=limit, offset=offset
         )
         result: Dict[str, Any] = {
             "ok": True,
             "query": query,
             "terms": terms,
-            "current_level": current_level,
-            "level": level,
             "total": found.get("total", 0),
             "returned": found.get("returned", 0),
             "offset": offset,
@@ -1573,7 +1536,7 @@ class ToolRegistry:
         }
         if result["matches"]:
             result["note"] = (
-                "以上是命中的消息片段（只搜索未删除的会话）；每条带会话层级 level。"
+                "以上是命中的消息片段（只搜索未删除的会话）。"
                 "要读完整会话时把 session_id 传给 read_history_session；"
                 "has_more 为 true 时把 offset 设为 "
                 f"{offset + result['returned']} 继续搜索。"
@@ -1614,7 +1577,7 @@ class ToolRegistry:
             if content_count < 0:
                 raise ValueError("content_count 不能为负数")
 
-        # 保存原消息和提炼结果、把前缀归档为历史第 2 层、旧历史下移一层、
+        # 保存原消息和提炼结果、把前缀归档为历史会话、
         # 在主会话用带来源的压缩摘要代替前缀并保留最后 keep_latest 条——
         # 全部放在同一把锁里。
         with self.memory._lock:
@@ -1627,7 +1590,6 @@ class ToolRegistry:
             saved = self.distill_store.save(
                 instruction,
                 target["entries"],
-                level=2,
                 session_id=self.memory.session_id,
                 metadata={
                     "summary_message_id": summary_id,
@@ -1639,11 +1601,9 @@ class ToolRegistry:
                 },
             )
             tail = history[target["end"] + 1:]
-            level_info = self.memory.advance_levels(reason="distill")
             archived = self.memory.conversation_store.archive_session(
                 "main",
                 messages=target["entries"],
-                level=2,
             )
             archived_session_id = (archived or {}).get("id") or ""
             if archived_session_id:
@@ -1665,15 +1625,13 @@ class ToolRegistry:
                     "content_count": content_count,
                     "source_ids": list(target["ids"]),
                     "archived_session_id": archived_session_id,
-                    "level": 2,
                 },
             }
             self.memory.replace_history([summary_entry, *tail])
             current_session = self.memory.get_session()
         logger.info(
-            "提炼完成 -> time=%s level=%s history_level=2 archived=%s summary=%s sources=%d content=%d chars=%d",
+            "提炼完成 -> time=%s archived=%s summary=%s sources=%d content=%d chars=%d",
             saved["time"],
-            level_info["level"],
             (archived or {}).get("id"),
             summary_id,
             source_count,
@@ -1690,16 +1648,13 @@ class ToolRegistry:
             "remaining_messages": len(tail),
             "history_messages": len(tail) + 1,
             "summary_recorded": True,
-            "level": level_info["level"],
-            "history_level": 2,
             "archived_session_id": (archived or {}).get("id"),
-            "shifted_sessions": level_info["shifted_sessions"],
             "session": current_session,
             "note": (
                 f"提炼结果和原消息已按时间存盘；提炼结果已作为一条压缩摘要消息写回主会话，"
                 f"记录了它由哪 {source_count} 条原消息压缩而成（页面上可展开查看原对话）。"
-                f"被压缩的前缀已归档为历史层级 2，旧历史层级 +1，"
-                f"主会话（层级 1）现在是这条压缩摘要加上保留下来的最后 {len(tail)} 条消息。"
+                f"被压缩的前缀已归档为历史会话，"
+                f"主会话现在是这条压缩摘要加上保留下来的最后 {len(tail)} 条消息。"
                 "请立即调用 read_distill（不传 time）读取最近一次提炼结果，"
                 "再继续回复用户。"
             ),
@@ -1733,7 +1688,6 @@ class ToolRegistry:
             "is_latest": bool(record.get("is_latest")),
             "content": record["提炼"],
             "message_count": message_count,
-            "level": record.get("level"),
         }
         if not raw:
             result["note"] = "需要原聊天记录时再调用一次 read_distill，传 raw=true。"

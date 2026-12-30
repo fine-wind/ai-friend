@@ -69,6 +69,24 @@ class TaskSchedulerTestCase(unittest.TestCase):
             **kwargs,
         )
 
+    def test_check_idle_compact_delegates_to_friend(self):
+        called = []
+
+        class StubFriend:
+            def maybe_idle_compact(self):
+                called.append(True)
+                return {"ok": True}
+
+        scheduler = TaskScheduler(
+            StubFriend(),
+            self.friend.scheduled_tasks,
+            run_lock=threading.Lock(),
+            check_interval=5,
+        )
+        result = scheduler.check_idle_compact()
+        self.assertTrue(result["ok"])
+        self.assertEqual(called, [True])
+
     def test_run_task_executes_and_notifies_chat(self):
         task = self._add_task()
         result = self.scheduler.run_task(task["id"], trigger="manual")

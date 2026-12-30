@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""唯一主会话：第一次打开才创建 main；之后始终复用；层级初始为 1。"""
+"""唯一主会话：第一次打开才创建 main；之后始终复用。"""
 
 import sqlite3
 import sys
@@ -37,18 +37,16 @@ class MainSessionTestCase(unittest.TestCase):
             llm_use_env=False,
         )
 
-    def test_first_open_creates_main_with_level_one(self):
+    def test_first_open_creates_main(self):
         store = self.friend.conversation_store
         row = store.get_session_row("main")
         self.assertIsNotNone(row)
         self.assertEqual(row["kind"], "live")
-        self.assertEqual(row["level"], 1)
         # 只有一条 live 会话，不会预先生成并行会话。
         live = store.list_sessions(kind="live")
         self.assertEqual([item["id"] for item in live], ["main"])
         session = self.friend.memory.get_session()
         self.assertEqual(session["session_id"], "main")
-        self.assertEqual(session["level"], 1)
 
     def test_reopening_reuses_the_same_main_conversation(self):
         self.friend.memory.append_message("user", "我喜欢蓝色")
@@ -65,7 +63,6 @@ class MainSessionTestCase(unittest.TestCase):
                 ["我喜欢蓝色", "记下了"],
             )
             self.assertEqual(len(reopened.conversation_store.list_sessions()), 1)
-            self.assertEqual(reopened.conversation_store.current_level(), 1)
         finally:
             reopened.close()
 
@@ -104,19 +101,24 @@ class MainSessionTestCase(unittest.TestCase):
             ["main"],
         )
 
-    def test_old_database_without_level_is_migrated(self):
-        # 去掉旧库里的 level 列后重新 ensure_schema，应补回并默认 1。
+    def test_old_database_with_level_column_is_migrated(self):
+        # 模拟旧库：手动补回已废弃的 level 列，重新 ensure_schema 后应被移除。
         conn = sqlite3.connect(str(self.friend.db_path))
         try:
-            conn.execute("ALTER TABLE sessions DROP COLUMN level")
+            conn.execute("ALTER TABLE sessions ADD COLUMN level INTEGER DEFAULT 1")
             conn.execute("DELETE FROM meta WHERE key = 'schema_version'")
             conn.commit()
         finally:
             conn.close()
         ensure_schema(self.friend.db_path)
+        conn = sqlite3.connect(str(self.friend.db_path))
+        try:
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
+        finally:
+            conn.close()
+        self.assertNotIn("level", columns)
         row = self.friend.conversation_store.get_session_row("main")
-        self.assertEqual(row["level"], 1)
-        self.assertEqual(self.friend.conversation_store.current_level(), 1)
+        self.assertEqual(row["kind"], "live")
 
     def test_deleted_main_is_recreated_only_when_opened_again(self):
         self.friend.memory.append_message("user", "旧主会话内容")

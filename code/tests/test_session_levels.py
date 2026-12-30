@@ -1,12 +1,15 @@
 # -*- coding: utf-8 -*-
-"""会话层级：主会话恒为 1；历史按 2、3、4……越旧层级越大。
+"""会话模型（level 已移除）：主会话唯一且用 id=='main' 区分，历史会话用 kind=='archive'。
 
-/new、distill、修改会话内容都会把全部历史会话下移一层（历史层级 +1）。
+/new、distill 都会把一段消息归档成历史会话；历史按时间从新到旧排序；
+list_history_sessions、search_conversation_history、search_memory、read_distill
+等工具不再有 level 参数，也不再返回层级信息。
 """
 
 import json
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -17,7 +20,7 @@ if str(ROOT) not in sys.path:
 from code.core.ai_friend import AIFriend
 
 
-class SessionLevelTestCase(unittest.TestCase):
+class SessionModelTestCase(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.tmp = Path(self._tmp.name)
@@ -38,90 +41,82 @@ class SessionLevelTestCase(unittest.TestCase):
     def _execute(self, name, arguments):
         return json.loads(self.friend.tools.execute(name, arguments))
 
-    def test_initial_level_is_one_and_history_shifts(self):
+    def test_main_session_is_unique_and_live(self):
         store = self.friend.conversation_store
-        self.assertEqual(store.current_level(), 1)
-        self.assertEqual(store.get_session_row("main")["level"], 1)
-
-        self.friend.memory.append_message("user", "会被复制的历史")
-        archive_id = store.archive_session("main")["id"]
-        deleted_id = store.archive_session("main")["id"]
-        store.soft_delete_session(deleted_id)
-        self.assertEqual(store.get_session_row(archive_id)["level"], 2)
-
-        result = store.advance_levels("test")
+        row = store.get_session_row("main")
+        self.assertIsNotNone(row)
+        self.assertEqual(row["kind"], "live")
         self.assertEqual(
-            result,
-            {
-                "level": 1,
-                "history_level": 2,
-                "shifted_sessions": 2,
-                "reason": "test",
-            },
+            [item["id"] for item in store.list_sessions(kind="live")], ["main"]
         )
-        self.assertEqual(store.get_session_row("main")["level"], 1)
-        self.assertEqual(store.get_session_row(archive_id)["level"], 3)
-        # 回收站里的会话也一起下移。
-        self.assertEqual(
-            store.summarize_session(deleted_id, include_deleted=True)["level"], 3
-        )
-        self.assertEqual(self.friend.memory.get_session()["level"], 1)
+        self.assertEqual(self.friend.memory.get_session()["session_id"], "main")
 
-    def test_new_conversation_archives_current_and_creates_history_level_two(self):
+    def test_new_conversation_archives_current_and_resets_main(self):
         store = self.friend.conversation_store
         self.friend.memory.append_message("user", "旧问题")
         self.friend.memory.append_message("ai", "旧回答")
         old_memory_id = self.friend.memory.get_session()["id"]
-        # 先放一条更早的历史，验证它会下移一层。
-        self.friend.memory.replace_history([])
-        old_archive_id = store.archive_session(
-            "main", messages=[{"role": "user", "content": "更早的历史"}]
-        )["id"]
-        self.friend.memory.append_message("user", "旧问题")
-        self.friend.memory.append_message("ai", "旧回答")
 
         result = self.friend.new_conversation()
 
         self.assertTrue(result["success"])
         self.assertEqual(result["archived_messages"], 2)
-        self.assertEqual(result["history_level"], 2)
-        self.assertEqual(result["level"], 1)
+        self.assertNotIn("level", result)
+        self.assertNotIn("history_level", result)
         archived_id = result["archived_session_id"]
         self.assertTrue(archived_id)
-        self.assertEqual(
-            result["session"]["session_id"], "main"
-        )
-        self.assertEqual(result["session"]["level"], 1)
+        self.assertEqual(result["session"]["session_id"], "main")
         self.assertNotEqual(result["session"]["id"], old_memory_id)
         self.assertEqual(self.friend.memory.get_recent_history(0), [])
-        # 旧主会话内容保存在新的历史第 2 层。
+        # 旧主会话内容保存在 kind=archive 的历史会话里。
         record = self.friend.archive_store.read(archived_id)
-        self.assertEqual(record["level"], 2)
+        self.assertEqual(record["kind"], "archive")
+        self.assertTrue(record["archived"])
         self.assertEqual(
             [item["content"] for item in record["messages"]],
             ["旧问题", "旧回答"],
         )
-        # 更早的历史下移到第 3 层。
-        self.assertEqual(store.get_session_row(old_archive_id)["level"], 3)
         # 仍然只有一条可聊天的 live 主会话。
         self.assertEqual(
             [item["id"] for item in store.list_sessions(kind="live")], ["main"]
         )
 
-        # 再 /new 一次：这个历史继续下移到 3，新的归档是 2。
+        # 再 /new 一次：两条归档并存，都是 kind=archive，不做任何层级下移。
         self.friend.memory.append_message("user", "第二段问题")
         second = self.friend.new_conversation()
         self.assertEqual(second["archived_messages"], 1)
-        self.assertEqual(store.get_session_row(archived_id)["level"], 3)
-        self.assertEqual(store.get_session_row(old_archive_id)["level"], 4)
-        self.assertEqual(store.get_session_row(second["archived_session_id"])["level"], 2)
-        self.assertEqual(store.get_session_row("main")["level"], 1)
+        self.assertEqual(
+            store.get_session_row(archived_id)["kind"], "archive"
+        )
+        self.assertEqual(
+            store.get_session_row(second["archived_session_id"])["kind"], "archive"
+        )
+        self.assertEqual(store.get_session_row("main")["kind"], "live")
         self.assertEqual(self.friend.memory.get_recent_history(0), [])
 
-    def test_distill_creates_history_level_two_and_keeps_main_at_one(self):
+    def test_history_is_sorted_newest_first(self):
         store = self.friend.conversation_store
-        self.friend.memory.append_message("user", "历史消息")
-        archive_id = store.archive_session("main")["id"]
+        self.friend.memory.append_message("user", "第一段")
+        first_id = store.archive_session("main")["id"]
+        time.sleep(0.01)
+        self.friend.memory.replace_history([])
+        self.friend.memory.append_message("user", "第二段")
+        second_id = store.archive_session("main")["id"]
+
+        listed = self._execute("list_history_sessions", {})
+        self.assertTrue(listed["ok"])
+        ids = [item["id"] for item in listed["sessions"]]
+        # 主会话与历史一起列出，按最近活动时间从新到旧。
+        self.assertIn("main", ids)
+        self.assertEqual(ids.index(second_id), 0)
+        self.assertLess(ids.index(second_id), ids.index(first_id))
+        self.assertNotIn("current_level", listed)
+        self.assertNotIn("level_summary", listed)
+
+    def test_distill_archives_prefix_without_levels(self):
+        store = self.friend.conversation_store
+        self.friend.memory.append_message("user", "更早的历史")
+        old_archive_id = store.archive_session("main")["id"]
         self.friend.memory.replace_history([])
         self.friend.memory.append_message("user", "当前A")
         self.friend.memory.append_message("ai", "当前B")
@@ -133,18 +128,16 @@ class SessionLevelTestCase(unittest.TestCase):
             {"keep_latest": 1, "instruction": "压缩总结", "content_count": 1},
         )
         self.assertTrue(result["ok"])
-        self.assertEqual(result["level"], 1)
-        self.assertEqual(result["history_level"], 2)
+        self.assertNotIn("level", result)
+        self.assertNotIn("history_level", result)
         self.assertTrue(result["archived_session_id"])
         self.assertEqual(result["session"]["session_id"], "main")
         self.assertEqual(result["session"]["id"], main_memory_id)
-        self.assertEqual(result["session"]["level"], 1)
-        # 旧历史（2→3）与新归档（层级 2）
-        self.assertEqual(store.get_session_row(archive_id)["level"], 3)
+        # 旧归档不受影响，仍是 archive；新归档也是 archive。
+        self.assertEqual(store.get_session_row(old_archive_id)["kind"], "archive")
         self.assertEqual(
-            store.get_session_row(result["archived_session_id"])["level"], 2
+            store.get_session_row(result["archived_session_id"])["kind"], "archive"
         )
-        self.assertEqual(store.current_level(), 1)
         self.assertEqual(
             [item["id"] for item in store.list_sessions(kind="live")], ["main"]
         )
@@ -154,9 +147,7 @@ class SessionLevelTestCase(unittest.TestCase):
         )
         summary_entry = self.friend.memory.get_recent_history(0)[0]
         self.assertEqual(summary_entry["kind"], "distill_summary")
-        self.assertEqual(
-            summary_entry["distill"]["source_ids"], [source_id]
-        )
+        self.assertEqual(summary_entry["distill"]["source_ids"], [source_id])
         self.assertEqual(
             summary_entry["distill"]["archived_session_id"],
             result["archived_session_id"],
@@ -166,71 +157,34 @@ class SessionLevelTestCase(unittest.TestCase):
         self.assertEqual(
             [item["content"] for item in archived["messages"]], ["当前A"]
         )
-        self.assertEqual(archived["level"], 2)
+        self.assertEqual(archived["kind"], "archive")
 
-        # 提炼记录带对应的历史层级（2）。
+        # 提炼记录不再有层级字段。
         latest = self._execute("read_distill", {})
-        self.assertEqual(latest["level"], 2)
+        self.assertTrue(latest["ok"])
+        self.assertNotIn("level", latest)
 
-        # 历史工具返回层级结构与当前层级（1）。
-        listed = self._execute("list_history_sessions", {})
-        self.assertEqual(listed["current_level"], 1)
-        self.assertIn({"level": 1, "count": 1}, listed["level_summary"])
-        self.assertIn({"level": 2, "count": 1}, listed["level_summary"])
-        self.assertIn({"level": 3, "count": 1}, listed["level_summary"])
-        self.assertEqual(
-            self._execute("list_history_sessions", {"level": 1})["total"], 1
-        )
-        self.assertEqual(
-            self._execute("list_history_sessions", {"level": 2})["total"], 1
-        )
-        self.assertEqual(
-            self._execute("list_history_sessions", {"level": 3})["total"], 1
-        )
-
-        read = self._execute(
-            "read_history_session", {"id": archive_id, "limit": 5}
-        )
-        self.assertEqual(read["session"]["level"], 3)
-
+        # 历史搜索工具不再有 level 参数，也不再返回层级。
         found = self._execute(
-            "search_conversation_history", {"query": "历史消息"}
+            "search_conversation_history", {"query": "更早的历史"}
         )
-        self.assertEqual(found["current_level"], 1)
+        self.assertTrue(found["ok"])
+        self.assertNotIn("current_level", found)
         self.assertTrue(found["matches"])
-        self.assertTrue(all(match["level"] == 3 for match in found["matches"]))
-        self.assertEqual(
-            self._execute(
-                "search_conversation_history", {"query": "历史消息", "level": 3}
-            )["total"],
-            1,
-        )
-        self.assertEqual(
-            self._execute(
-                "search_conversation_history", {"query": "历史消息", "level": 2}
-            )["total"],
-            0,
+        self.assertTrue(
+            all("level" not in match for match in found["matches"])
         )
 
-        # search_memory 的对话命中同样带 level，并支持层级过滤。
-        memory_hits = self._execute("search_memory", {"query": "历史消息"})
+        # search_memory 的对话命中同样不带 level。
+        memory_hits = self._execute("search_memory", {"query": "更早的历史"})
         chat_hits = [
             item for item in memory_hits["results"]
             if str(item.get("source", "")).startswith("chat:")
         ]
         self.assertTrue(chat_hits)
-        self.assertTrue(all(item.get("level") == 3 for item in chat_hits))
-        filtered = self._execute(
-            "search_memory", {"query": "历史消息", "level": 2}
-        )
-        self.assertFalse(
-            any(
-                str(item.get("source", "")).startswith("chat:")
-                for item in filtered["results"]
-            )
-        )
+        self.assertTrue(all("level" not in item for item in chat_hits))
 
-    def test_conversation_edit_shifts_history_but_keeps_main_level_one(self):
+    def test_conversation_edit_returns_counts_without_levels(self):
         store = self.friend.conversation_store
         self.friend.memory.append_message("user", "原始问题")
         self.friend.memory.append_message("ai", "原始回答")
@@ -241,26 +195,29 @@ class SessionLevelTestCase(unittest.TestCase):
             [],
         )
         self.assertEqual(result["updated"], 1)
-        self.assertEqual(result["level"], 1)
-        self.assertEqual(result["history_level"], 2)
-        self.assertEqual(result["shifted_sessions"], 1)
-        self.assertEqual(self.friend.memory.get_session()["level"], 1)
-        self.assertEqual(store.get_session_row(archive_id)["level"], 3)
+        self.assertEqual(result["deleted"], 0)
+        self.assertEqual(result["count"], 2)
+        self.assertNotIn("level", result)
+        self.assertNotIn("history_level", result)
+        self.assertNotIn("shifted_sessions", result)
+        # 编辑主线消息不影响已归档的历史。
+        self.assertEqual(store.get_session_row(archive_id)["kind"], "archive")
 
-        # 没有实际修改时不改层级。
+        # 没有实际修改时同样只返回计数。
         unchanged = self.friend.update_conversation([], [])
+        self.assertEqual(unchanged["updated"], 0)
+        self.assertEqual(unchanged["deleted"], 0)
         self.assertNotIn("level", unchanged)
-        self.assertEqual(store.get_session_row(archive_id)["level"], 3)
 
-    def test_invalid_level_argument_is_rejected(self):
-        from code.core.tools import ToolRegistry
-
-        registry = ToolRegistry(self.friend.memory)
-        result = json.loads(
-            registry.execute("list_history_sessions", {"level": 0})
+    def test_legacy_level_argument_is_ignored_not_rejected(self):
+        # level 参数已废弃：传入也不会报错，只是被忽略。
+        result = self._execute("list_history_sessions", {"level": 2})
+        self.assertTrue(result["ok"])
+        found = self._execute(
+            "search_conversation_history", {"query": "不存在的内容xyz", "level": 3}
         )
-        self.assertFalse(result["ok"])
-        self.assertIn("level", result["error"])
+        self.assertTrue(found["ok"])
+        self.assertEqual(found["total"], 0)
 
 
 if __name__ == "__main__":

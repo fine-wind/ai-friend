@@ -335,6 +335,47 @@
             line-height: 1.6;
         }
 
+        /* 一条 AI 回复里的「过程」：思考 + 工具调用 / 工具结果合并成一个外层折叠块，
+           默认收起只留一行摘要；回复正文不进这个块，仍然直接展示。 */
+        .trace-process {
+            margin-left: 2px;
+            padding-left: 10px;
+            border-left: 2px solid rgba(92, 107, 192, 0.22);
+        }
+
+        .trace-process > summary {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            list-style: none;
+            cursor: pointer;
+            user-select: none;
+            color: #5a67d8;
+            font-size: 0.82rem;
+            line-height: 1.5;
+        }
+
+        .trace-process > summary::-webkit-details-marker {
+            display: none;
+        }
+
+        .trace-process > summary::before {
+            content: '▸';
+            flex-shrink: 0;
+            opacity: 0.75;
+        }
+
+        .trace-process[open] > summary::before {
+            content: '▾';
+        }
+
+        .trace-process-body {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            margin-top: 6px;
+        }
+
         /* 折叠标题后的最新内容：不截断文本，用 CSS 单行省略并优先显示末尾 */
         .trace-summary-label {
             flex-shrink: 0;
@@ -966,6 +1007,7 @@
         }
 
         .input-area {
+            position: relative;
             background: rgba(255, 255, 255, 0.1);
             backdrop-filter: blur(10px);
             padding: 15px 20px;
@@ -1120,6 +1162,59 @@
 
         .input-area textarea::placeholder {
             color: #9a8c98;
+        }
+
+        .command-hints {
+            position: absolute;
+            left: 20px;
+            right: 20px;
+            bottom: 100%;
+            margin-bottom: 8px;
+            padding: 6px;
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+            max-height: 220px;
+            overflow-y: auto;
+            background: rgba(255, 255, 255, 0.98);
+            border-radius: 16px;
+            box-shadow: 0 12px 32px rgba(0, 0, 0, 0.24);
+            z-index: 30;
+        }
+
+        .command-hints[hidden] {
+            display: none;
+        }
+
+        .command-hint-item {
+            display: flex;
+            align-items: baseline;
+            gap: 10px;
+            width: 100%;
+            padding: 8px 10px;
+            border: none;
+            border-radius: 10px;
+            background: transparent;
+            color: #2d3748;
+            font-family: inherit;
+            font-size: 0.9rem;
+            text-align: left;
+            cursor: pointer;
+        }
+
+        .command-hint-item:hover,
+        .command-hint-item.active {
+            background: rgba(102, 126, 234, 0.16);
+        }
+
+        .command-hint-name {
+            font-weight: 700;
+            color: #4c51bf;
+        }
+
+        .command-hint-desc {
+            color: #718096;
+            font-size: 0.8rem;
         }
 
         .queue-panel {
@@ -2019,6 +2114,7 @@
         </div>
 
         <div class="input-area">
+            <div class="command-hints" id="commandHints" hidden role="listbox" aria-label="可用命令"></div>
             <div class="attachment-bar" id="attachmentBar" hidden></div>
             <div class="input-row">
                 <button class="attach-btn" id="attachBtn" type="button"
@@ -2253,8 +2349,8 @@
                 return;
             }
             messageInput.placeholder = sendKeyMode === 'enter'
-                ? '输入消息… Enter 发送，Shift+Enter 换行（/new 开启新会话）'
-                : '输入消息… Ctrl+Enter 发送（/new 开启新会话）';
+                ? '输入消息… Enter 发送，Shift+Enter 换行（/new 开启新会话，/compact 压缩对话）'
+                : '输入消息… Ctrl+Enter 发送（/new 开启新会话，/compact 压缩对话）';
         }
 
         function hasDraftContent() {
@@ -3779,6 +3875,7 @@
         function createTraceRenderState(options = {}) {
             return {
                 currentToolGroup: null,
+                processGroup: null,
                 toolItems: new Map(),
                 branchResults: options.branchResults instanceof Map
                     ? options.branchResults
@@ -3793,6 +3890,63 @@
                     ? options.consumedLegacyTasks
                     : null,
             };
+        }
+
+        // 「过程」外层折叠块：把一条回复里的思考、工具调用、工具结果收成一块。
+        function createProcessGroup(container, state) {
+            const details = document.createElement('details');
+            details.className = 'trace-process';
+            const summary = document.createElement('summary');
+            const label = document.createElement('span');
+            label.className = 'trace-summary-label';
+            label.textContent = '过程 ·';
+            const preview = document.createElement('span');
+            preview.className = 'trace-summary-preview';
+            summary.appendChild(label);
+            summary.appendChild(preview);
+            const body = document.createElement('div');
+            body.className = 'trace-process-body';
+            details.appendChild(summary);
+            details.appendChild(body);
+            appendBottomCollapseControl(details);
+            container.appendChild(details);
+            const group = {
+                details,
+                summary,
+                preview,
+                body,
+                container,
+                thinking: 0,
+                tools: 0,
+                names: [],
+            };
+            state.processGroup = group;
+            return group;
+        }
+
+        function ensureProcessGroup(container, state) {
+            if (state.processGroup && state.processGroup.container === container) {
+                return state.processGroup;
+            }
+            return createProcessGroup(container, state);
+        }
+
+        function updateProcessGroupSummary(group) {
+            if (!group) return;
+            const parts = [];
+            if (group.thinking) parts.push(`思考 ${group.thinking} 段`);
+            if (group.tools) parts.push(`工具 ${group.tools} 次`);
+            const unique = [...new Set(group.names.filter(Boolean).map(toolDisplayName))];
+            if (unique.length) parts.push(unique.join(' / '));
+            group.preview.textContent = parts.join(' · ');
+        }
+
+        function bumpProcessGroupTool(state, name) {
+            const group = state && state.processGroup;
+            if (!group) return;
+            group.tools += 1;
+            if (name) group.names.push(name);
+            updateProcessGroupSummary(group);
         }
 
         function createToolGroup(container, state) {
@@ -3856,6 +4010,7 @@
             group.names.push(name);
             group.count += 1;
             updateToolGroupSummary(group);
+            bumpProcessGroupTool(state, name);
             const item = document.createElement('div');
             item.className = 'tool-item';
             item.dataset.toolId = id;
@@ -3922,6 +4077,7 @@
                 group.names.push(name || '未知工具');
                 group.count += 1;
                 updateToolGroupSummary(group);
+                bumpProcessGroupTool(state, name || '未知工具');
                 item = document.createElement('div');
                 item.className = 'tool-item';
                 item.dataset.toolId = id;
@@ -3943,14 +4099,18 @@
                 reply.className = 'trace-reply md-body';
                 reply.innerHTML = renderMarkdown(text);
                 container.appendChild(reply);
-                // 回复正文不折叠；后续工具另起一组
+                // 回复正文不折叠；后面若还有过程，另起一个过程块
+                renderState.processGroup = null;
                 renderState.currentToolGroup = null;
                 return reply;
             }
             if (type === 'thinking') {
                 const text = String(step.text || '');
                 if (!text) return null;
-                const created = createTraceStep(container, 'thinking', '思考 ·');
+                const group = ensureProcessGroup(container, renderState);
+                group.thinking += 1;
+                updateProcessGroupSummary(group);
+                const created = createTraceStep(group.body, 'thinking', '思考 ·');
                 setThinkingPreview(created.summaryPreview, text);
                 const textEl = document.createElement('div');
                 textEl.className = 'trace-text';
@@ -3960,10 +4120,12 @@
                 return created.details;
             }
             if (type === 'tool_call') {
-                return appendToolCallStep(container, renderState, step);
+                const group = ensureProcessGroup(container, renderState);
+                return appendToolCallStep(group.body, renderState, step);
             }
             if (type === 'tool_result') {
-                return appendToolResultStep(container, renderState, step);
+                const group = ensureProcessGroup(container, renderState);
+                return appendToolResultStep(group.body, renderState, step);
             }
             return null;
         }
@@ -4906,7 +5068,10 @@
                         this.replyEl.className = 'trace-reply md-body';
                         this.replyText = '';
                         this.stepsEl.appendChild(this.replyEl);
-                        if (this.traceState) this.traceState.currentToolGroup = null;
+                        if (this.traceState) {
+                            this.traceState.processGroup = null;
+                            this.traceState.currentToolGroup = null;
+                        }
                     }
                     return this.replyEl;
                 },
@@ -4915,7 +5080,10 @@
                     if (!this.thinkingEl) {
                         this.finishReplyBlock();
                         if (this.traceState) this.traceState.currentToolGroup = null;
-                        const created = createTraceStep(this.stepsEl, 'thinking', '思考 ·');
+                        const processGroup = ensureProcessGroup(this.stepsEl, this.traceState);
+                        processGroup.thinking += 1;
+                        updateProcessGroupSummary(processGroup);
+                        const created = createTraceStep(processGroup.body, 'thinking', '思考 ·');
                         this.thinkingEl = created.details;
                         this.thinkingSummaryPreview = created.summaryPreview;
                         this.thinkingBody = document.createElement('div');
@@ -5121,7 +5289,7 @@
                 hideTyping();
                 if (event.history_changed) ctx.historyChanged = true;
                 if (event.new_conversation) {
-                    ctx.newConversationNotice = event.notice || '已开启新会话：旧会话已归档到历史层级 2，所有历史层级 +1。';
+                    ctx.newConversationNotice = event.notice || '已开启新会话：旧会话已归档到历史。';
                 }
                 if (event.context_usage) {
                     updateContextMeter(event.context_usage);
@@ -5236,6 +5404,8 @@
         function restoreDraft(payload) {
             messageInput.value = payload.text || '';
             autoResizeInput();
+            commandHintIndex = 0;
+            renderCommandHints();
             restoreAttachments(payload.attachments || []);
             updateComposerState();
         }
@@ -5561,6 +5731,7 @@
 
             messageInput.value = '';
             autoResizeInput();
+            hideCommandHints();
             clearAttachments();
             updateComposerState();
             const payload = { text, attachments: prepared };
@@ -5586,9 +5757,86 @@
             messageInput.style.height = `${height}px`;
             messageInput.style.overflowY = messageInput.scrollHeight > 150 ? 'auto' : 'hidden';
         }
+        // ---------- 命令提示：最前方输入 / 时在上方列出已有命令 ----------
+        const CHAT_COMMANDS = [
+            { name: '/new', desc: '开启新会话，当前会话归档到历史' },
+            { name: '/compact', desc: '把较早的对话压缩成一条摘要' },
+        ];
+        const commandHintsEl = document.getElementById('commandHints');
+        let commandHintMatches = [];
+        let commandHintIndex = 0;
+
+        function hideCommandHints() {
+            commandHintMatches = [];
+            commandHintIndex = 0;
+            commandHintsEl.hidden = true;
+            commandHintsEl.innerHTML = '';
+        }
+
+        function getCommandMatches() {
+            const raw = messageInput.value;
+            if (!raw.startsWith('/')) return [];
+            if (/\s/.test(raw)) return [];
+            const query = raw.toLowerCase();
+            return CHAT_COMMANDS.filter((cmd) => cmd.name.startsWith(query));
+        }
+
+        function renderCommandHints() {
+            commandHintMatches = getCommandMatches();
+            if (!commandHintMatches.length) {
+                hideCommandHints();
+                return;
+            }
+            if (commandHintIndex >= commandHintMatches.length) commandHintIndex = 0;
+            commandHintsEl.innerHTML = '';
+            commandHintMatches.forEach((cmd, index) => {
+                const item = document.createElement('button');
+                item.type = 'button';
+                item.tabIndex = -1;
+                item.className = 'command-hint-item' + (index === commandHintIndex ? ' active' : '');
+                item.setAttribute('role', 'option');
+                item.setAttribute('aria-selected', index === commandHintIndex ? 'true' : 'false');
+                const name = document.createElement('span');
+                name.className = 'command-hint-name';
+                name.textContent = cmd.name;
+                const desc = document.createElement('span');
+                desc.className = 'command-hint-desc';
+                desc.textContent = cmd.desc;
+                item.appendChild(name);
+                item.appendChild(desc);
+                item.addEventListener('mousedown', (event) => {
+                    event.preventDefault();
+                    sendCommandHint(index);
+                });
+                commandHintsEl.appendChild(item);
+            });
+            commandHintsEl.hidden = false;
+        }
+
+        function moveCommandHint(step) {
+            if (!commandHintMatches.length) return;
+            commandHintIndex = (commandHintIndex + step + commandHintMatches.length) % commandHintMatches.length;
+            renderCommandHints();
+        }
+
+        function sendCommandHint(index) {
+            const cmd = commandHintMatches[index];
+            if (!cmd) return;
+            messageInput.value = cmd.name;
+            hideCommandHints();
+            autoResizeInput();
+            updateComposerState();
+            void sendMessage();
+        }
+
         messageInput.addEventListener('input', () => {
             autoResizeInput();
             updateComposerState();
+            commandHintIndex = 0;
+            renderCommandHints();
+        });
+        messageInput.addEventListener('blur', () => {
+            hideCommandHints();
         });
 
         // 事件绑定：发送快捷键由系统设定里的 send_key 控制
@@ -5604,6 +5852,33 @@
         });
         messageInput.addEventListener('keydown', function(e) {
             if (e.isComposing) return;
+            if (!commandHintsEl.hidden && commandHintMatches.length) {
+                if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    moveCommandHint(1);
+                    return;
+                }
+                if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    moveCommandHint(-1);
+                    return;
+                }
+                if (e.key === 'Tab') {
+                    e.preventDefault();
+                    moveCommandHint(e.shiftKey ? -1 : 1);
+                    return;
+                }
+                if (e.key === 'Escape') {
+                    e.preventDefault();
+                    hideCommandHints();
+                    return;
+                }
+                if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    sendCommandHint(commandHintIndex);
+                    return;
+                }
+            }
             if (e.key !== 'Enter') return;
 
             if (sendKeyMode === 'enter') {
@@ -5657,6 +5932,7 @@
                 || event.type === 'branch_done'
                 || event.type === 'scheduled_task'
                 || event.type === 'calendar_ack'
+                || event.type === 'auto_compacted'
             ) {
                 if (isAiTyping) return;
                 void reloadChatHistory();

@@ -363,14 +363,15 @@ class HistoryArchiveTestCase(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.friend.archive_store.delete_session("../main")
 
-    def test_history_sessions_expose_level(self):
+    def test_history_sessions_expose_archive_metadata(self):
         self._archive("带层级的历史", "带层级的回答")
         session = self.friend.archive_store.list_sessions()[0]
-        self.assertEqual(session["level"], 2)
+        self.assertTrue(session["archived"])
+        self.assertNotEqual(session["id"], "main")
         record = self.friend.archive_store.read(session["id"])
-        self.assertEqual(record["level"], 2)
+        self.assertTrue(record["archived"])
         transcript = self.friend.archive_store.read_transcript(session["id"])
-        self.assertEqual(transcript["session"]["level"], 2)
+        self.assertTrue(transcript["session"]["archived"])
 
 
 if __name__ == "__main__":

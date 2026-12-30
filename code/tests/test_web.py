@@ -226,6 +226,10 @@ class WebAPITestCase(unittest.TestCase):
         self.assertIn('id="attachBtn"', text)
         self.assertIn('id="fileInput"', text)
         self.assertIn('id="attachmentBar"', text)
+        self.assertIn('id="commandHints"', text)
+        self.assertIn("CHAT_COMMANDS", text)
+        self.assertIn("moveCommandHint", text)
+        self.assertIn("sendCommandHint", text)
         self.assertIn('id="sendBtn"', text)
         self.assertIn('id="stopBtn"', text)
         self.assertIn('data-mode="send"', text)
@@ -270,8 +274,8 @@ class WebAPITestCase(unittest.TestCase):
         self.assertIn('aria-controls="systemBody"', text)
         self.assertIn("响应等待时间（秒）", text)
         self.assertIn('id="generateTimeout"', text)
-        self.assertIn("小黑板内容长度", text)
-        self.assertIn("小黑板内容最大长度", text)
+        self.assertIn("看板内容长度", text)
+        self.assertIn("看板内容最大长度", text)
         self.assertNotIn("记忆块预览占上下文窗口的百分比", text)
         self.assertNotIn("人格", text)
         self.assertNotIn("会话压缩阈值", text)
@@ -530,33 +534,35 @@ class WebAPITestCase(unittest.TestCase):
         self.assertTrue(data["new_conversation"])
         self.assertTrue(data["history_changed"])
         self.assertEqual(data["session_id"], "main")
-        self.assertEqual(data["level"], 1)
-        self.assertEqual(data["history_level"], 2)
         self.assertEqual(data["archived_messages"], 1)
         self.assertTrue(data["archived_session_id"])
         self.assertNotEqual(friend.memory.get_session()["id"], before)
         self.assertEqual(friend.memory.get_recent_history(0), [])
         archived = friend.archive_store.read(data["archived_session_id"])
-        self.assertEqual(archived["level"], 2)
+        self.assertEqual(archived["kind"], "archive")
+        self.assertTrue(archived["archived"])
         self.assertEqual(
             [item["content"] for item in archived["messages"]], ["旧消息"]
         )
-        self.assertEqual(friend.conversation_store.get_session_row("main")["level"], 1)
+        self.assertEqual(friend.conversation_store.get_session_row("main")["kind"], "live")
 
-        # 第二次 /new：上一段历史下移到层级 3，新归档是层级 2。
+        # 第二次 /new：两条归档都是 kind=archive，主会话仍是唯一的 live。
         friend.memory.append_message("user", "第二段")
         status, second = self._post("/api/chat", {"message": "/new"})
         self.assertEqual(status, 200)
         self.assertEqual(second["archived_messages"], 1)
         self.assertEqual(
-            friend.conversation_store.get_session_row(data["archived_session_id"])["level"],
-            3,
+            friend.conversation_store.get_session_row(data["archived_session_id"])["kind"],
+            "archive",
         )
         self.assertEqual(
-            friend.conversation_store.get_session_row(second["archived_session_id"])["level"],
-            2,
+            friend.conversation_store.get_session_row(second["archived_session_id"])["kind"],
+            "archive",
         )
-        self.assertEqual(friend.conversation_store.current_level(), 1)
+        self.assertEqual(
+            [item["id"] for item in friend.conversation_store.list_sessions(kind="live")],
+            ["main"],
+        )
 
         # 即使没有配置 LLM，/new 也应当可用。
         friend.memory.append_message("user", "无 LLM 时也能开新会话")
@@ -577,10 +583,9 @@ class WebAPITestCase(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(data["success"])
         self.assertEqual(data["session_id"], "main")
-        self.assertEqual(data["history_level"], 2)
         self.assertEqual(friend.memory.get_recent_history(0), [])
         self.assertEqual(
-            friend.archive_store.read(data["archived_session_id"])["level"], 2
+            friend.archive_store.read(data["archived_session_id"])["kind"], "archive"
         )
 
         friend.memory.append_message("user", "流式旧消息")
@@ -609,8 +614,8 @@ class WebAPITestCase(unittest.TestCase):
         self.assertTrue(first["id"])
         self.assertTrue(second["id"])
         self.assertNotEqual(first["id"], second["id"])
-        self.assertEqual(first["level"], 2)
-        self.assertEqual(second["level"], 2)
+        self.assertEqual(first["kind"], "archive")
+        self.assertEqual(second["kind"], "archive")
 
         status, listing = self._get_json("/api/history/sessions")
         self.assertEqual(status, 200)
@@ -930,7 +935,7 @@ class WebAPITestCase(unittest.TestCase):
             [item["content"] for item in history["history"]],
             ["主会话消息", "回复：主会话消息"],
         )
-        self.assertEqual(history["session"]["level"], 1)
+        self.assertEqual(history["session"]["session_id"], "main")
         self.assertEqual(web_interface._friend.memory.get_session()["id"], old_session_id)
         status, sessions = self._get_json("/api/sessions/deleted")
         self.assertEqual(status, 200)
@@ -969,7 +974,6 @@ class WebAPITestCase(unittest.TestCase):
         row = friend.conversation_store.get_session_row("main")
         self.assertIsNotNone(row)
         self.assertEqual(row["kind"], "live")
-        self.assertEqual(row["level"], 1)
         self.assertNotEqual(friend.memory.get_session()["id"], old_memory_id)
         self.assertEqual(friend.memory.get_recent_history(0), [])
         created_id = friend.memory.get_session()["id"]
@@ -1408,14 +1412,15 @@ class WebAPITestCase(unittest.TestCase):
         self.assertEqual(status, 200)
         text = body.decode("utf-8")
         self.assertIn('id="blackboardTab"', text)
-        self.assertIn('id="blackboardContent"', text)
-        self.assertIn("纯文本", text)
+        self.assertIn('id="blackboardItems"', text)
+        self.assertIn("添加事项", text)
         self.assertIn("自动备份", text)
 
         status, data = self._get_json("/api/blackboard")
         self.assertEqual(status, 200)
         self.assertTrue(data["success"])
         self.assertEqual(data["blackboard"]["content"], "")
+        self.assertEqual(data["blackboard"]["items"], [])
 
         status, data = self._post(
             "/api/blackboard",
@@ -1424,33 +1429,78 @@ class WebAPITestCase(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(data["success"])
         self.assertEqual(data["blackboard"]["content"], "用户手动写入的内容")
+        self.assertEqual(len(data["blackboard"]["items"]), 1)
         self.assertEqual(data["blackboard"]["updated_by"], "user")
         friend = web_interface._friend
-        self.assertEqual(friend.blackboard.path.suffix, ".txt")
-        self.assertEqual(
-            friend.blackboard.path.read_text(encoding="utf-8"),
-            "用户手动写入的内容",
+        self.assertEqual(friend.blackboard.path.suffix, ".json")
+        payload = json.loads(
+            friend.blackboard.path.read_text(encoding="utf-8")
         )
+        self.assertEqual(len(payload["items"]), 1)
         first_backup = Path(data["backup"])
         self.assertTrue(first_backup.is_file())
         self.assertEqual(first_backup.suffix, ".txt")
         self.assertEqual(first_backup.read_text(encoding="utf-8"), "")
 
-        status, data = self._get_json("/api/blackboard")
+        # 看板操作：新增第二条事项，两条独立存在。
+        status, data = self._post(
+            "/api/blackboard", {"action": "add", "content": "第二条事项"}
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(len(data["blackboard"]["items"]), 2)
         self.assertEqual(
             data["blackboard"]["content"],
-            "用户手动写入的内容",
+            "用户手动写入的内容\n第二条事项",
         )
+        first_id = data["blackboard"]["items"][0]["id"]
+        second_id = data["blackboard"]["items"][1]["id"]
+
+        # 单独修改第一条。
+        status, data = self._post(
+            "/api/blackboard",
+            {"action": "update", "item_id": first_id, "content": "改过了"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            data["blackboard"]["content"], "改过了\n第二条事项"
+        )
+
+        # 单独删除第二条。
+        status, data = self._post(
+            "/api/blackboard", {"action": "delete", "item_id": second_id}
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(data["blackboard"]["content"], "改过了")
+        self.assertEqual(len(data["blackboard"]["items"]), 1)
+
+        # 找不到事项时报 400。
+        status, data = self._post(
+            "/api/blackboard", {"action": "delete", "item_id": "nope"}
+        )
+        self.assertEqual(status, 400)
+        self.assertFalse(data["success"])
+
+        # 清空看板，并产生一份备份。
+        status, data = self._post("/api/blackboard", {"action": "clear"})
+        self.assertEqual(status, 200)
+        self.assertEqual(data["blackboard"]["content"], "")
+        self.assertEqual(data["blackboard"]["items"], [])
+        clear_backup = Path(data["backup"])
+        self.assertNotEqual(clear_backup, first_backup)
+        self.assertEqual(clear_backup.read_text(encoding="utf-8"), "改过了")
+
+        # 兼容旧接口：只传 content 覆盖整个看板；空字符串即清空。
+        status, data = self._post(
+            "/api/blackboard", {"content": "覆盖后的内容"}
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(data["blackboard"]["content"], "覆盖后的内容")
+        self.assertEqual(len(data["blackboard"]["items"]), 1)
 
         status, data = self._post("/api/blackboard", {"content": ""})
         self.assertEqual(status, 200)
         self.assertEqual(data["blackboard"]["content"], "")
-        second_backup = Path(data["backup"])
-        self.assertNotEqual(second_backup, first_backup)
-        self.assertEqual(
-            second_backup.read_text(encoding="utf-8"),
-            "用户手动写入的内容",
-        )
+        self.assertEqual(data["blackboard"]["items"], [])
 
         status, data = self._post("/api/blackboard", {"content": 123})
         self.assertEqual(status, 400)
@@ -1498,7 +1548,7 @@ class WebAPITestCase(unittest.TestCase):
         messages = detail["detail"]["messages"]
         self.assertEqual([item["role"] for item in messages], ["user", "ai"])
         status, history_payload = self._get_json("/api/history?limit=50")
-        self.assertEqual(history_payload["session"]["level"], 1)
+        self.assertEqual(history_payload["session"]["session_id"], "main")
         archived = friend.conversation_store.archive_session("main")
 
         status, data = self._post(
@@ -1514,9 +1564,7 @@ class WebAPITestCase(unittest.TestCase):
         self.assertTrue(data["success"])
         self.assertEqual(data["result"]["updated"], 1)
         self.assertEqual(data["result"]["deleted"], 1)
-        self.assertEqual(data["result"]["level"], 1)
-        self.assertEqual(data["result"]["history_level"], 2)
-        self.assertEqual(data["result"]["shifted_sessions"], 1)
+        self.assertEqual(data["result"]["count"], 1)
         history = friend.get_recent_history(10)
         self.assertEqual(len(history), 1)
         self.assertEqual(history[0]["content"], "改过的问题")
@@ -1527,9 +1575,9 @@ class WebAPITestCase(unittest.TestCase):
             ["改过的问题"],
         )
         status, history_payload = self._get_json("/api/history?limit=50")
-        self.assertEqual(history_payload["session"]["level"], 1)
+        self.assertEqual(history_payload["session"]["session_id"], "main")
         self.assertEqual(
-            friend.conversation_store.get_session_row(archived["id"])["level"], 3
+            friend.conversation_store.get_session_row(archived["id"])["kind"], "archive"
         )
 
     def test_context_conversation_validation(self):
@@ -2010,7 +2058,7 @@ class WebAPITestCase(unittest.TestCase):
         _, board_data = self._get_json("/api/blackboard")
         self.assertEqual(board_data["blackboard"]["max_chars"], 6000)
 
-        # 上限不能小于小黑板当前已有内容的长度
+        # 上限不能小于看板当前已有内容的长度
         web_interface._friend.blackboard.save("x" * 500)
         status, data = self._post(
             "/api/memory/settings",

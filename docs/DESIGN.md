@@ -25,7 +25,7 @@ messages = [
 - **稳定性**：没有改系统提示词时，这条前缀消息逐字节不变，方便复用前缀缓存。所以时间、记忆、RAG 检索结果都不进入它。
 - **知识库检索结果**附在本次会话最后一条用户消息后面（`[知识库检索结果] …`），不会改动前缀。
 - **知识库是软删除**：`data/knowledge_catalog.json` 保存稳定 ID 和 `deleted_at`；删除只写标记，原文件保留。所有列表/读取/修改/索引/检索都排除已删除文档，只有知识库页面的回收站可以查看和恢复。
-- `config/memory.json` 的 `blackboard_max_chars` 控制小黑板内容最大长度（默认 4000 字，范围 100-20000）；主线和分叉都不会自动注入记忆。
+- `config/memory.json` 的 `blackboard_max_chars` 控制看板内容最大长度（默认 4000 字，范围 100-20000）；主线和分叉都不会自动注入记忆。
 - 消息里有 `hidden=true` 的程序内部事件：分叉结果（`role=tool`）、定时任务结果（user 后台数据），以及旧版本残留的自动轮次触发词。它们会进入模型上下文；`GET /api/history` 默认过滤，聊天页请求 `include_hidden=1` 后，分叉结果按 `tool_call_id` 汇入原工具折叠块，定时任务结果按后台消息展示；旧 `auto_trigger` 不在页面显示。
 - **提炼（distill）**：消息 ID 只在程序内部使用，不进入模型请求或回复正文。`distill` 中，主线模型自己生成总结正文，通过 `instruction` 传入，并用 `content_count` 说明覆盖了多少条原消息；工具用 `keep_latest` 指定主线历史最后面保留多少条消息（默认 4），把前面的连续消息作为原内容，和提炼结果一起按时间保存到 `data/distill/<时间>.json`，把被压缩的前缀归档为**历史层级 2**，旧历史层级全部 +1，并在主会话（层级恒为 1）里用一条带来源记录的压缩摘要消息（`kind=distill_summary`）代替前缀，后面保留最后 `keep_latest` 条消息——不会新建会话；页面可展开摘要逐层查看被压缩的原对话。随后主线必须调用 `read_distill` 读取最近一次提炼结果；需要某一次时传 `time`，需要原聊天记录时再传 `raw=true`。
 
@@ -139,15 +139,15 @@ messages = [
 - 主线和分叉都不会自动把记忆块注入模型请求，模型需要时调用 `search_memory` 工具检索。
 - 记忆块预览直接显示全部记忆记录，不再按百分比截断。
 
-## 小黑板
+## 看板
 
-- 用户和模型共享的临时记事板，正文保存在纯文本 `data/blackboard.txt`（只有黑板原文，不包 JSON）；最后更新时间和写入者用普通 `key=value` 文本保存在 `data/blackboard.meta.txt`。
-- 每次编辑（覆盖、追加、清空，无论来自页面还是模型工具）前，旧内容先备份到 `data/blackboard-backups/blackboard-<时间>.txt` 纯文本文件；备份失败则本次编辑不执行。
-- 模型通过 `read_blackboard` / `write_blackboard` 工具读写：默认追加，`mode=replace` 覆盖，`mode=clear` 清空。主线和分叉都可以使用这两个工具。
+- 用户和模型共享的记事板，由多条独立事项组成，保存在 `data/blackboard.json`（每条事项含 `id / content / created_at / updated_at / updated_by`，可以单独新增、修改、删除）。
+- 每次编辑（新增、修改、删除、覆盖、清空，无论来自页面还是模型工具）前，先把所有事项按顺序拼接的旧内容备份到 `data/blackboard-backups/blackboard-<时间>.txt`；备份失败则本次编辑不执行。
+- 模型通过 `read_blackboard` / `write_blackboard` 工具读写：`mode=append` 新增一条（默认）、`mode=update` 改指定事项、`mode=delete` 删除指定事项、`mode=replace` 用一条事项覆盖整个看板、`mode=clear` 清空。主线和分叉都可以使用这两个工具。
 - 内容最大长度在设置页「记忆」里配置（`config/memory.json` 的 `blackboard_max_chars`，默认 4000 字，范围 100-20000）；模型写入、页面编辑和追加都受此限制，上限不能小于当前已有内容长度。
-- 小黑板内容不会自动注入上下文，模型需要时调用 `read_blackboard` 读取。
-- planner 页面有「小黑板」标签页，可以查看、编辑、保存、清空；页面在未编辑时每 5 秒自动刷新，并显示最后更新时间与写入者（模型/用户）。接口为 `GET /api/blackboard` / `POST /api/blackboard`。
-- 首次升级时如果只有旧版 `data/blackboard.json`，会自动把其中的 `content` 导入 txt，旧文件改名为 `data/blackboard.json.migrated` 保留。
+- 看板内容不会自动注入上下文，模型需要时调用 `read_blackboard` 读取。
+- planner 页面有「看板」标签页，以看板形式展示事项（一条事项一张卡片，文本框高度随内容自适应），按更新时间倒序排列；未编辑时每 5 秒自动刷新，并显示最后更新时间与写入者（模型/用户）。接口为 `GET /api/blackboard` / `POST /api/blackboard`。
+- 首次升级时如果只有旧版 `data/blackboard.txt`（纯文本黑板）或旧 `content` 格式的 `data/blackboard.json`，会自动导入为一条事项，旧文件改名保留。
 
 ## 工作空间
 
@@ -240,7 +240,7 @@ AI 朋友可以作为 MCP 客户端连接外部服务器，把对方的 tools �
 - **轮数上限**：主线工具调用不设固定轮数，模型不再调用工具时结束；单个支线最多 6 轮 LLM 调用（`MAX_BRANCH_ROUNDS`），避免后台任务无限运行。
 - **串行对话**：服务用一把全局锁串行处理对话请求，定时任务执行也使用同一把锁；后台分叉本身不占锁，只有写回主线结果时才排队。
 - **自动轮次**：后台事件触发的轮次会等当前轮次结束后再开始，最多等 5 分钟；等待期间新消息优先。
-- **原子写入**：配置 JSON（`friend.json`、`memory.json`、`llm.json`、`rag.json`）、知识文档/目录/索引、提炼记录、小黑板 txt / 元信息 / 备份、工作空间文件、分叉记录都先写 `.tmp` 再替换；对话记录、日历、定时任务使用 SQLite 事务（`data/friend.db`）；`memory.md` 已停用。
+- **原子写入**：配置 JSON（`friend.json`、`memory.json`、`llm.json`、`rag.json`）、知识文档/目录/索引、提炼记录、看板 txt / 元信息 / 备份、工作空间文件、分叉记录都先写 `.tmp` 再替换；对话记录、日历、定时任务使用 SQLite 事务（`data/friend.db`）；`memory.md` 已停用。
 - **日志**：默认 `INFO`，记录模型请求前后、工具调用前后、支线、提炼、后台推送等关键节点；`AIFRIEND_LOG_LEVEL=DEBUG` 可查看请求体摘要，长文本会截断，不打印 API Key。
 
 ## 已知限制

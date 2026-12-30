@@ -6,7 +6,7 @@ Web 交互界面 - 提供网页聊天、SSE 流式对话与设置页面
     GET  /                     聊天页面
     GET  /login                登录页面（配置了登录环境变量时）
     GET  /settings             设置页面
-    GET  /planner              日历、定时任务与小黑板页面
+    GET  /planner              日历、定时任务与看板页面
     GET  /knowledge            知识库查看、编辑与回收站页面
     GET  /api/auth/session     当前登录状态
     POST /api/auth/login       登录（用户名、密码）
@@ -25,13 +25,13 @@ Web 交互界面 - 提供网页聊天、SSE 流式对话与设置页面
     GET  /api/chat/resume      续接正在进行的 SSE 回复（刷新页面后使用）
     GET  /api/events           全局事件推送（分叉完成、日历提醒、自动轮次）
     GET  /api/friend           当前朋友的名称与系统提示词
-    GET  /api/memory/settings  记忆设置（小黑板内容长度）与状态
+    GET  /api/memory/settings  记忆设置（看板内容长度）与状态
     GET  /api/context/usage    当前主线上下文占用估算
     GET  /api/context/detail   某个上下文条目的详情（?key=system|tools|memory|conversation|rag）
     GET  /api/calendar/events  日历事项与当月记忆（?month=YYYY-MM 或 ?start=&end=&query=）
     GET  /api/tasks            定时任务列表与调度器状态
     GET  /api/tasks/detail     单个定时任务及运行历史（?id=）
-    GET  /api/blackboard       读取 planner 页面上的小黑板
+    GET  /api/blackboard       读取 planner 页面上的看板
     GET  /api/llm/config       当前 LLM 配置（不含密钥）
     GET  /api/rag/config       当前独立的 Embedding 配置（不含密钥）
     GET  /api/rag/status       RAG 索引状态
@@ -41,9 +41,10 @@ Web 交互界面 - 提供网页聊天、SSE 流式对话与设置页面
     POST /api/chat/stream      SSE 流式聊天 {"message": "..."}（始终主会话）；
                                回复进行中默认进入后端待发送队列并返回 {"queued": true}，
                                带 "interrupt": true 时停止旧回复立即插话
-    POST /api/chat/new         主动开启新会话（等价于发送 /new）：归档旧主会话、历史层级 +1、重置空白主会话
+    POST /api/chat/new         主动开启新会话（等价于发送 /new）：归档旧主会话、重置空白主会话
+    POST /api/chat/compact     手动压缩当前会话（等价于发送 /compact）：摘要较早消息、原对话归档到历史
     POST /api/friend           保存朋友名称与系统提示词 {"name","system_prompt"}
-    POST /api/memory/settings  保存记忆设置（小黑板内容长度）
+    POST /api/memory/settings  保存记忆设置（看板内容长度）
     POST /api/context/conversation  修改 / 删除主线消息 {"updates","deletes"}
     POST /api/calendar/events  新建日历事项
     POST /api/calendar/events/update  修改日历事项
@@ -56,7 +57,8 @@ Web 交互界面 - 提供网页聊天、SSE 流式对话与设置页面
     POST /api/tasks/delete     逻辑删除定时任务
     POST /api/tasks/purge      彻底删除一条已逻辑删除的定时任务
     POST /api/tasks/run        立即执行定时任务
-    POST /api/blackboard       保存 / 清空小黑板 {"content": "..."}
+    POST /api/blackboard       看板操作 {"action":"add|update|delete|clear","item_id","content"}；
+                               兼容旧接口：只传 {"content": "..."} 时覆盖整个看板
     POST /api/llm/models       获取模型列表 {"backend","base_url","api_key"}
     POST /api/llm/config       保存并应用 LLM 配置
     POST /api/llm/clear        清除 LLM 配置
@@ -358,6 +360,14 @@ def _auto_turn(
     logger.warning("等待当前轮次超时，跳过自动轮次；结果已留在主线历史里")
 
 
+def _auto_compact_check(friend: AIFriend) -> None:
+    """一轮对话结束后检查上下文占用是否达到自动压缩阈值。"""
+    try:
+        friend.maybe_auto_compact()
+    except Exception:
+        logger.exception("自动压缩检查失败")
+
+
 def bind_background_hooks(
     friend: AIFriend,
     session_id: str = MAIN_SESSION_ID,
@@ -452,6 +462,17 @@ def _run_turn(
                 drain_pending_queue(runtime)
         except Exception:
             traceback.print_exc()
+        # 用户轮次结束后检查上下文占用，超过阈值就在独立线程里自动压缩
+        if not background_turn:
+            try:
+                threading.Thread(
+                    target=_auto_compact_check,
+                    args=(friend,),
+                    name="auto-compact-check",
+                    daemon=True,
+                ).start()
+            except Exception:
+                logger.exception("启动自动压缩检查失败")
 
 
 def start_chat_turn(
@@ -1492,6 +1513,10 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
             self._handle_new_conversation_command(friend, session_id)
             return
 
+        if message.lower() == "/compact":
+            self._handle_compact_command(friend, session_id)
+            return
+
         logger.info(
             "收到聊天请求 -> session=%s chars=%d attachments=%d",
             session_id,
@@ -1589,7 +1614,7 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                 pass
 
     def _new_conversation_message(self) -> str:
-        return "已开启新会话：旧会话已归档到历史层级 2，所有历史层级 +1。"
+        return "已开启新会话：旧会话已归档到历史。"
 
     def _perform_new_conversation(self, friend: AIFriend) -> Dict[str, Any]:
         """在取消旧轮次后归档旧主会话并重置为空白主会话。"""
@@ -1644,10 +1669,58 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                 "session_id": MAIN_SESSION_ID,
                 "context_usage": friend.get_context_usage(),
                 "timestamp": datetime.now().isoformat(),
-                "level": result.get("level", 1),
-                "history_level": result.get("history_level", 2),
                 "archived_session_id": result.get("archived_session_id"),
                 "archived_messages": result.get("archived_messages", 0),
+            })
+        except ConnectionError:
+            pass
+
+    def _compact_message(self, result: Dict[str, Any]) -> str:
+        count = int(result.get("source_count") or 0)
+        return (
+            f"已把较早的 {count} 条消息压缩成一条摘要，"
+            "原对话已归档到历史会话。"
+        )
+
+    def _handle_compact_command(
+        self,
+        friend: AIFriend,
+        session_id: str = MAIN_SESSION_ID,
+    ) -> None:
+        """``/compact`` 命令：手动把主线较早的消息压缩成一条摘要。"""
+        if _current_turn_is_active(session_id):
+            self._send_sse_headers()
+            try:
+                self._write_sse({
+                    "type": "error",
+                    "error": "正在回复中，请等这一轮结束后再 /compact",
+                    "needs_setup": False,
+                })
+            except ConnectionError:
+                pass
+            return
+        try:
+            result = friend.compact_conversation(reason="manual")
+        except Exception as e:
+            traceback.print_exc()
+            result = {"ok": False, "error": f"压缩失败：{e}"}
+        self._send_sse_headers()
+        try:
+            if not result.get("ok"):
+                self._write_sse({
+                    "type": "error",
+                    "error": str(result.get("error") or "压缩失败"),
+                    "needs_setup": False,
+                })
+                return
+            self._write_sse({
+                "type": "done",
+                "response": self._compact_message(result),
+                "history_changed": True,
+                "session": friend.get_current_session(),
+                "session_id": session_id,
+                "context_usage": friend.get_context_usage(),
+                "timestamp": datetime.now().isoformat(),
             })
         except ConnectionError:
             pass
@@ -1678,6 +1751,41 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                 HTTPStatus.INTERNAL_SERVER_ERROR,
             )
             return
+        self._send_json(result)
+
+    def _handle_chat_compact(self, data: Optional[Dict[str, Any]] = None) -> None:
+        """``POST /api/chat/compact``：手动压缩当前会话（等价于发送 /compact）。"""
+        data = data or {}
+        requested_session = self._request_session_id(data)
+        runtime = _get_session_runtime(requested_session)
+        if runtime is None:
+            self._send_session_not_found(requested_session)
+            return
+        friend = runtime.friend
+        if _current_turn_is_active(runtime.id):
+            self._send_json(
+                {"success": False, "busy": True, "error": "正在回复中，请稍候"},
+                HTTPStatus.CONFLICT,
+            )
+            return
+        try:
+            result = friend.compact_conversation(reason="manual")
+        except Exception as e:
+            traceback.print_exc()
+            result = {"ok": False, "error": f"压缩失败：{e}"}
+        if not result.get("ok"):
+            self._send_json(
+                {
+                    "success": False,
+                    "error": result.get("error") or "压缩失败",
+                },
+                HTTPStatus.BAD_REQUEST,
+            )
+            return
+        result["success"] = True
+        result["response"] = self._compact_message(result)
+        result["history_changed"] = True
+        result["timestamp"] = datetime.now().isoformat()
         self._send_json(result)
 
     def _handle_chat_retry(self, data: Dict[str, Any]) -> None:
@@ -2506,6 +2614,42 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
     # ------------------------- 日历与定时任务 -------------------------
     def _handle_blackboard_save(self, data: Dict[str, Any]) -> None:
         friend = get_friend()
+        action = str(data.get("action") or "").strip().lower()
+        if action in ("add", "update", "delete", "clear"):
+            item_id = data.get("item_id")
+            content = data.get("content")
+            try:
+                if action == "clear":
+                    board = friend.blackboard.clear(updated_by="user")
+                elif action == "delete":
+                    board = friend.blackboard.delete_item(
+                        item_id, updated_by="user"
+                    )
+                elif action == "update":
+                    board = friend.blackboard.update_item(
+                        item_id, content, updated_by="user"
+                    )
+                else:
+                    board = friend.blackboard.add_item(
+                        content, updated_by="user"
+                    )
+            except (OSError, ValueError) as e:
+                self._send_json(
+                    {"success": False, "error": f"保存看板失败：{e}"},
+                    HTTPStatus.BAD_REQUEST,
+                )
+                return
+            self._send_json({
+                "success": True,
+                "blackboard": board,
+                "backup": (
+                    str(friend.blackboard.last_backup_path)
+                    if friend.blackboard.last_backup_path
+                    else None
+                ),
+            })
+            return
+        # 兼容旧接口：只传 content 时覆盖整个看板（空字符串即清空）。
         content = data.get("content")
         if content is None:
             content = ""
@@ -2519,7 +2663,7 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
             board = friend.blackboard.save(content, updated_by="user")
         except (OSError, ValueError) as e:
             self._send_json(
-                {"success": False, "error": f"保存小黑板失败：{e}"},
+                {"success": False, "error": f"保存看板失败：{e}"},
                 HTTPStatus.BAD_REQUEST,
             )
             return
@@ -2993,7 +3137,12 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
     # ------------------------- 系统设定 -------------------------
     def _handle_system_settings(self, data: Dict[str, Any]) -> None:
         kwargs: Dict[str, Any] = {}
-        for key in ("send_key", "dynamic_session_title"):
+        for key in (
+            "send_key",
+            "dynamic_session_title",
+            "auto_compact_percent",
+            "idle_compact_minutes",
+        ):
             if key in data:
                 kwargs[key] = data.get(key)
         if not kwargs:
@@ -3017,9 +3166,12 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                 return
 
         logger.info(
-            "系统设定已保存 -> send_key=%s dynamic_session_title=%s",
+            "系统设定已保存 -> send_key=%s dynamic_session_title=%s "
+            "auto_compact_percent=%s idle_compact_minutes=%s",
             settings.get("send_key"),
             settings.get("dynamic_session_title"),
+            settings.get("auto_compact_percent"),
+            settings.get("idle_compact_minutes"),
         )
         self._send_json({"success": True, **settings})
 
@@ -3309,6 +3461,10 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
             self._handle_chat_new(data)
             return
 
+        if path == "/api/chat/compact":
+            self._handle_chat_compact(data)
+            return
+
         if path == "/api/chat/queue/discard":
             self._handle_chat_queue_discard(data)
             return
@@ -3368,6 +3524,35 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
                 result["response"] = result["message"]
                 result["history_changed"] = True
                 result["new_conversation"] = True
+                result["timestamp"] = datetime.now().isoformat()
+                self._send_json(result)
+                return
+
+            if message.lower() == "/compact":
+                requested_session = self._request_session_id(data)
+                runtime = _get_session_runtime(requested_session)
+                if runtime is None:
+                    self._send_session_not_found(requested_session)
+                    return
+                if _current_turn_is_active(runtime.id):
+                    self._send_json(
+                        {"success": False, "busy": True, "error": "正在回复中，请稍候"},
+                        HTTPStatus.CONFLICT,
+                    )
+                    return
+                result = runtime.friend.compact_conversation(reason="manual")
+                if not result.get("ok"):
+                    self._send_json(
+                        {
+                            "success": False,
+                            "error": result.get("error") or "压缩失败",
+                        },
+                        HTTPStatus.BAD_REQUEST,
+                    )
+                    return
+                result["success"] = True
+                result["response"] = self._compact_message(result)
+                result["history_changed"] = True
                 result["timestamp"] = datetime.now().isoformat()
                 self._send_json(result)
                 return

@@ -1,6 +1,6 @@
 # 配置与记忆
 
-配置、本次会话、提炼记录和记忆用 JSON；小黑板正文、备份和相关元信息用纯文本。
+配置、本次会话、提炼记录和记忆用 JSON；看板正文、备份和相关元信息用纯文本。
 
 发给模型的消息列表按「系统提示词 + 本次会话」拼：
 system 只放规则；长期记忆不自动注入 messages，需要时由模型调用
@@ -50,7 +50,7 @@ system 只放规则；长期记忆不自动注入 messages，需要时由模型�
 }
 ```
 
-- `blackboard_max_chars`：小黑板内容最大长度（字），范围 `100-20000`，默认 `4000`；不能小于小黑板当前已有内容的长度
+- `blackboard_max_chars`：看板单条事项的最大长度（字），范围 `100-20000`，默认 `4000`；不能小于看板当前已有内容的长度
 - 可以在设置页「记忆」里修改，保存后立即生效；模型写入和页面编辑都受此限制
 
 ## `config/llm.json`
@@ -205,17 +205,23 @@ SQLite `data/friend.db` 的 `calendar_events` 表里。旧 `memory.md` 不会被
 每次分叉会写一个独立的 Markdown 文件：`data/branches/<时间>.md`，记录任务和最终结果。
 同一秒内重复会追加序号。它只用于回看，不会进入模型上下文。
 
-## `data/blackboard.txt`（小黑板，纯文本）
+## `data/blackboard.json`（看板，多条事项）
 
-```text
-待办：周五前确认行程
+```json
+{
+  "items": [
+    {"id": "6eb3...", "content": "待办：周五前确认行程", "created_at": "2026-12-30T10:09:40",
+     "updated_at": "2026-12-30T10:09:40", "updated_by": "model"}
+  ],
+  "updated_at": "2026-12-30T10:09:45",
+  "updated_by": "model"
+}
 ```
 
-- 正文文件只有黑板原文，最多 `blackboard_max_chars` 字（默认 4000，可在设置页修改）；模型通过 `read_blackboard` / `write_blackboard` 工具读写，用户可在 planner 页面的「小黑板」标签页编辑
-- 最后更新时间与写入者保存在同目录的 `data/blackboard.meta.txt`，也是纯文本，每行一个 `键=值`（`updated_at=...`、`updated_by=model|user`）
-- 每次编辑（覆盖、追加、清空）前，会把旧正文备份到 `data/blackboard-backups/blackboard-<时间>.txt`；备份是纯文本，失败时不会写入新内容
-- 旧版 `data/blackboard.json` 首次读取时会自动把 `content` 导入 `data/blackboard.txt`，旧 JSON 改名为 `data/blackboard.json.migrated` 保留；之后不再读写 JSON
-- 小黑板内容不会自动注入模型上下文
+- 每条事项是独立记录，最多 `blackboard_max_chars` 字（默认 4000，可在设置页修改）；模型通过 `read_blackboard` / `write_blackboard` 工具增删改，用户可在 planner 页面的「看板」标签页逐条编辑
+- 每次编辑（新增、修改、删除、覆盖、清空）前，会把所有事项拼接的旧内容备份到 `data/blackboard-backups/blackboard-<时间>.txt`；备份是纯文本，失败时不会写入新内容
+- 旧版 `data/blackboard.txt`（纯文本黑板）或旧 `content` 格式的 `data/blackboard.json` 首次读取时会自动导入为一条事项，旧文件改名保留（`.migrated`）
+- 看板内容不会自动注入模型上下文
 
 ## 旧文件
 

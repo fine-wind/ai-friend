@@ -179,16 +179,17 @@ class ContextBlocksTestCase(unittest.TestCase):
             [item["id"] for item in reloaded.conversation_store.list_sessions(kind="live")],
             ["main"],
         )
-        # /new 也是复用同一条 main 行：旧内容归档到历史层级 2，live 仍然只有 main。
+        # /new 也是复用同一条 main 行：旧内容归档为历史会话，live 仍然只有 main。
         reloaded.new_conversation()
         self.assertEqual(reloaded.memory.get_recent_history(10), [])
         self.assertEqual(
             [item["id"] for item in reloaded.conversation_store.list_sessions(kind="live")],
             ["main"],
         )
-        self.assertEqual(
-            reloaded.conversation_store.list_sessions(kind="archive")[0]["level"], 2
-        )
+        archived = reloaded.conversation_store.list_sessions(kind="archive")
+        self.assertEqual(len(archived), 1)
+        self.assertTrue(archived[0]["archived"])
+        self.assertNotEqual(archived[0]["id"], "main")
 
 
 if __name__ == "__main__":

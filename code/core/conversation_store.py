@@ -4,10 +4,8 @@
 
 - ``sessions.kind``：``live`` 只有唯一的主会话 ``main``（聊天只使用它），
   ``archive`` 是只读的历史会话。旧版本遗留的并行 live 会话会在首次启动时转成
-  ``archive``，不会丢消息。
-- ``sessions.level``：会话层级。主会话恒为 1；历史归档为 2、3、4……（越大越旧）。
-  ``/new``、``distill``（压缩）或手工修改会话内容等动作会让**全部历史会话**
-  下移一层（见 :meth:`ConversationStore.advance_levels`）。
+  ``archive``，不会丢消息。主会话 / 历史会话就用 ``id == 'main'`` 和 ``kind``
+  区分，历史会话按时间排序。
 - ``sessions.deleted_at``：逻辑删除时间。非空表示已删除，默认查询与模型工具都看不到；
   只有设置页的「已删除会话」页面能看到，并由用户手动彻底删除。
 - ``messages.data``：单条消息的完整 JSON（steps / reasoning / attachments /
@@ -232,6 +230,129 @@ def normalize_archived_message(item: Any, index: int) -> Optional[Dict[str, Any]
     if not isinstance(entry.get("timestamp"), str):
         entry["timestamp"] = ""
     return entry
+
+
+TOOL_ROLE = "tool"
+TOOL_STEP_TYPES = ("tool_call", "tool_result")
+
+
+def _tool_step_content(step: Dict[str, Any]) -> str:
+    """工具调用行的 content 摘要（仅供直接查库时使用，搜索默认不含工具行）。"""
+    step_type = str(step.get("type") or "")
+    name = str(step.get("name") or "").strip()
+    if step_type == "tool_call":
+        arguments = step.get("arguments")
+        text = (
+            json.dumps(arguments, ensure_ascii=False)
+            if arguments is not None
+            else ""
+        )
+        summary = f"{name} {text}".strip()
+    else:
+        summary = str(step.get("result") or "")
+        if name:
+            summary = f"{name}: {summary}"
+    return shorten_text(summary, 300)
+
+
+def _expand_entry(
+    entry: Dict[str, Any],
+) -> Tuple[Dict[str, Any], List[Tuple[int, Dict[str, Any]]]]:
+    """把一条消息拆成「消息行 + 工具调用行」。
+
+    返回（存库用的消息，[(原 steps 下标, 工具 step)]）。消息行里的 steps 只保留
+    非工具步骤，并记下原 steps 总数 ``step_count``，读取时据此把工具步骤按原
+    位置拼回去。没有工具步骤时原样返回。
+    """
+    steps = entry.get("steps")
+    if not isinstance(steps, list):
+        return entry, []
+    kept: List[Any] = []
+    tool_steps: List[Tuple[int, Dict[str, Any]]] = []
+    for index, step in enumerate(steps):
+        if (
+            isinstance(step, dict)
+            and str(step.get("type") or "") in TOOL_STEP_TYPES
+        ):
+            tool_steps.append((index, step))
+        else:
+            kept.append(step)
+    if not tool_steps:
+        return entry, []
+    stored = dict(entry)
+    stored["steps"] = kept
+    stored["step_count"] = len(steps)
+    return stored, tool_steps
+
+
+def _merge_tool_steps(
+    entry: Dict[str, Any],
+    tool_steps: Sequence[Tuple[int, Dict[str, Any]]],
+) -> Dict[str, Any]:
+    """把独立存放的工具调用行按原下标拼回消息的 steps（还原成拆分前的格式）。"""
+    entry = dict(entry)
+    step_count = entry.pop("step_count", None)
+    if not isinstance(step_count, int) or step_count <= 0:
+        return entry
+    kept = entry.get("steps")
+    if not isinstance(kept, list):
+        kept = []
+    tool_indices = {index for index, _ in tool_steps}
+    positions = [i for i in range(step_count) if i not in tool_indices]
+    full: List[Any] = [None] * step_count
+    for position, step in zip(positions, kept):
+        full[position] = step
+    for index, step in tool_steps:
+        if 0 <= index < step_count:
+            full[index] = step
+    steps = [step for step in full if step is not None]
+    if steps:
+        entry["steps"] = steps
+    else:
+        entry.pop("steps", None)
+    return entry
+
+
+def reassemble_entries(
+    parsed_items: Iterable[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """把按 seq 顺序读出的行数据还原成消息列表（工具行拼回所属消息）。
+
+    工具调用行总是紧跟在所属消息行之后；遇到孤儿工具行（前面没有带
+    ``step_count`` 的消息）时直接丢弃。旧格式数据没有工具行，原样通过。
+    """
+    messages: List[Dict[str, Any]] = []
+    pending_entry: Optional[Dict[str, Any]] = None
+    pending_tools: List[Tuple[int, Dict[str, Any]]] = []
+    for parsed in parsed_items:
+        if not isinstance(parsed, dict):
+            continue
+        if (
+            str(parsed.get("role") or "") == TOOL_ROLE
+            and "step_index" in parsed
+        ):
+            step = parsed.get("step")
+            try:
+                index = int(parsed.get("step_index"))  # type: ignore[arg-type]
+            except (TypeError, ValueError):
+                continue
+            if isinstance(step, dict) and pending_entry is not None:
+                pending_tools.append((index, step))
+            continue
+        if pending_entry is not None:
+            messages.append(_merge_tool_steps(pending_entry, pending_tools))
+            pending_entry = None
+            pending_tools = []
+        step_count = parsed.get("step_count")
+        if isinstance(step_count, int) and step_count > 0:
+            pending_entry = parsed
+            pending_tools = []
+        else:
+            parsed.pop("step_count", None)
+            messages.append(parsed)
+    if pending_entry is not None:
+        messages.append(_merge_tool_steps(pending_entry, pending_tools))
+    return messages
 
 
 def _message_columns(entry: Dict[str, Any]) -> tuple:
@@ -475,7 +596,6 @@ class ConversationStore:
             meta = {}
         data["meta"] = meta
         data["archived"] = data.get("kind") == SESSION_KIND_ARCHIVE
-        data["level"] = int(data.get("level") or 1)
         return data
 
     def _insert_session(
@@ -492,15 +612,14 @@ class ConversationStore:
         deleted_at: str = "",
         memory_session_id: str = "",
         meta: Optional[Dict[str, Any]] = None,
-        level: int = 1,
     ) -> bool:
         now = datetime.now().isoformat()
         cur = conn.execute(
             """
             INSERT OR IGNORE INTO sessions(
                 id, kind, title, started_at, archived_at, created_at,
-                updated_at, deleted_at, memory_session_id, meta, level
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+                updated_at, deleted_at, memory_session_id, meta
+            ) VALUES(?,?,?,?,?,?,?,?,?,?)
             """,
             (
                 session_id,
@@ -513,7 +632,6 @@ class ConversationStore:
                 deleted_at,
                 memory_session_id,
                 json.dumps(meta or {}, ensure_ascii=False),
-                max(1, int(level or 1)),
             ),
         )
         return cur.rowcount > 0
@@ -524,7 +642,6 @@ class ConversationStore:
         *,
         memory_session_id: Optional[str] = None,
         started_at: Optional[str] = None,
-        level: int = 1,
     ) -> Dict[str, Any]:
         """确保 live 会话存在；已存在时原样返回（不复活已删除会话）。"""
         sid = str(session_id or "").strip()
@@ -550,7 +667,6 @@ class ConversationStore:
                     updated_at=now,
                     memory_session_id=memory_session_id or str(uuid.uuid4()),
                     meta={},
-                    level=level,
                 )
             row = conn.execute(
                 "SELECT * FROM sessions WHERE id = ?", (sid,)
@@ -562,7 +678,7 @@ class ConversationStore:
 
         只有这里会新建主会话：第一次打开（数据库里还没有 ``main``），或者用户
         逻辑删除了旧的主会话（旧行改名成 ``deleted-main-<时间>`` 留在回收站，
-        新建一条空白 ``main``）。主会话层级恒为 1。
+        新建一条空白 ``main``）。
         """
         with self._lock, connection(self.db_path) as conn:
             row = conn.execute(
@@ -571,7 +687,6 @@ class ConversationStore:
             if row is not None and not row["deleted_at"]:
                 return self._row_to_session(row)
             with transaction(conn):
-                level = 1
                 if row is not None:
                     now = datetime.now().isoformat()
                     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -592,7 +707,10 @@ class ConversationStore:
                                 parsed = json.loads(item["data"] or "{}")
                             except (TypeError, ValueError):
                                 continue
-                            if isinstance(parsed, dict):
+                            if (
+                                isinstance(parsed, dict)
+                                and str(parsed.get("role") or "") != TOOL_ROLE
+                            ):
                                 entries.append(parsed)
                         title = extract_title(entries)
                     # 外键 ON UPDATE CASCADE 会把 messages.session_id 一起改掉。
@@ -616,68 +734,20 @@ class ConversationStore:
                     updated_at=now,
                     memory_session_id=str(uuid.uuid4()),
                     meta={},
-                    level=level,
                 )
             row = conn.execute(
                 "SELECT * FROM sessions WHERE id = 'main'"
             ).fetchone()
             return self._row_to_session(row)
 
-    def current_level(self) -> int:
-        """当前主会话的层级（恒为 1）。"""
-        with connection(self.db_path) as conn:
-            row = conn.execute(
-                "SELECT level FROM sessions WHERE id = 'main'"
-            ).fetchone()
-            if row is None:
-                return 1
-            return int(row["level"] or 1)
-
-    def advance_levels(self, reason: str = "") -> Dict[str, Any]:
-        """把全部历史会话层级 +1（压缩 / 新建会话 / 修改会话内容等动作）。
-
-        主会话层级恒为 1（当前正在聊的永远是“第一层”）；历史归档（含回收站）
-        全部下移一层：原 2 → 3、3 → 4……。返回新的主会话层级、新的历史首层
-        （2）以及本次被下移的会话数。
-        """
-        with self._lock, connection(self.db_path) as conn:
-            with transaction(conn):
-                cur = conn.execute(
-                    "UPDATE sessions SET level = level + 1 WHERE id != 'main'"
-                )
-                shifted = max(0, int(cur.rowcount or 0))
-                conn.execute("UPDATE sessions SET level = 1 WHERE id = 'main'")
-                set_meta(conn, "level_updated_at", datetime.now().isoformat())
-                set_meta(conn, "level_action", str(reason or ""))
-            return {
-                "level": 1,
-                "history_level": 2,
-                "shifted_sessions": shifted,
-                "reason": str(reason or ""),
-            }
-
-    def level_counts(self) -> List[Dict[str, int]]:
-        """未删除会话按层级分组计数（按层级从小到大）。"""
-        with connection(self.db_path) as conn:
-            rows = conn.execute(
-                "SELECT level, COUNT(*) AS n FROM sessions "
-                "WHERE deleted_at = '' GROUP BY level ORDER BY level"
-            ).fetchall()
-        return [
-            {"level": int(row["level"] or 1), "count": int(row["n"] or 0)}
-            for row in rows
-        ]
-
     def start_new_main_conversation(self) -> Dict[str, Any]:
-        """发送 ``/new``：把当前主会话归档为历史第 2 层，旧历史全部下移一层。
+        """发送 ``/new``：把当前主会话归档为历史会话，并重置为空白主会话。
 
-        - 当前主会话的全部消息复制成一条 ``kind=archive`` 的会话行，层级 2；
-        - 其它非主会话（历史归档 / 回收站）层级 +1；
+        - 当前主会话的全部消息复制成一条 ``kind=archive`` 的历史会话行；
         - ``main`` 本身仍是同一行，但清空消息、换新的 ``memory_session_id`` 和
-          ``started_at``，层级重置为 1，成为一条全新的空白主会话。
+          ``started_at``，成为一条全新的空白主会话。
 
-        主会话当前没有消息时不创建空的历史行，但仍会把旧历史下移一层并重置
-        主会话标识。
+        主会话当前没有消息时不创建空的历史行，但仍会重置主会话标识。
         """
         with self._lock, connection(self.db_path) as conn:
             with transaction(conn):
@@ -687,6 +757,7 @@ class ConversationStore:
                 if row is None or row["deleted_at"]:
                     raise ValueError("找不到主会话")
                 messages: List[Dict[str, Any]] = []
+                parsed_items: List[Dict[str, Any]] = []
                 for item in conn.execute(
                     "SELECT data FROM messages WHERE session_id = 'main' ORDER BY seq"
                 ).fetchall():
@@ -695,11 +766,10 @@ class ConversationStore:
                     except (TypeError, ValueError):
                         continue
                     if isinstance(entry, dict):
-                        messages.append(entry)
+                        parsed_items.append(entry)
+                # 工具调用行拼回消息，归档后仍是完整的消息列表。
+                messages = reassemble_entries(parsed_items)
                 now = datetime.now().isoformat()
-                conn.execute(
-                    "UPDATE sessions SET level = level + 1 WHERE id != 'main'"
-                )
                 archived_id = ""
                 if messages:
                     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -721,14 +791,13 @@ class ConversationStore:
                         created_at=now,
                         updated_at=now,
                         memory_session_id="",
-                        meta={"source_session": "main", "level_reason": "new"},
-                        level=2,
+                        meta={"source_session": "main"},
                     )
                     self._insert_messages(conn, archived_id, messages)
                 conn.execute("DELETE FROM messages WHERE session_id = 'main'")
                 conn.execute(
                     "UPDATE sessions SET title = '', started_at = ?, updated_at = ?, "
-                    "memory_session_id = ?, level = 1 WHERE id = 'main'",
+                    "memory_session_id = ? WHERE id = 'main'",
                     (now, now, str(uuid.uuid4())),
                 )
             archived_summary = (
@@ -746,8 +815,6 @@ class ConversationStore:
             "archived_session_id": archived_id or None,
             "archived_messages": len(messages),
             "archived": archived_summary,
-            "level": 1,
-            "history_level": 2,
             "session_id": "main",
         }
 
@@ -761,7 +828,6 @@ class ConversationStore:
             "memory_session_id",
             "kind",
             "meta",
-            "level",
         }
         updates: List[str] = []
         values: List[Any] = []
@@ -794,13 +860,44 @@ class ConversationStore:
         messages: Sequence[Dict[str, Any]],
     ) -> None:
         rows = []
-        for seq, entry in enumerate(_unique_entries(messages)):
-            message_id, role, content, timestamp, hidden, kind, data = (
-                _message_columns(entry)
+        seq = 0
+        for entry in _unique_entries(messages):
+            message_id = str(entry.get("id") or uuid.uuid4())
+            stored_entry, tool_steps = _expand_entry(entry)
+            _, role, content, timestamp, hidden, kind, data = (
+                _message_columns(stored_entry)
             )
             rows.append(
                 (session_id, message_id, seq, role, content, timestamp, hidden, kind, data)
             )
+            seq += 1
+            if not tool_steps:
+                continue
+            entry_timestamp = str(entry.get("timestamp") or "")
+            for index, step in tool_steps:
+                step_type = str(step.get("type") or "")
+                tool_data = {
+                    "role": TOOL_ROLE,
+                    "kind": step_type,
+                    "step_index": index,
+                    "step": step,
+                    "parent_id": message_id,
+                    "timestamp": entry_timestamp,
+                }
+                rows.append(
+                    (
+                        session_id,
+                        f"{message_id}#t{index}",
+                        seq,
+                        TOOL_ROLE,
+                        _tool_step_content(step),
+                        entry_timestamp,
+                        1,
+                        step_type,
+                        json.dumps(tool_data, ensure_ascii=False),
+                    )
+                )
+                seq += 1
         if rows:
             conn.executemany(
                 """
@@ -838,21 +935,25 @@ class ConversationStore:
         *,
         include_hidden: bool = True,
     ) -> List[Dict[str, Any]]:
-        sql = "SELECT data FROM messages WHERE session_id = ?"
-        params: List[Any] = [str(session_id)]
-        if not include_hidden:
-            sql += " AND hidden = 0"
-        sql += " ORDER BY seq"
         with connection(self.db_path) as conn:
-            rows = conn.execute(sql, params).fetchall()
-        messages: List[Dict[str, Any]] = []
+            rows = conn.execute(
+                "SELECT data FROM messages WHERE session_id = ? ORDER BY seq",
+                (str(session_id),),
+            ).fetchall()
+        parsed_items: List[Dict[str, Any]] = []
         for row in rows:
             try:
                 entry = json.loads(row["data"] or "{}")
             except (TypeError, ValueError):
                 continue
             if isinstance(entry, dict):
-                messages.append(entry)
+                parsed_items.append(entry)
+        # 工具调用行在这里拼回所属消息的 steps，调用方看到的始终是一条条完整消息。
+        messages = reassemble_entries(parsed_items)
+        if not include_hidden:
+            messages = [
+                entry for entry in messages if not entry.get("hidden")
+            ]
         return messages
 
     @staticmethod
@@ -865,7 +966,7 @@ class ConversationStore:
                     AS visible,
                 MAX(CASE WHEN hidden = 0 AND kind != 'auto_trigger' THEN timestamp END)
                     AS last_visible_at
-            FROM messages WHERE session_id = ?
+            FROM messages WHERE session_id = ? AND role != 'tool'
             """,
             (session_id,),
         ).fetchone()
@@ -874,7 +975,8 @@ class ConversationStore:
         last_at = str(row["last_visible_at"] or "")
         if total and not last_at:
             last = conn.execute(
-                "SELECT MAX(timestamp) AS last_at FROM messages WHERE session_id = ?",
+                "SELECT MAX(timestamp) AS last_at FROM messages "
+                "WHERE session_id = ? AND role != 'tool'",
                 (session_id,),
             ).fetchone()
             last_at = str(last["last_at"] or "")
@@ -886,6 +988,7 @@ class ConversationStore:
             """
             SELECT content FROM messages
             WHERE session_id = ? AND hidden = 0 AND kind != 'auto_trigger'
+              AND role != 'tool'
             ORDER BY seq DESC LIMIT 1
             """,
             (session_id,),
@@ -893,7 +996,8 @@ class ConversationStore:
         if row is not None and str(row["content"] or "").strip():
             return shorten_text(row["content"], _PREVIEW_MAX_CHARS)
         row = conn.execute(
-            "SELECT content FROM messages WHERE session_id = ? ORDER BY seq DESC LIMIT 1",
+            "SELECT content FROM messages "
+            "WHERE session_id = ? AND role != 'tool' ORDER BY seq DESC LIMIT 1",
             (session_id,),
         ).fetchone()
         if row is not None:
@@ -927,7 +1031,6 @@ class ConversationStore:
             "kind": row.get("kind") or SESSION_KIND_LIVE,
             "archived": row.get("kind") == SESSION_KIND_ARCHIVE,
             "memory_session_id": str(row.get("memory_session_id") or ""),
-            "level": int(row.get("level") or 1),
         }
 
     def summarize_session(
@@ -952,7 +1055,6 @@ class ConversationStore:
         kind: Optional[str] = None,
         deleted: Optional[bool] = None,
         limit: Optional[int] = None,
-        level: Optional[int] = None,
     ) -> List[Dict[str, Any]]:
         """列出会话摘要。
 
@@ -968,9 +1070,6 @@ class ConversationStore:
             clauses.append("deleted_at != ''")
         elif deleted is False or deleted is None:
             clauses.append("deleted_at = ''")
-        if level is not None:
-            clauses.append("level = ?")
-            params.append(int(level))
         sql = "SELECT * FROM sessions"
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
@@ -1012,14 +1111,8 @@ class ConversationStore:
         *,
         messages: Optional[Sequence[Dict[str, Any]]] = None,
         archived_at: Optional[str] = None,
-        level: Optional[int] = None,
     ) -> Optional[Dict[str, Any]]:
-        """把当前会话的消息复制成一个归档会话；不删除或修改源会话。
-
-        ``level`` 不传时使用源会话层级 + 1（主会话 1 → 历史 2）；需要精确控制
-        历史层级的调用方（``/new``、``distill``）会显式传 ``level=2`` 并先把
-        旧历史下移一层。
-        """
+        """把当前会话的消息复制成一个归档会话；不删除或修改源会话。"""
         sid = str(session_id or "").strip()
         if messages is None:
             messages = self.load_messages(sid)
@@ -1033,11 +1126,6 @@ class ConversationStore:
                 ).fetchone()
                 if source is None:
                     return None
-                archive_level = (
-                    max(1, int(level))
-                    if level is not None
-                    else int(source["level"] or 1) + 1
-                )
                 now = archived_at or datetime.now().isoformat()
                 stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
                 prefix = "main" if sid == "main" else sid
@@ -1060,7 +1148,6 @@ class ConversationStore:
                     updated_at=now,
                     memory_session_id="",
                     meta={"source_session": sid},
-                    level=archive_level,
                 )
                 self._insert_messages(conn, archive_id, messages)
             summary = self._summary_from_row(
@@ -1149,7 +1236,6 @@ class ConversationStore:
         include_deleted: bool = False,
         include_hidden: bool = True,
         kind: Optional[str] = None,
-        level: Optional[int] = None,
     ) -> Dict[str, Any]:
         """在消息正文里做多关键词 AND 搜索（最新消息在前）。"""
         terms = [str(term) for term in terms if str(term).strip()]
@@ -1164,6 +1250,8 @@ class ConversationStore:
                 "matches": [],
             }
         where, params = self._match_clause(terms)
+        # 工具调用行单独成行后不参与正文搜索，保持搜索结果与拆分前一致。
+        where += " AND m.role != 'tool'"
         extra: List[str] = []
         if not include_deleted:
             extra.append("s.deleted_at = ''")
@@ -1172,9 +1260,6 @@ class ConversationStore:
         if kind:
             extra.append("s.kind = ?")
             params.append(kind)
-        if level is not None:
-            extra.append("s.level = ?")
-            params.append(int(level))
         condition = f"WHERE {where}" + (
             " AND " + " AND ".join(extra) if extra else ""
         )
@@ -1201,7 +1286,7 @@ class ConversationStore:
                 SELECT m.session_id, m.id AS message_id, m.role, m.content,
                        m.timestamp, m.hidden, m.kind AS message_kind,
                        s.title AS session_title, s.kind AS session_kind,
-                       s.archived_at, s.deleted_at, s.level AS session_level
+                       s.archived_at, s.deleted_at
                 FROM messages m JOIN sessions s ON s.id = m.session_id
                 """
                 + condition
@@ -1226,7 +1311,6 @@ class ConversationStore:
                     "session_id": sid,
                     "session_title": title or "未命名会话",
                     "archived": row["session_kind"] == SESSION_KIND_ARCHIVE,
-                    "level": int(row["session_level"] or 1),
                     "message_id": str(row["message_id"]),
                     "role": str(row["role"] or ""),
                     "timestamp": str(row["timestamp"] or ""),
@@ -1253,20 +1337,18 @@ class ConversationStore:
         limit: int = 20,
         include_deleted: bool = False,
         kind: Optional[str] = None,
-        level: Optional[int] = None,
     ) -> Dict[str, Any]:
         """按消息正文搜索会话，返回带命中片段的会话摘要列表。"""
         terms = [str(term) for term in terms if str(term).strip()]
         if not terms:
             return {"total": 0, "total_matches": 0, "sessions": []}
         where, params = self._match_clause(terms)
+        # 工具调用行单独成行后不参与正文搜索，保持搜索结果与拆分前一致。
+        where += " AND m.role != 'tool'"
         extra = [] if include_deleted else ["s.deleted_at = ''"]
         if kind:
             extra.append("s.kind = ?")
             params.append(kind)
-        if level is not None:
-            extra.append("s.level = ?")
-            params.append(int(level))
         condition = f"WHERE {where}" + (
             " AND " + " AND ".join(extra) if extra else ""
         )
@@ -1302,6 +1384,7 @@ class ConversationStore:
                     SELECT content, role, timestamp, id AS message_id
                     FROM messages
                     WHERE session_id = ? AND content LIKE ? ESCAPE '\\'
+                      AND role != 'tool'
                     ORDER BY timestamp DESC, seq DESC LIMIT 1
                     """,
                     (sid, f"%{escape_like(terms[0])}%"),

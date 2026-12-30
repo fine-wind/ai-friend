@@ -30,6 +30,12 @@ DEFAULT_CONFIG_PATH = PROJECT_ROOT / "config" / "system.json"
 DEFAULT_SEND_KEY = "ctrl+enter"
 SEND_KEY_OPTIONS = ("ctrl+enter", "enter")
 DEFAULT_DYNAMIC_SESSION_TITLE = True
+# 对话自动压缩：上下文占用达到该百分比时自动压缩（0 表示关闭）
+DEFAULT_AUTO_COMPACT_PERCENT = 50
+MAX_AUTO_COMPACT_PERCENT = 100
+# 会话空闲多少分钟后自动压缩（0 表示关闭）
+DEFAULT_IDLE_COMPACT_MINUTES = 60
+MAX_IDLE_COMPACT_MINUTES = 1440
 
 _TRUE_TEXTS = ("1", "true", "yes", "on", "y")
 _FALSE_TEXTS = ("0", "false", "no", "off", "n")
@@ -51,6 +57,33 @@ def _coerce_bool(value: Any, default: bool, *, strict: bool = False) -> bool:
     if strict:
         raise ValueError("必须是 true 或 false")
     return default
+
+
+def _coerce_int_range(
+    value: Any,
+    default: int,
+    minimum: int,
+    maximum: int,
+    *,
+    strict: bool = False,
+    label: str = "设置项",
+) -> int:
+    """把输入转成范围内的整数；strict 时非法值抛 ValueError。"""
+    if isinstance(value, bool):
+        if strict:
+            raise ValueError(f"{label}必须是 {minimum}-{maximum} 的整数")
+        return default
+    try:
+        number = int(str(value).strip()) if isinstance(value, str) else int(value)
+    except (TypeError, ValueError):
+        if strict:
+            raise ValueError(f"{label}必须是 {minimum}-{maximum} 的整数")
+        return default
+    if number < minimum or number > maximum:
+        if strict:
+            raise ValueError(f"{label}必须是 {minimum}-{maximum} 的整数")
+        return default
+    return number
 
 
 def _coerce_send_key(value: Any, default: str, *, strict: bool = False) -> str:
@@ -91,6 +124,8 @@ class SystemSettingsStore:
         return {
             "send_key": self._legacy_send_key() or DEFAULT_SEND_KEY,
             "dynamic_session_title": DEFAULT_DYNAMIC_SESSION_TITLE,
+            "auto_compact_percent": DEFAULT_AUTO_COMPACT_PERCENT,
+            "idle_compact_minutes": DEFAULT_IDLE_COMPACT_MINUTES,
             "updated_at": "",
         }
 
@@ -115,6 +150,20 @@ class SystemSettingsStore:
                 raw.get("dynamic_session_title"),
                 DEFAULT_DYNAMIC_SESSION_TITLE,
             ),
+            "auto_compact_percent": _coerce_int_range(
+                raw.get("auto_compact_percent"),
+                DEFAULT_AUTO_COMPACT_PERCENT,
+                0,
+                MAX_AUTO_COMPACT_PERCENT,
+                label="自动压缩阈值（%）",
+            ),
+            "idle_compact_minutes": _coerce_int_range(
+                raw.get("idle_compact_minutes"),
+                DEFAULT_IDLE_COMPACT_MINUTES,
+                0,
+                MAX_IDLE_COMPACT_MINUTES,
+                label="空闲压缩时间（分钟）",
+            ),
             "updated_at": str(raw.get("updated_at") or ""),
         }
         return self.data
@@ -127,10 +176,34 @@ class SystemSettingsStore:
     def validate_dynamic_session_title(value: Any) -> bool:
         return _coerce_bool(value, DEFAULT_DYNAMIC_SESSION_TITLE, strict=True)
 
+    @staticmethod
+    def validate_auto_compact_percent(value: Any) -> int:
+        return _coerce_int_range(
+            value,
+            DEFAULT_AUTO_COMPACT_PERCENT,
+            0,
+            MAX_AUTO_COMPACT_PERCENT,
+            strict=True,
+            label="自动压缩阈值（%）",
+        )
+
+    @staticmethod
+    def validate_idle_compact_minutes(value: Any) -> int:
+        return _coerce_int_range(
+            value,
+            DEFAULT_IDLE_COMPACT_MINUTES,
+            0,
+            MAX_IDLE_COMPACT_MINUTES,
+            strict=True,
+            label="空闲压缩时间（分钟）",
+        )
+
     def save(
         self,
         send_key: Optional[Any] = None,
         dynamic_session_title: Optional[Any] = None,
+        auto_compact_percent: Optional[Any] = None,
+        idle_compact_minutes: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """保存设置；未传入的字段保持当前值。"""
         if send_key is not None:
@@ -149,9 +222,29 @@ class SystemSettingsStore:
                 )
             )
 
+        if auto_compact_percent is not None:
+            percent_value = self.validate_auto_compact_percent(auto_compact_percent)
+        else:
+            percent_value = int(
+                self.data.get(
+                    "auto_compact_percent", DEFAULT_AUTO_COMPACT_PERCENT
+                )
+            )
+
+        if idle_compact_minutes is not None:
+            idle_value = self.validate_idle_compact_minutes(idle_compact_minutes)
+        else:
+            idle_value = int(
+                self.data.get(
+                    "idle_compact_minutes", DEFAULT_IDLE_COMPACT_MINUTES
+                )
+            )
+
         data = {
             "send_key": send_value,
             "dynamic_session_title": title_value,
+            "auto_compact_percent": percent_value,
+            "idle_compact_minutes": idle_value,
             "updated_at": datetime.now().isoformat(),
         }
         write_json(self.config_path, data)
@@ -165,6 +258,16 @@ class SystemSettingsStore:
             "dynamic_session_title": bool(
                 self.data.get(
                     "dynamic_session_title", DEFAULT_DYNAMIC_SESSION_TITLE
+                )
+            ),
+            "auto_compact_percent": int(
+                self.data.get(
+                    "auto_compact_percent", DEFAULT_AUTO_COMPACT_PERCENT
+                )
+            ),
+            "idle_compact_minutes": int(
+                self.data.get(
+                    "idle_compact_minutes", DEFAULT_IDLE_COMPACT_MINUTES
                 )
             ),
             "updated_at": str(self.data.get("updated_at") or ""),

@@ -590,7 +590,31 @@
 
         .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
         .field-hint { margin-top: 5px; color: #718096; font-size: 0.76rem; line-height: 1.45; }
-        #blackboardContent { min-height: 320px; font-size: 0.9rem; }
+        .blackboard-items { display: flex; flex-direction: column; gap: 12px; }
+        .bb-item { border: 1px solid #e2e8f0; border-radius: 10px; padding: 12px; background: #fff; }
+        .bb-item textarea {
+            width: 100%;
+            min-height: 72px;
+            padding: 10px 12px;
+            border: 1px solid #d6dbe8;
+            border-radius: 10px;
+            font-family: inherit;
+            font-size: 0.9rem;
+            line-height: 1.55;
+            color: #2d3748;
+            background: #fff;
+            box-sizing: border-box;
+            resize: none;
+            overflow: hidden;
+        }
+        .bb-item textarea:focus {
+            outline: none;
+            border-color: #667eea;
+            box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.14);
+        }
+        .bb-item-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; }
+        .bb-item-meta { color: #718096; font-size: 0.76rem; line-height: 1.45; }
+        .bb-item-actions { display: flex; gap: 6px; flex-shrink: 0; }
 
         .weekday-picker { display: flex; flex-wrap: wrap; gap: 6px; }
 
@@ -708,7 +732,7 @@
         <div class="tabs">
             <button class="tab active" id="calendarTab" type="button" data-tab="calendar">日历</button>
             <button class="tab" id="tasksTab" type="button" data-tab="tasks">定时任务</button>
-            <button class="tab" id="blackboardTab" type="button" data-tab="blackboard">小黑板</button>
+            <button class="tab" id="blackboardTab" type="button" data-tab="blackboard">看板</button>
             <button class="tab" id="recycleTab" type="button" data-tab="recycle">回收站 <span class="tab-count" id="recycleCount">0</span></button>
         </div>
 
@@ -763,22 +787,19 @@
         <section class="panel" id="blackboardPanel" hidden>
             <div class="card">
                 <div class="toolbar">
-                    <div class="scheduler-status" id="blackboardMeta">正在读取小黑板…</div>
+                    <div class="scheduler-status" id="blackboardMeta">正在读取看板…</div>
                     <div class="toolbar-actions">
                         <button class="btn" id="refreshBlackboardBtn" type="button">刷新</button>
+                        <button class="btn" id="addBlackboardItemBtn" type="button">添加事项</button>
                         <button class="btn" id="clearBlackboardBtn" type="button">清空</button>
-                        <button class="btn primary" id="saveBlackboardBtn" type="button">保存</button>
                     </div>
                 </div>
                 <p class="muted" style="margin-bottom: 12px;">
-                    小黑板以纯文本保存；模型可以在对话中通过工具随时写入，也可以在这里直接编辑。
-                    每次保存或清空前都会自动备份旧内容。
+                    看板上的每条事项都是独立记录，可以单独修改或删除。
+                    模型可以在对话中通过工具随时写入；每次编辑前都会自动备份旧内容。
                 </p>
-                <div class="field">
-                    <label for="blackboardContent">小黑板内容</label>
-                    <textarea id="blackboardContent" rows="14" maxlength="4000" placeholder="这里还没有内容"></textarea>
-                    <p class="field-hint" id="blackboardHint">0 / 4000</p>
-                </div>
+                <div id="blackboardItems" class="blackboard-items"></div>
+                <p class="muted" id="blackboardEmpty" hidden>看板目前是空的，点击「添加事项」记一条。</p>
             </div>
         </section>
 
@@ -1086,7 +1107,10 @@
             });
             location.hash = name;
             if (name === 'tasks') loadTasks();
-            if (name === 'blackboard') loadBlackboard();
+            if (name === 'blackboard') {
+                loadBlackboard();
+                resizeAllBlackboardTextareas();
+            }
             if (name === 'recycle') renderRecycle();
         }
 
@@ -1876,12 +1900,24 @@
 
         document.getElementById('addTaskBtn').addEventListener('click', () => openTaskModal(null));
 
-        // ------------------------- 小黑板 -------------------------
-        const blackboardContent = document.getElementById('blackboardContent');
+        // ------------------------- 看板 -------------------------
+        const blackboardItemsEl = document.getElementById('blackboardItems');
         const blackboardMeta = document.getElementById('blackboardMeta');
-        const blackboardHint = document.getElementById('blackboardHint');
+        const blackboardEmpty = document.getElementById('blackboardEmpty');
         let blackboardMaxChars = 4000;
         let blackboardDirty = false;
+
+        // 文本框高度随内容自适应：先把高度归零再按 scrollHeight 撑开，卡片里不出现滚动条。
+        function autoResizeBlackboardTextarea(textarea) {
+            if (!textarea) return;
+            textarea.style.height = 'auto';
+            const border = textarea.offsetHeight - textarea.clientHeight;
+            textarea.style.height = `${textarea.scrollHeight + border}px`;
+        }
+
+        function resizeAllBlackboardTextareas() {
+            blackboardItemsEl.querySelectorAll('textarea').forEach(autoResizeBlackboardTextarea);
+        }
 
         function formatBlackboardTime(value) {
             if (!value) return '';
@@ -1891,8 +1927,126 @@
                 `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
         }
 
-        function updateBlackboardHint() {
-            blackboardHint.textContent = `${blackboardContent.value.length} / ${blackboardMaxChars}`;
+        function updateBlackboardMeta(items) {
+            if (!items.length) {
+                blackboardMeta.textContent = '看板目前是空的';
+                return;
+            }
+            // items 已按更新时间倒序，第一条就是最近更新的一条。
+            const last = items[0];
+            const when = formatBlackboardTime(last.updated_at || last.created_at);
+            const who = last.updated_by === 'model'
+                ? '模型'
+                : (last.updated_by === 'user' ? '我' : '');
+            blackboardMeta.textContent = `共 ${items.length} 条事项` +
+                (when ? ` · 最后更新：${when}` : '') + (who ? ` · ${who}` : '');
+        }
+
+        function markBlackboardDirty() {
+            blackboardDirty = true;
+        }
+
+        function buildItemCard(item, isNew = false) {
+            const card = document.createElement('div');
+            card.className = 'bb-item';
+            if (item && item.id) card.dataset.id = item.id;
+            if (isNew) card.dataset.new = '1';
+
+            const textarea = document.createElement('textarea');
+            textarea.maxLength = blackboardMaxChars;
+            textarea.value = item ? String(item.content || '') : '';
+            textarea.placeholder = '写下一条事项…';
+
+            const footer = document.createElement('div');
+            footer.className = 'bb-item-footer';
+            const meta = document.createElement('span');
+            meta.className = 'bb-item-meta';
+            const itemMetaText = () => {
+                if (isNew) return '新事项，保存后写入看板';
+                const when = formatBlackboardTime(item.updated_at || item.created_at);
+                const who = item.updated_by === 'model' ? '模型'
+                    : (item.updated_by === 'user' ? '我' : '');
+                return `${textarea.value.length} / ${blackboardMaxChars}` +
+                    (when ? ` · ${when}` : '') + (who ? ` · ${who}` : '');
+            };
+            meta.textContent = itemMetaText();
+            textarea.addEventListener('input', () => {
+                markBlackboardDirty();
+                meta.textContent = itemMetaText();
+                autoResizeBlackboardTextarea(textarea);
+            });
+            const actions = document.createElement('div');
+            actions.className = 'bb-item-actions';
+            const saveBtn = document.createElement('button');
+            saveBtn.className = 'btn primary';
+            saveBtn.type = 'button';
+            saveBtn.textContent = isNew ? '保存' : '保存修改';
+            const deleteBtn = document.createElement('button');
+            deleteBtn.className = 'btn';
+            deleteBtn.type = 'button';
+            deleteBtn.textContent = '删除';
+            actions.appendChild(saveBtn);
+            if (!isNew) actions.appendChild(deleteBtn);
+
+            saveBtn.addEventListener('click', async () => {
+                const content = textarea.value.trim();
+                if (!content) {
+                    showToast('事项内容不能为空', 'error');
+                    return;
+                }
+                saveBtn.disabled = true;
+                try {
+                    const payload = isNew
+                        ? { action: 'add', content }
+                        : { action: 'update', item_id: card.dataset.id, content };
+                    const data = await apiPost('/api/blackboard', payload);
+                    blackboardDirty = false;
+                    applyBlackboard(data.blackboard || {}, true);
+                    showToast(isNew ? '已添加一条事项' : '事项已保存，旧内容已备份');
+                } catch (error) {
+                    showToast(`保存事项失败：${error.message}`, 'error');
+                } finally {
+                    saveBtn.disabled = false;
+                }
+            });
+
+            deleteBtn.addEventListener('click', async () => {
+                if (!confirm('确定删除这条事项吗？')) return;
+                deleteBtn.disabled = true;
+                try {
+                    const data = await apiPost('/api/blackboard', {
+                        action: 'delete',
+                        item_id: card.dataset.id,
+                    });
+                    blackboardDirty = false;
+                    applyBlackboard(data.blackboard || {}, true);
+                    showToast('事项已删除，旧内容已备份');
+                } catch (error) {
+                    showToast(`删除事项失败：${error.message}`, 'error');
+                    deleteBtn.disabled = false;
+                }
+            });
+
+            card.appendChild(textarea);
+            footer.appendChild(meta);
+            footer.appendChild(actions);
+            card.appendChild(footer);
+            return card;
+        }
+
+        function sortBlackboardItems(items) {
+            // 按更新时间倒序（没有 updated_at 时退回 created_at）；
+            // 时间相同保持原顺序，没有时间的排最后。
+            const timeOf = (item) => String((item && (item.updated_at || item.created_at)) || '');
+            return items
+                .map((item, index) => ({ item, index, time: timeOf(item) }))
+                .sort((a, b) => {
+                    if (a.time === b.time) return a.index - b.index;
+                    if (!a.time) return 1;
+                    if (!b.time) return -1;
+                    return a.time < b.time ? 1 : -1;
+                })
+                .map((entry) => entry.item);
         }
 
         function applyBlackboard(board, force = false) {
@@ -1900,20 +2054,15 @@
             const maxChars = Number(data.max_chars);
             if (Number.isFinite(maxChars) && maxChars > 0) {
                 blackboardMaxChars = maxChars;
-                blackboardContent.maxLength = maxChars;
             }
-            if (force || !blackboardDirty) {
-                blackboardContent.value = String(data.content || '');
-                blackboardDirty = false;
-            }
-            const when = formatBlackboardTime(data.updated_at);
-            const who = data.updated_by === 'model'
-                ? '模型'
-                : (data.updated_by === 'user' ? '我' : '');
-            blackboardMeta.textContent = data.content
-                ? `最后更新：${when || '未知'}${who ? ` · ${who}` : ''}`
-                : '小黑板目前是空的';
-            updateBlackboardHint();
+            if (force) blackboardDirty = false;
+            else if (blackboardDirty) return;
+            const items = sortBlackboardItems(Array.isArray(data.items) ? data.items : []);
+            blackboardItemsEl.innerHTML = '';
+            items.forEach((item) => blackboardItemsEl.appendChild(buildItemCard(item)));
+            blackboardEmpty.hidden = items.length > 0;
+            updateBlackboardMeta(items);
+            resizeAllBlackboardTextareas();
         }
 
         async function loadBlackboard(force = false) {
@@ -1921,14 +2070,9 @@
                 const data = await apiGet('/api/blackboard');
                 applyBlackboard(data.blackboard || {}, force);
             } catch (error) {
-                blackboardMeta.textContent = `读取小黑板失败：${error.message}`;
+                blackboardMeta.textContent = `读取看板失败：${error.message}`;
             }
         }
-
-        blackboardContent.addEventListener('input', () => {
-            blackboardDirty = true;
-            updateBlackboardHint();
-        });
 
         document.getElementById('refreshBlackboardBtn').addEventListener('click', () => {
             if (blackboardDirty && !confirm('刷新会丢弃尚未保存的修改，继续吗？')) return;
@@ -1936,34 +2080,29 @@
             loadBlackboard(true);
         });
 
-        document.getElementById('saveBlackboardBtn').addEventListener('click', async (event) => {
-            const button = event.currentTarget;
-            button.disabled = true;
-            try {
-                const data = await apiPost('/api/blackboard', {
-                    content: blackboardContent.value,
-                });
-                blackboardDirty = false;
-                applyBlackboard(data.blackboard || {}, true);
-                showToast('小黑板已保存并备份旧内容');
-            } catch (error) {
-                showToast(`保存小黑板失败：${error.message}`, 'error');
-            } finally {
-                button.disabled = false;
-            }
+        document.getElementById('addBlackboardItemBtn').addEventListener('click', () => {
+            const card = buildItemCard(null, true);
+            blackboardItemsEl.prepend(card);
+            blackboardEmpty.hidden = true;
+            blackboardDirty = true;
+            const newTextarea = card.querySelector('textarea');
+            autoResizeBlackboardTextarea(newTextarea);
+            newTextarea.focus();
         });
 
         document.getElementById('clearBlackboardBtn').addEventListener('click', async () => {
-            if (!confirm('确定清空小黑板吗？')) return;
+            if (!confirm('确定清空看板吗？')) return;
             try {
-                const data = await apiPost('/api/blackboard', { content: '' });
+                const data = await apiPost('/api/blackboard', { action: 'clear' });
                 blackboardDirty = false;
                 applyBlackboard(data.blackboard || {}, true);
-                showToast('小黑板已清空，旧内容已备份');
+                showToast('看板已清空，旧内容已备份');
             } catch (error) {
-                showToast(`清空小黑板失败：${error.message}`, 'error');
+                showToast(`清空看板失败：${error.message}`, 'error');
             }
         });
+
+        window.addEventListener('resize', resizeAllBlackboardTextareas);
 
         // ------------------------- 弹框通用 -------------------------
         document.querySelectorAll('[data-close]').forEach((element) => {

@@ -195,19 +195,14 @@ class ToolRegistryTestCase(unittest.TestCase):
         self.assertEqual(result["source_count"], 4)
         self.assertEqual(result["content_count"], 4)
         self.assertEqual(result["remaining_messages"], 1)
-        # 压缩不新建会话：主会话仍是层级 1，被压缩的前缀成为历史第 2 层。
+        # 压缩不新建会话：主会话仍是 main，被压缩的前缀归档为历史会话。
         self.assertEqual(result["session"]["id"], old_session_id)
         self.assertEqual(result["session"]["session_id"], "main")
-        self.assertEqual(result["level"], 1)
-        self.assertEqual(result["history_level"], 2)
-        self.assertEqual(result["session"]["level"], 1)
         self.assertTrue(result["archived_session_id"])
-        self.assertEqual(
-            self.memory.conversation_store.get_session_row(
-                result["archived_session_id"]
-            )["level"],
-            2,
+        archived_row = self.memory.conversation_store.get_session_row(
+            result["archived_session_id"]
         )
+        self.assertEqual(archived_row["kind"], "archive")
         self.assertNotIn("source_ids", result)
         self.assertNotIn("short_id", result)
 
@@ -234,13 +229,11 @@ class ToolRegistryTestCase(unittest.TestCase):
         self.assertEqual(result["history_messages"], 2)
         self.assertEqual(self.memory.get_session()["id"], result["session"]["id"])
         self.assertEqual(self.memory.get_session()["id"], old_session_id)
-        self.assertEqual(self.memory.get_session()["level"], 1)
 
         record_path = Path(self._tmp.name) / "distill" / f"{result['time']}.json"
         self.assertTrue(record_path.is_file())
         record = json.loads(record_path.read_text(encoding="utf-8"))
-        self.assertTrue({"提炼", "原内容", "level", "session_id"} <= set(record))
-        self.assertEqual(record["level"], 2)
+        self.assertTrue({"提炼", "原内容", "session_id"} <= set(record))
         self.assertEqual(record["session_id"], "main")
         self.assertEqual(record["提炼"], "提炼后的总结")
         self.assertEqual(
@@ -263,7 +256,6 @@ class ToolRegistryTestCase(unittest.TestCase):
         self.assertEqual(latest["content"], "提炼后的总结")
         self.assertTrue(latest["is_latest"])
         self.assertEqual(latest["message_count"], 4)
-        self.assertEqual(latest["level"], 2)
 
         exact = self._execute("read_distill", {"time": result["time"]})
         self.assertEqual(exact["content"], "提炼后的总结")
@@ -277,7 +269,7 @@ class ToolRegistryTestCase(unittest.TestCase):
             ["消息A", "消息B", "消息C", "消息D"],
         )
 
-        # 再次提炼：保存第二份记录；旧历史层级 +1，新归档仍是层级 2。
+        # 再次提炼：保存第二份记录。
         second = json.loads(self.registry.execute(
             "distill",
             {
@@ -288,14 +280,6 @@ class ToolRegistryTestCase(unittest.TestCase):
         ))
         self.assertTrue(second["ok"])
         self.assertEqual(second["source_count"], 2)
-        self.assertEqual(second["level"], 1)
-        self.assertEqual(second["history_level"], 2)
-        self.assertEqual(
-            self.memory.conversation_store.get_session_row(
-                result["archived_session_id"]
-            )["level"],
-            3,
-        )
         second_history = self.memory.get_recent_history(0)
         self.assertEqual(len(second_history), 1)
         self.assertEqual(second_history[0]["content"], "第二层总结")
@@ -339,7 +323,6 @@ class ToolRegistryTestCase(unittest.TestCase):
             reloaded.get_session()["id"],
             second["session"]["id"],
         )
-        self.assertEqual(reloaded.get_session()["level"], 1)
         self.assertEqual(reloaded.get_session()["session_id"], "main")
 
     def test_read_distill_errors_and_aliases(self):

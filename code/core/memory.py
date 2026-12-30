@@ -8,9 +8,8 @@
   启动时自动迁移为 SQLite 并重命名为 ``*.migrated``。
 
 每个 ``MemoryManager`` 只持有一个会话（唯一主会话 id 为 ``main``）的消息
-列表，写入时按会话整体替换自己的那些消息行。会话层级 ``level`` 存在
-``sessions`` 表里：主会话恒为 1，历史会话 2、3、4……；``/new``、``distill``
-等动作会让全部历史会话层级 +1。
+列表，写入时按会话整体替换自己的那些消息行。主会话用 ``id == 'main'`` 标识，
+历史会话用 ``kind=archive`` 区分，历史会话按时间排序。
 
 部分消息是程序内部事件（分叉结果、日历提醒等），带 `hidden=true`，会进入模型
 上下文但不会显示在聊天页面。
@@ -730,11 +729,9 @@ class MemoryManager:
             return entries
 
     def get_session(self) -> Dict[str, Any]:
-        """返回当前主会话标识（id / started_at / level / session_id）。"""
+        """返回当前主会话标识（id / started_at / session_id）。"""
         with self._lock:
             session = dict(self.session)
-            row = self.conversation_store.get_session_row(self.session_id)
-            session["level"] = int((row or {}).get("level") or 1)
             session["session_id"] = self.session_id
             return session
 
@@ -750,12 +747,8 @@ class MemoryManager:
                 self._load()
             return self.get_session()
 
-    def advance_levels(self, reason: str = "") -> Dict[str, Any]:
-        """把全部历史会话层级 +1（主会话层级恒为 1）。"""
-        return self.conversation_store.advance_levels(reason)
-
     def start_new_conversation(self) -> Dict[str, Any]:
-        """``/new``：归档当前主会话、旧历史下移一层，并重置为空白主会话。"""
+        """``/new``：归档当前主会话，并重置为空白主会话。"""
         if self.session_id != "main":
             raise ValueError("只有主会话可以开启新会话")
         with self._lock:

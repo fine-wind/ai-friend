@@ -266,6 +266,28 @@ class SystemSettingsStoreTestCase(unittest.TestCase):
         with self.assertRaises(ValueError):
             store.save(dynamic_session_title="maybe")
 
+    def test_compaction_defaults(self):
+        store = SystemSettingsStore(str(self.path))
+        self.assertEqual(store.public()["auto_compact_percent"], 50)
+        self.assertEqual(store.public()["idle_compact_minutes"], 60)
+
+    def test_compaction_settings_save_and_validate(self):
+        store = SystemSettingsStore(str(self.path))
+        store.save(auto_compact_percent=70, idle_compact_minutes=15)
+        reloaded = SystemSettingsStore(str(self.path))
+        self.assertEqual(reloaded.public()["auto_compact_percent"], 70)
+        self.assertEqual(reloaded.public()["idle_compact_minutes"], 15)
+
+        # 只改一个字段时另一个保持不变
+        store.save(idle_compact_minutes=0)
+        self.assertEqual(store.public()["auto_compact_percent"], 70)
+        self.assertEqual(store.public()["idle_compact_minutes"], 0)
+
+        with self.assertRaises(ValueError):
+            store.save(auto_compact_percent=101)
+        with self.assertRaises(ValueError):
+            store.save(idle_compact_minutes=-1)
+
     def test_invalid_file_falls_back_to_defaults(self):
         self.path.write_text("not a config", encoding="utf-8")
         store = SystemSettingsStore(str(self.path))

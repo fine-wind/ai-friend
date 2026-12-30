@@ -9,9 +9,9 @@
 - ``delete_session()``：逻辑删除（写 ``deleted_at``，消息仍保留）；
 - ``purge_session()``：用户手动彻底删除（从 SQLite 中删除会话和消息）。
 
-当前唯一的主会话与历史会话的存储使用同一个 ``ConversationStore``；每个会话都
-带 ``level``（会话层级）：主会话恒为 1，历史会话 2、3、4……越大越旧；/new、
-压缩、修改会话等动作会让全部历史会话层级 +1。
+当前唯一的主会话与历史会话的存储使用同一个 ``ConversationStore``；主会话是
+``id == 'main'`` 的 live 会话，历史会话是 ``kind == 'archive'`` 的归档，按时间
+从新到旧排列。
 """
 
 from __future__ import annotations
@@ -66,12 +66,11 @@ class ArchiveStore:
         limit: Optional[int] = None,
         *,
         include_deleted: bool = False,
-        level: Optional[int] = None,
     ) -> List[Dict[str, Any]]:
         """未删除的归档会话摘要，按归档时间从新到旧。"""
         self.store.import_pending_legacy()
         summaries = self.store.list_sessions(
-            kind="archive", deleted=None, level=level
+            kind="archive", deleted=None
         )
         if include_deleted:
             summaries = self.store.list_sessions(kind="archive", deleted=None)
@@ -167,7 +166,6 @@ class ArchiveStore:
             "deleted_at": str(row.get("deleted_at") or ""),
             "kind": str(row.get("kind") or ""),
             "archived": row.get("kind") == "archive",
-            "level": int(row.get("level") or 1),
             "preview": summary.get("preview") or "",
             "message_count": len(visible),
             "total_messages": len(messages),
@@ -277,7 +275,6 @@ class ArchiveStore:
                 "message_count": record["message_count"],
                 "deleted": bool(record.get("deleted_at")),
                 "archived": bool(record.get("archived")),
-                "level": int(record.get("level") or 1),
             },
             "total": total,
             "offset": start,
