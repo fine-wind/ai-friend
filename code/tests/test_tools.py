@@ -140,6 +140,7 @@ class ToolRegistryTestCase(unittest.TestCase):
             READ_DISTILL_TOOL_NAME,
             "delegate_task",
             "ask_user",
+            "stop",
         ):
             self.assertIn(name, mainline)
         for name in (
@@ -147,6 +148,7 @@ class ToolRegistryTestCase(unittest.TestCase):
             READ_DISTILL_TOOL_NAME,
             "delegate_task",
             "ask_user",
+            "stop",
         ):
             self.assertNotIn(name, branch)
         distill = next(

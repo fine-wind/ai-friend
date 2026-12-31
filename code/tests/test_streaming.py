@@ -351,6 +351,30 @@ class MainlineDistillAdapter(LLMAdapter):
             yield {"type": "text", "text": "已经整理好了"}
 
 
+class StopDialogueAdapter(LLMAdapter):
+    """主线调用 stop 工具：不执行、不回传结果，本轮对话直接结束。"""
+
+    def __init__(self):
+        super().__init__("fake")
+        self.mainline_calls = 0
+
+    def can_use(self):
+        return True
+
+    def generate(self, prompt, history=None):
+        return ""
+
+    def stream_chat(self, messages, tools=None):
+        self.mainline_calls += 1
+        yield {"type": "text", "text": "先聊到这里，拜拜。"}
+        yield {
+            "type": "tool_calls",
+            "tool_calls": [
+                {"id": "stop_1", "name": "stop", "arguments": {}}
+            ],
+        }
+
+
 class EchoMarkerAdapter(LLMAdapter):
     """模拟思考模型把消息编号标记复读进回复。"""
 
@@ -385,6 +409,29 @@ class StreamAndBranchTestCase(unittest.TestCase):
         if callable(wait):
             wait(10)
         self._tmp.cleanup()
+
+    def test_stop_tool_ends_dialogue_without_result(self):
+        adapter = StopDialogueAdapter()
+        self.friend.llm_adapter = adapter
+
+        events = list(self.friend.stream_message("晚安"))
+        types = [event["type"] for event in events]
+
+        self.assertIn("tool_start", types)
+        self.assertNotIn("tool_result", types)
+        self.assertIn("done", types)
+        self.assertNotIn("error", types)
+        self.assertEqual(adapter.mainline_calls, 1)
+
+        done = next(event for event in events if event["type"] == "done")
+        self.assertEqual(done["response"], "先聊到这里，拜拜。")
+        self.assertEqual(done["tool_calls"], [])
+
+        history = self.friend.get_recent_history(10)
+        self.assertEqual(history[-1]["role"], "ai")
+        self.assertEqual(history[-1]["content"], "先聊到这里，拜拜。")
+        steps = history[-1].get("steps") or []
+        self.assertTrue(any(step.get("name") == "stop" for step in steps))
 
     def test_mainline_delegates_to_branch(self):
         adapter = DelegatingAdapter()

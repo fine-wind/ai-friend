@@ -12,7 +12,7 @@
     - 定时任务（tasks）       add / list / update / delete_scheduled_task
     - 历史会话（history）     list_history_sessions / read_history_session（只读归档）
     - 对话工具（conversation）distill（提炼）/ read_distill（读取提炼内容）仅主线可用
-    - 主线控制（mainline）    delegate_task / ask_user（仅主线可用）
+    - 主线控制（mainline）    delegate_task / ask_user / stop（停止对话，仅主线可用）
     - MCP 扩展（mcp）         外部 MCP 服务器提供的工具（动态注册）
 
 这些工具供 LLM 通过 function calling 调用。主线可以使用全部工具；分叉可以使用除
@@ -50,6 +50,7 @@ DELEGATE_TOOL_NAME = "delegate_task"
 CHECK_TASK_TOOL_NAME = "check_task"
 STOP_TASK_TOOL_NAME = "stop_task"
 ASK_TOOL_NAME = "ask_user"
+STOP_TOOL_NAME = "stop"
 DISTILL_TOOL_NAME = "distill"
 READ_DISTILL_TOOL_NAME = "read_distill"
 VIEW_IMAGE_TOOL_NAME = "view_image"
@@ -1060,6 +1061,11 @@ class ToolRegistry:
                         },
                     },
                     ["question", "options"],
+                ),
+                _tool(
+                    STOP_TOOL_NAME,
+                    "停止这次对话：当你打算主动结束这轮对话、不再继续回复时调用。"
+                    "调用后工具不执行任何操作、也没有返回结果，本轮对话立即结束。",
                 ),
             ],
             mainline_only=True,

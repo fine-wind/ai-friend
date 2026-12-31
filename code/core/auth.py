@@ -2,6 +2,10 @@
 
 只使用 Python 标准库。密码只以带随机盐的 scrypt 哈希形式参与校验；
 ``AIFRIEND_PASSWORD``（明文环境变量）只在启动时用于计算哈希，不会写入磁盘或日志。
+
+浏览器 Cookie 不按端口隔离，同一主机上不同端口的多个服务实例如果共用一个
+Cookie 名，后登录的实例会覆盖先登录实例的 Cookie。因此每个 AuthManager
+使用带随机后缀的独立 Cookie 名，多个实例的登录态互不影响。
 """
 
 from __future__ import annotations
@@ -18,6 +22,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Dict, Mapping, Optional
 
 SESSION_COOKIE_NAME = "aifriend_session"
+SESSION_COOKIE_SUFFIX_BYTES = 8
 DEFAULT_USERNAME = "admin"
 DEFAULT_SESSION_TTL_SECONDS = 7 * 24 * 60 * 60
 DEFAULT_MAX_LOGIN_ATTEMPTS = 5
@@ -158,6 +163,8 @@ class AuthManager:
     """管理单用户登录、会话令牌与失败限流。
 
     会话仅保存在当前进程内存中，服务重启后需要重新登录。
+    每个实例（进程）使用独立 Cookie 名 ``cookie_name``，同一主机上同时运行的
+    多个实例不会互相覆盖登录态。
     """
 
     def __init__(
@@ -170,6 +177,7 @@ class AuthManager:
         lockout_seconds: float = DEFAULT_LOCKOUT_SECONDS,
         force_secure_cookie: bool = False,
         clock: Callable[[], float] = time.monotonic,
+        cookie_name: Optional[str] = None,
     ) -> None:
         if session_ttl <= 0:
             raise ValueError("会话有效期必须大于 0")
@@ -185,6 +193,11 @@ class AuthManager:
         self._lock = threading.RLock()
         self._sessions: Dict[str, _SessionRecord] = {}
         self._attempts: Dict[str, _AttemptState] = {}
+        # 同一主机的 Cookie 不按端口区分。实例间必须用不同的 Cookie 名，
+        # 否则在一个实例登录会覆盖另一个实例的 Cookie，把它挤下线。
+        self.cookie_name = cookie_name or (
+            f"{SESSION_COOKIE_NAME}_{secrets.token_hex(SESSION_COOKIE_SUFFIX_BYTES)}"
+        )
 
     @property
     def enabled(self) -> bool:

@@ -45,6 +45,7 @@ from .branch_tasks import BranchTaskStore
 from .tools import (
     ASK_TOOL_NAME,
     CHECK_TASK_TOOL_NAME,
+    STOP_TOOL_NAME,
     DELEGATE_TOOL_NAME,
     DISTILL_DEFAULT_KEEP_LATEST,
     DISTILL_TOOL_NAME,
@@ -2252,7 +2253,41 @@ class AIFriend:
             )
             reasoning_fields.extend(collector.get("reasoning_fields") or [])
 
-            if calls and use_tools:
+            stop_requested = False
+            if calls and use_tools and any(
+                isinstance(call, dict)
+                and str(call.get("name") or "").strip() == STOP_TOOL_NAME
+                for call in calls
+            ):
+                # 模型调用「停止」：不执行任何工具、也不回传结果，本轮对话直接结束
+                stop_requested = True
+                for call in calls:
+                    if not isinstance(call, dict):
+                        continue
+                    if str(call.get("name") or "").strip() != STOP_TOOL_NAME:
+                        continue
+                    call_id = str(call.get("id") or f"stop_{round_index}")
+                    arguments = call.get("arguments") or {}
+                    if not isinstance(arguments, dict):
+                        arguments = {"_value": arguments}
+                    trace_steps.append({
+                        "type": "tool_call",
+                        "id": call_id,
+                        "name": STOP_TOOL_NAME,
+                        "arguments": arguments,
+                    })
+                    yield {
+                        "type": "tool_start",
+                        "id": call_id,
+                        "name": STOP_TOOL_NAME,
+                        "arguments": arguments,
+                    }
+                logger.info(
+                    "主线模型调用「停止」工具，本轮对话结束 -> turn=%s",
+                    turn_id or "-",
+                )
+
+            if calls and use_tools and not stop_requested:
                 if str(collector.get("finish_reason") or "") == "length":
                     logger.warning(
                         "模型输出撞到上限（max_tokens=%s），工具调用参数可能不完整",
@@ -2536,7 +2571,7 @@ class AIFriend:
             final_text = self._strip_message_id_prefix(
                 "".join(all_text_parts).strip()
             ).strip()
-            if not final_text:
+            if not final_text and not stop_requested:
                 finish_reason = str(collector.get("finish_reason") or "")
                 max_tokens = collector.get("max_tokens")
                 if finish_reason == "length":

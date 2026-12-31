@@ -20,6 +20,8 @@ Web 交互界面 - 提供网页聊天、SSE 流式对话与设置页面
     GET  /api/chat/queue       查看后端待发送队列
     POST /api/chat/queue/discard  丢弃一条或全部待发送消息
     POST /api/chat/queue/hold     设置/取消一条消息的编辑保留（暂停排空）
+    POST /api/chat/queue/send   一次性发送整个待发送队列（合并为一轮，SSE 返回回复；interrupt=true 时先取队列再取消当前轮次）
+    POST /api/chat/queue/update 原位更新一条待发送消息 {"queue_id": "...", "message": "...", "attachments": [...]}
     GET  /api/chat/resume      续接正在进行的 SSE 回复（刷新页面后使用）
     GET  /api/events           全局事件推送（分叉完成、日历提醒、自动轮次）
     GET  /api/friend           当前朋友的名称与系统提示词
@@ -104,7 +106,7 @@ from code.core.attachments import (  # noqa: E402
 from code.core.auth import (  # noqa: E402
     AuthConfigError,
     AuthManager,
-    SESSION_COOKIE_NAME,
+    SESSION_COOKIE_NAME,  # 兼容旧导入；实际 Cookie 名用 auth.cookie_name
 )
 from code.core.cancellation import CancelToken  # noqa: E402
 from code.core.friend_profile import SEND_KEY_OPTIONS  # noqa: E402
@@ -664,11 +666,39 @@ def pending_queue_payload(runtime: "ChatSession") -> list[Dict[str, Any]]:
         ]
 
 
+def merge_pending_messages(items: list) -> tuple:
+    """把一组待发送消息合并成一条消息与附件列表。"""
+    parts = [str(item.get("message") or "").strip() for item in items]
+    message = "\n".join(part for part in parts if part)
+    attachments = []
+    for item in items:
+        attachments.extend(item.get("attachments") or [])
+    return message, attachments
+
+
+def update_pending_message(
+    runtime: "ChatSession",
+    queue_id: str,
+    message: str,
+    attachments: Optional[list[Dict[str, Any]]] = None,
+) -> list[Dict[str, Any]]:
+    """原位更新一条待发送消息的内容（保持队列位置），并解除编辑保留。"""
+    with runtime.pending_lock:
+        for item in runtime.pending:
+            if item.get("id") == queue_id:
+                item["message"] = message
+                item["attachments"] = list(attachments or [])
+                item["held"] = False
+                break
+        return [dict(item) for item in runtime.pending]
+
+
 def drain_pending_queue(runtime: "ChatSession") -> None:
     """当前轮次结束后调用：队列里还有消息就自动开启下一轮。
 
-    队首消息处于「编辑保留」（held）状态时暂停排空，等前端
-    保存/取消编辑后再继续，避免编辑中的消息被按原文抢先发出。
+    队列里任意一条消息处于「编辑保留」（held）状态时暂停排空，
+    等前端保存/取消编辑后再继续，避免编辑中的消息被按原文抢先发出。
+    队列全部就绪时，把所有消息合并成一轮一次性发出。
     """
     try:
         friend = runtime.friend
@@ -677,20 +707,23 @@ def drain_pending_queue(runtime: "ChatSession") -> None:
     if friend is None or friend.llm_adapter is None:
         return
     with runtime.pending_lock:
-        head = runtime.pending[0] if runtime.pending else None
-        if head is None or head.get("held"):
+        if any(item.get("held") for item in runtime.pending):
             return
-        item = runtime.pending.pop(0)
+        items = list(runtime.pending)
+        if not items:
+            return
+        runtime.pending = []
+    message, attachments = merge_pending_messages(items)
     turn = start_chat_turn(
         friend,
-        str(item.get("message") or ""),
-        attachments=item.get("attachments") or None,
+        message,
+        attachments=attachments or None,
         session_id=runtime.id,
     )
     if turn is None:
         # 被其它轮次抢占了，放回队首稍后再试
         with runtime.pending_lock:
-            runtime.pending.insert(0, item)
+            runtime.pending = items + runtime.pending
         return
     publish_event({
         "type": "turn_started",
@@ -802,7 +835,9 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
             jar.load("; ".join(header_values))
         except CookieError:
             return None
-        morsel = jar.get(SESSION_COOKIE_NAME)
+        # 每个服务实例使用自己的 Cookie 名：同一主机不同端口的实例
+        # 共享浏览器 Cookie，但不会读完/覆盖对方的登录态。
+        morsel = jar.get(self._auth_manager().cookie_name)
         if morsel is None or not morsel.value:
             return None
         return morsel.value
@@ -828,7 +863,7 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
     ) -> str:
         # Max-Age=0 用于退出登录时立即让浏览器删除 Cookie。
         parts = [
-            f"{SESSION_COOKIE_NAME}={token}",
+            f"{auth.cookie_name}={token}",
             "Path=/",
             "HttpOnly",
             "SameSite=Lax",
@@ -1992,6 +2027,150 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
         remaining = set_pending_message_hold(runtime, queue_id, held)
         if not held and not _current_turn_is_active(runtime.id):
             # 取消保留后队列可能处于暂停状态：后端空闲就立刻恢复排空
+            drain_pending_queue(runtime)
+        self._send_json({
+            "success": True,
+            "session_id": runtime.id,
+            "items": remaining,
+        })
+    def _handle_chat_queue_send(self, data: Optional[Dict[str, Any]] = None) -> None:
+        """``POST /api/chat/queue/send``：一次性发送整个待发送队列。
+
+        把全部待发送消息合并成一轮对话，并以 SSE 流式返回回复。
+        ``interrupt=True`` 表示插话：先把整个队列取走，再取消当前轮次，最后用这份队列开新一轮；
+        这样旧轮次收尾时自动排空看到的是空队列，不会把消息抢走。
+        回复进行中且未要求插话时返回 busy。
+        """
+        data = data or {}
+        requested_session = self._request_session_id(data)
+        runtime = _get_session_runtime(requested_session)
+        if runtime is None:
+            self._send_session_not_found(requested_session)
+            return
+        friend = runtime.friend
+        if friend.llm_adapter is None:
+            self._send_json({
+                "success": False,
+                "error": "尚未配置 LLM 后端，请先在设置页配置",
+                "needs_setup": True,
+            }, HTTPStatus.SERVICE_UNAVAILABLE)
+            return
+        interrupt = bool(data.get("interrupt"))
+        active = _current_turn_is_active(runtime.id)
+        if active and not interrupt:
+            self._send_json({
+                "success": False,
+                "busy": True,
+                "error": "正在回复中，请稍候",
+            }, HTTPStatus.CONFLICT)
+            return
+        # 先把整个队列取走：后面取消旧轮次时，旧轮次收尾里的自动排空看到的是空队列，不会抢发
+        with runtime.pending_lock:
+            items = list(runtime.pending)
+            runtime.pending = []
+        if not items:
+            if active and interrupt:
+                # 用户要插话但队列已经空了：把当前回复停下来
+                cancel_current_turn(session_id=runtime.id)
+            self._send_json(
+                {"success": False, "error": "没有待发送消息"},
+                HTTPStatus.BAD_REQUEST,
+            )
+            return
+        message, attachments = merge_pending_messages(items)
+        if len(message) > MAX_MESSAGE_LENGTH:
+            with runtime.pending_lock:
+                runtime.pending = items + runtime.pending
+            self._send_json({
+                "success": False,
+                "error": f"消息过长（最多 {MAX_MESSAGE_LENGTH} 个字符）",
+            }, HTTPStatus.BAD_REQUEST)
+            return
+        if active:
+            # 插话：取消当前轮次并等它收尾（队列已在上面取走，自动排空拿不到东西）
+            cancel_current_turn(session_id=runtime.id)
+        logger.info(
+            "一次性发送待发送队列 -> session=%s items=%d chars=%d attachments=%d interrupt=%s",
+            runtime.id,
+            len(items),
+            len(message),
+            len(attachments),
+            interrupt,
+        )
+        turn = start_chat_turn(
+            friend,
+            message,
+            attachments=attachments or None,
+            session_id=runtime.id,
+        )
+        if turn is None:
+            with runtime.pending_lock:
+                runtime.pending = items + runtime.pending
+            self._send_json({
+                "success": False,
+                "busy": True,
+                "error": "正在回复中，请稍候",
+            }, HTTPStatus.CONFLICT)
+            return
+        self._send_sse_headers()
+        try:
+            self._stream_turn(turn)
+        except ConnectionError:
+            pass
+        except Exception as e:
+            traceback.print_exc()
+            try:
+                self._write_sse({
+                    "type": "error",
+                    "error": f"服务器内部错误：{e}",
+                    "retryable": True,
+                    "user_message_id": turn.user_message_id,
+                })
+            except ConnectionError:
+                pass
+
+    def _handle_chat_queue_update(self, data: Optional[Dict[str, Any]] = None) -> None:
+        """``POST /api/chat/queue/update``：原位更新一条待发送消息的内容。"""
+        data = data or {}
+        requested_session = self._request_session_id(data)
+        runtime = _get_session_runtime(requested_session)
+        if runtime is None:
+            self._send_session_not_found(requested_session)
+            return
+        queue_id = str(data.get("queue_id") or "").strip()
+        if not queue_id:
+            self._send_json({"success": False, "error": "缺少 queue_id"}, status=400)
+            return
+        message = str(data.get("message") or "").strip()
+        raw_attachments = data.get("attachments")
+        if raw_attachments is None:
+            raw_attachments = []
+        if not isinstance(raw_attachments, list):
+            self._send_json(
+                {"success": False, "error": "attachments 必须是列表"},
+                HTTPStatus.BAD_REQUEST,
+            )
+            return
+        try:
+            attachments = runtime.friend.resolve_attachments(raw_attachments)
+        except ValueError as e:
+            self._send_json({"success": False, "error": str(e)}, HTTPStatus.BAD_REQUEST)
+            return
+        if not message and not attachments:
+            self._send_json(
+                {"success": False, "error": "消息不能为空"},
+                HTTPStatus.BAD_REQUEST,
+            )
+            return
+        if len(message) > MAX_MESSAGE_LENGTH:
+            self._send_json({
+                "success": False,
+                "error": f"消息过长（最多 {MAX_MESSAGE_LENGTH} 个字符）",
+            }, HTTPStatus.BAD_REQUEST)
+            return
+        remaining = update_pending_message(runtime, queue_id, message, attachments)
+        if not _current_turn_is_active(runtime.id):
+            # 编辑保存后若后端空闲：把整个队列一次性发出
             drain_pending_queue(runtime)
         self._send_json({
             "success": True,
@@ -3491,6 +3670,14 @@ class ChatHTTPRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/chat/queue/hold":
             self._handle_chat_queue_hold(data)
+            return
+
+        if path == "/api/chat/queue/send":
+            self._handle_chat_queue_send(data)
+            return
+
+        if path == "/api/chat/queue/update":
+            self._handle_chat_queue_update(data)
             return
 
         if path == "/api/chat/stream":

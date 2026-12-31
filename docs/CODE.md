@@ -41,7 +41,7 @@
 │   │   ├── rag_settings.py        # 独立 Embedding/RAG 配置（config/rag.json）
 │   │   ├── logging_utils.py       # 统一日志配置、脱敏预览
 │   │   ├── mcp.py                 # MCP 客户端：stdio / Streamable HTTP、配置管理、工具映射
-│   │   ├── auth.py                # 单用户登录：scrypt 密码哈希、内存会话、失败限流
+│   │   ├── auth.py                # 单用户登录：scrypt 密码哈希、内存会话、失败限流、实例独立 Cookie 名
 │   │   ├── memory.py              # 记忆块渲染、操作日历里的记忆事项、唯一主会话（SQLite）
 │   │   ├── memory_settings.py     # 记忆设置：看板内容长度（config/memory.json）
 │   │   ├── scheduled_tasks.py     # 定时任务（SQLite、下次执行时间、逻辑删除/彻底删除）
@@ -166,7 +166,9 @@
 启用登录（配置了 `AIFRIEND_PASSWORD_HASH` 或 `AIFRIEND_PASSWORD`）后，除
 `/login`、`/api/auth/session`、`/api/auth/login`、`/api/auth/logout`、`/auth.js`、`/site-nav.css`
 和 `/favicon.ico` 外的页面与 API 都需要有效会话；未登录访问页面会 302 到登录页，
-访问 API 会返回 401 JSON。登录配置见 [启动说明](RUN.md#登录保护)。
+访问 API 会返回 401 JSON。会话只存在于当前服务进程内存；每个 `AuthManager` 使用带随机后缀的
+独立 Cookie 名（`cookie_name`），因此同一主机不同端口的多个实例在同一个浏览器里互不覆盖登录态，
+登录 / 退出只影响当前实例。登录配置见 [启动说明](RUN.md#登录保护)。
 
 SSE 事件（`/api/chat/stream`）：`thinking`、`delta`、`context`、`context_usage`、`tool_start`、`tool_result`、`ask`、`warning`、`error`、`cancelled`、`done`。
 

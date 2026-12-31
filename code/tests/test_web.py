@@ -234,7 +234,9 @@ class WebAPITestCase(unittest.TestCase):
         self.assertIn('id="stopBtn"', text)
         self.assertIn('data-mode="send"', text)
         self.assertIn("stopActiveTurn", text)
-        self.assertIn("sendQueuedFirst", text)
+        self.assertIn("sendQueuedAll", text)
+        self.assertIn("startEditingQueuedItem", text)
+        self.assertIn("queue/update", text)
         self.assertIn("refreshQueuePanel", text)
         self.assertIn("recoverAfterPageRestore", text)
         self.assertIn("queueSendBtn.disabled = false", text)
@@ -863,7 +865,7 @@ class WebAPITestCase(unittest.TestCase):
         ]
         self.assertNotIn("甲消息", contents)
 
-        # 取消保留：后端空闲时立刻恢复排空，两条消息依次发出
+        # 取消保留：后端空闲时立刻恢复排空，两条消息合并为一轮发出
         status, data = self._post(
             "/api/chat/queue/hold", {"queue_id": first_item_id, "held": False}
         )
@@ -882,8 +884,188 @@ class WebAPITestCase(unittest.TestCase):
             entry.get("content")
             for entry in web_interface._friend.memory.get_visible_history(0)
         ]
-        self.assertIn("甲消息", contents)
-        self.assertIn("乙消息", contents)
+        merged = [c for c in contents if "甲消息" in c and "乙消息" in c]
+        self.assertEqual(len(merged), 1)
+        web_interface._friend.llm_adapter = None
+
+    def test_queue_send_sends_whole_queue_at_once(self):
+        adapter = SlowAdapter()
+        web_interface._friend.llm_adapter = adapter
+        first_result = {}
+
+        def consume_first():
+            request = urllib.request.Request(
+                self.base + "/api/chat/stream",
+                data=json.dumps({"message": "第一句"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(request, timeout=10) as response:
+                first_result["body"] = response.read().decode("utf-8")
+
+        first_thread = threading.Thread(target=consume_first)
+        first_thread.start()
+        self.assertTrue(adapter.started.wait(5))
+
+        # 回复进行中排队两条消息，并保留队首让自动排空暂停
+        for message in ("甲消息", "乙消息"):
+            status, data = self._post("/api/chat/stream", {"message": message})
+            self.assertEqual(status, 200)
+            self.assertTrue(data["queued"])
+
+        status, data = self._get_json("/api/chat/queue")
+        self.assertEqual(len(data["items"]), 2)
+        first_item_id = data["items"][0]["id"]
+        self._post("/api/chat/queue/hold", {"queue_id": first_item_id, "held": True})
+
+        adapter.release.set()
+        first_thread.join(timeout=10)
+
+        # 第一轮结束后队列因 held 暂停，消息仍在队列里
+        time.sleep(0.3)
+        status, data = self._get_json("/api/chat/status")
+        self.assertFalse(data["active"])
+        status, data = self._get_json("/api/chat/queue")
+        self.assertEqual(len(data["items"]), 2)
+
+        # 一次性发送整个队列：两条消息合并成一轮
+        request = urllib.request.Request(
+            self.base + "/api/chat/queue/send",
+            data=b"{}",
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=10) as response:
+            body = response.read().decode("utf-8")
+        self.assertIn("done", body)
+
+        status, data = self._get_json("/api/chat/queue")
+        self.assertEqual(data["items"], [])
+        contents = [
+            entry.get("content")
+            for entry in web_interface._friend.memory.get_visible_history(0)
+        ]
+        merged = [c for c in contents if "甲消息" in c and "乙消息" in c]
+        self.assertEqual(len(merged), 1)
+        web_interface._friend.llm_adapter = None
+
+    def test_queue_update_edits_in_place(self):
+        adapter = SlowAdapter()
+        web_interface._friend.llm_adapter = adapter
+        first_result = {}
+
+        def consume_first():
+            request = urllib.request.Request(
+                self.base + "/api/chat/stream",
+                data=json.dumps({"message": "第一句"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(request, timeout=10) as response:
+                first_result["body"] = response.read().decode("utf-8")
+
+        first_thread = threading.Thread(target=consume_first)
+        first_thread.start()
+        self.assertTrue(adapter.started.wait(5))
+
+        # 排队两条消息
+        for message in ("甲消息", "乙消息"):
+            status, data = self._post("/api/chat/stream", {"message": message})
+            self.assertEqual(status, 200)
+            self.assertTrue(data["queued"])
+
+        status, data = self._get_json("/api/chat/queue")
+        self.assertEqual(len(data["items"]), 2)
+        first_item_id = data["items"][0]["id"]
+
+        # 原位更新队首消息的内容，保持队列位置并解除保留
+        status, data = self._post(
+            "/api/chat/queue/update",
+            {"queue_id": first_item_id, "message": "甲改", "attachments": []},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(data["success"])
+        items = data["items"]
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0]["id"], first_item_id)
+        self.assertEqual(items[0]["message"], "甲改")
+        self.assertFalse(items[0]["held"])
+        self.assertEqual(items[1]["message"], "乙消息")
+
+        # 缺少 queue_id 报错
+        status, data = self._post("/api/chat/queue/update", {"message": "x"})
+        self.assertEqual(status, 400)
+
+        adapter.release.set()
+        first_thread.join(timeout=10)
+        web_interface._friend.llm_adapter = None
+
+    def test_queue_send_interrupt_stops_current_turn_and_sends_all(self):
+        class FirstBlockingAdapter(StreamingAdapter):
+            """第一轮阻塞、之后的轮次立即返回的流式适配器。"""
+
+            def __init__(self):
+                super().__init__()
+                self.started = threading.Event()
+                self.release = threading.Event()
+                self.calls = 0
+
+            def stream_chat(self, messages, tools=None):
+                self.calls += 1
+                if self.calls == 1:
+                    self.started.set()
+                    self.release.wait(timeout=10)
+                yield {"type": "text", "text": "慢回复"}
+
+        adapter = FirstBlockingAdapter()
+        web_interface._friend.llm_adapter = adapter
+        first_result = {}
+
+        def consume_first():
+            request = urllib.request.Request(
+                self.base + "/api/chat/stream",
+                data=json.dumps({"message": "第一句"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(request, timeout=10) as response:
+                first_result["body"] = response.read().decode("utf-8")
+
+        first_thread = threading.Thread(target=consume_first)
+        first_thread.start()
+        self.assertTrue(adapter.started.wait(5))
+
+        # 回复进行中排队两条消息
+        for message in ("甲消息", "乙消息"):
+            status, data = self._post("/api/chat/stream", {"message": message})
+            self.assertEqual(status, 200)
+            self.assertTrue(data["queued"])
+
+        # 回复进行中一次性发送整个队列：不该返回 409，而是停下旧轮次、两条合并成新一轮
+        request = urllib.request.Request(
+            self.base + "/api/chat/queue/send",
+            data=json.dumps({"interrupt": True}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=10) as response:
+            body = response.read().decode("utf-8")
+        self.assertIn("done", body)
+
+        first_thread.join(timeout=10)
+        adapter.release.set()
+        self.assertEqual(adapter.calls, 2)
+
+        # 队列已被取空，两条消息合并成一条进了历史
+        status, data = self._get_json("/api/chat/queue")
+        self.assertEqual(data["items"], [])
+        contents = [
+            entry.get("content")
+            for entry in web_interface._friend.memory.get_visible_history(0)
+        ]
+        merged = [c for c in contents if "甲消息" in c and "乙消息" in c]
+        self.assertEqual(len(merged), 1)
+        self.assertIn("第一句", contents)
         web_interface._friend.llm_adapter = None
 
     def test_main_session_persists_across_runtime_reset(self):

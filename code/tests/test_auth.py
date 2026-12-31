@@ -1,11 +1,13 @@
 """登录认证单元测试与 HTTP 集成测试（不依赖真实 LLM 或外部服务）。"""
 
 import http.client
+import http.cookiejar
 import json
 import os
 import sys
 import threading
 import unittest
+import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
@@ -19,6 +21,7 @@ from code.core.auth import (  # noqa: E402
     AuthConfig,
     AuthConfigError,
     AuthManager,
+    SESSION_COOKIE_NAME,
     hash_password,
     verify_password,
 )
@@ -125,6 +128,28 @@ class AuthManagerTests(unittest.TestCase):
         # 注销不存在或已经注销的令牌应保持幂等
         manager.revoke_session(result.token)
         manager.revoke_session(None)
+
+    def test_instances_use_distinct_cookie_names_and_keep_their_sessions(self):
+        first = self.make_manager()
+        second = self.make_manager()
+        self.assertTrue(first.cookie_name.startswith(SESSION_COOKIE_NAME + "_"))
+        self.assertNotEqual(first.cookie_name, second.cookie_name)
+
+        # 同一实例多次登录：后一次不会作废前一次的令牌。
+        session_a = first.login("alice", "s3cret", "ip-a")
+        session_b = first.login("alice", "s3cret", "ip-b")
+        self.assertTrue(session_a.success and session_b.success)
+        self.assertEqual(first.authenticated_username(session_a.token), "alice")
+        self.assertEqual(first.authenticated_username(session_b.token), "alice")
+
+        # 另一个实例的会话是独立的：它不认识第一个实例的令牌，
+        # 自己的登录/注销也不会影响第一个实例。
+        self.assertIsNone(second.authenticated_username(session_a.token))
+        other = second.login("alice", "s3cret", "ip-c")
+        self.assertEqual(second.authenticated_username(other.token), "alice")
+        first.revoke_session(session_a.token)
+        self.assertEqual(first.authenticated_username(session_b.token), "alice")
+        self.assertEqual(second.authenticated_username(other.token), "alice")
 
     def test_failed_attempts_are_rate_limited_and_reset_after_success(self):
         manager = self.make_manager(max_attempts=3, lockout_seconds=10)
@@ -508,6 +533,84 @@ class AuthHTTPTests(unittest.TestCase):
         status, _, data, _ = self.login(username="", password="")
         self.assertEqual(status, 400)
         self.assertFalse(data["success"])
+
+    def test_two_instances_keep_independent_logins_in_one_browser(self):
+        """同一浏览器同时打开同主机不同端口的两个实例，登录一个不能挤掉另一个。"""
+        other_auth = AuthManager(
+            self.config,
+            session_ttl=3600,
+            max_attempts=3,
+            attempt_window=50,
+            lockout_seconds=10,
+            clock=self.clock,
+        )
+        other_server = ThreadingHTTPServer(
+            ("127.0.0.1", 0), web_interface.ChatHTTPRequestHandler
+        )
+        other_server.daemon_threads = True
+        other_server.auth_manager = other_auth
+        other_thread = threading.Thread(target=other_server.serve_forever, daemon=True)
+        other_thread.start()
+        bases = (
+            f"http://127.0.0.1:{self.port}",
+            f"http://127.0.0.1:{other_server.server_address[1]}",
+        )
+        # 浏览器 Cookie 不按端口隔离：两个实例收到的 Cookie 是同一份。
+        jar = http.cookiejar.CookieJar()
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+
+        def login(base):
+            request = urllib.request.Request(
+                base + "/api/auth/login",
+                data=json.dumps({"username": "admin", "password": "correct horse"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with opener.open(request, timeout=5) as response:
+                self.assertEqual(response.status, 200)
+                self.assertTrue(json.loads(response.read().decode("utf-8"))["success"])
+
+        def authenticated(base):
+            with opener.open(base + "/api/auth/session", timeout=5) as response:
+                return json.loads(response.read().decode("utf-8"))["authenticated"]
+
+        def logout(base):
+            request = urllib.request.Request(
+                base + "/api/auth/logout",
+                data=b"{}",
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with opener.open(request, timeout=5) as response:
+                self.assertEqual(response.status, 200)
+
+        try:
+            login(bases[0])
+            self.assertTrue(authenticated(bases[0]))
+            self.assertFalse(authenticated(bases[1]))
+
+            login(bases[1])
+            # 关键回归：第二个实例登录不应把第一个实例挤下线。
+            self.assertTrue(authenticated(bases[0]))
+            self.assertTrue(authenticated(bases[1]))
+            self.assertEqual(
+                {cookie.name for cookie in jar},
+                {self.auth.cookie_name, other_auth.cookie_name},
+            )
+
+            # 退出一个实例只清它自己的会话和 Cookie，另一个仍然有效。
+            logout(bases[0])
+            self.assertFalse(authenticated(bases[0]))
+            self.assertTrue(authenticated(bases[1]))
+
+            # 重新登录也不应影响另一个实例。
+            login(bases[0])
+            self.assertTrue(authenticated(bases[0]))
+            self.assertTrue(authenticated(bases[1]))
+        finally:
+            other_server.shutdown()
+            other_server.server_close()
+            other_thread.join(timeout=5)
 
 
 if __name__ == "__main__":

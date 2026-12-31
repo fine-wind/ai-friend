@@ -1281,10 +1281,33 @@
         }
 
         .queue-item {
+            display: flex;
+            align-items: flex-start;
+            gap: 8px;
             border-left: 2px solid rgba(92, 107, 192, 0.35);
             padding: 2px 8px;
             font-size: 0.86rem;
             line-height: 1.5;
+        }
+
+        .queue-item-main {
+            flex: 1;
+            min-width: 0;
+        }
+
+        .queue-item-edit {
+            flex-shrink: 0;
+            border: 1px solid rgba(92, 107, 192, 0.4);
+            background: transparent;
+            color: #5c6bc0;
+            border-radius: 4px;
+            padding: 1px 8px;
+            font-size: 0.78rem;
+            cursor: pointer;
+        }
+
+        .queue-item-edit:hover {
+            background: rgba(92, 107, 192, 0.12);
         }
 
         .queue-item-text {
@@ -2699,13 +2722,15 @@
                     .map((a) => `<span class="queue-attachment">📎 ${escapeHtml(a.name || '附件')}</span>`)
                     .join('');
                 const attsHtml = atts ? `<div class="queue-item-attachments">${atts}</div>` : '';
-                return `<div class="queue-item"><div class="queue-item-text">${text}</div>${attsHtml}</div>`;
+                const editBtn = item.id
+                    ? `<button type="button" class="queue-item-edit" data-queue-id="${escapeHtml(item.id)}" title="编辑这条消息">编辑</button>`
+                    : '';
+                return `<div class="queue-item"><div class="queue-item-main"><div class="queue-item-text">${text}</div>${attsHtml}</div>${editBtn}</div>`;
             }).join('');
         }
 
         function renderQueue() {
-            const first = backendQueue[0] || null;
-            const visible = queuedEditing || Boolean(first);
+            const visible = queuedEditing || backendQueue.length > 0;
             queuePanel.hidden = !visible;
             if (!visible) {
                 queueItems.innerHTML = '';
@@ -2717,17 +2742,21 @@
             queueLabel.textContent = `待发送（${backendQueue.length}）`;
             if (queuedEditing) {
                 queueHint.textContent = '编辑中，不会自动发送（原消息仍在队列里）';
-                queueItems.innerHTML = renderQueueItems(backendQueue.slice(1));
+                // 编辑期间展示其余消息（排除正在编辑的那条）
+                const editingId = (queuedBackup && queuedBackup.id) || '';
+                queueItems.innerHTML = renderQueueItems(
+                    backendQueue.filter((item) => item.id !== editingId)
+                );
                 return;
             }
             queueItems.innerHTML = renderQueueItems(backendQueue);
-            if (first && first.held) {
+            if (backendQueue.some((item) => item.held)) {
                 // 刷新页面等场景：后端仍保留着编辑中的消息，队列处于暂停状态
                 queueHint.textContent =
                     '这条消息保留编辑中（队列已暂停），点「编辑」继续修改，或点「发送」直接发出';
             } else {
                 queueHint.textContent = isAiTyping
-                    ? '点击「发送」立即插话，否则当前回复结束后自动发送'
+                    ? '点击「发送」一次性发出整个队列，否则当前回复结束后自动发送'
                     : '后端空闲，马上会发送';
             }
             queueSendBtn.disabled = false;
@@ -2812,10 +2841,16 @@
         function startEditingQueued() {
             const first = backendQueue[0];
             if (!first) return;
+            startEditingQueuedItem(first.id);
+        }
+
+        function startEditingQueuedItem(queueId) {
+            const item = backendQueue.find((it) => it.id === queueId);
+            if (!item) return;
             queuedBackup = {
-                id: first.id,
-                text: String(first.message || ''),
-                attachments: first.attachments || [],
+                id: item.id,
+                text: String(item.message || ''),
+                attachments: item.attachments || [],
             };
             queuedEditing = true;
             queuedEditDirty = false;
@@ -2829,7 +2864,7 @@
                 queueInput.value.length
             );
             // 通知后端保留这条消息：编辑期间暂停队列自动排空
-            void setQueueHold(first.id, true);
+            void setQueueHold(item.id, true);
         }
 
         async function saveQueuedEdit() {
@@ -2841,16 +2876,33 @@
                 queueInput.focus();
                 return;
             }
-            const payload = { text: value, attachments: backupAttachments };
             const originalId = queuedBackup && queuedBackup.id;
             queuedEditing = false;
             queuedBackup = null;
             queuedEditDirty = false;
             queueEditHint.classList.remove('error');
             renderQueue();
-            // 把原消息从队列里拿掉，编辑后的内容重新入队（空闲时直接发送）
-            if (originalId) await discardQueuedFromBackend(originalId);
-            await enqueueMessage(payload);
+            // 原位更新这条消息（保持队列位置）；后端空闲时会把整个队列一次性发出
+            if (originalId) {
+                try {
+                    const response = await fetch('/api/chat/queue/update', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            queue_id: originalId,
+                            message: value,
+                            attachments: backupAttachments,
+                        }),
+                    });
+                    if (response.ok) {
+                        const data = await response.json().catch(() => ({}));
+                        if (Array.isArray(data.items)) backendQueue = data.items;
+                    }
+                } catch (error) {
+                    console.error('更新待发送消息失败:', error);
+                }
+            }
+            renderQueue();
         }
 
         async function cancelQueuedEdit() {
@@ -2861,17 +2913,30 @@
             queuedBackup = null;
             queuedEditDirty = false;
             renderQueue();
-            if (dirty && backup) {
-                // 编辑改过内容：丢弃原消息，把改过的放回去
-                if (backup.id) await discardQueuedFromBackend(backup.id);
-                await enqueueMessage({
-                    text: backup.text,
-                    attachments: backup.attachments,
-                });
+            if (dirty && backup && backup.id) {
+                // 编辑改过内容：原位恢复成原内容，队列继续
+                try {
+                    const response = await fetch('/api/chat/queue/update', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            queue_id: backup.id,
+                            message: backup.text,
+                            attachments: backup.attachments,
+                        }),
+                    });
+                    if (response.ok) {
+                        const data = await response.json().catch(() => ({}));
+                        if (Array.isArray(data.items)) backendQueue = data.items;
+                    }
+                } catch (error) {
+                    console.error('恢复待发送消息失败:', error);
+                }
             } else if (backup && backup.id) {
                 // 没改内容：取消后端的编辑保留，队列继续
                 await setQueueHold(backup.id, false);
             }
+            renderQueue();
         }
 
         // 当前回复结束后刷新队列面板（后端会自动发送下一条）
@@ -2879,42 +2944,116 @@
             void refreshQueuePanel();
         }
 
-        // 点击队列里的「发送」：插话时先停止当前回复
-        async function sendQueuedFirst() {
-            const first = backendQueue[0];
-            if (!first) return;
-            const payload = {
-                text: String(first.message || ''),
-                attachments: first.attachments || [],
-            };
-            if (isAiTyping) {
-                if (!activeTurn) {
-                    renderMessage('system', '正在处理中，请稍候');
-                    return;
-                }
-                await discardQueuedFromBackend(first.id);
-                const previous = activeTurn;
-                suppressStopNotice = true;
-                try {
-                    await stopActiveTurn();
-                } finally {
-                    suppressStopNotice = false;
-                }
-                if (previous && previous.promise) {
-                    await previous.promise.catch(() => {});
-                }
-                if (isAiTyping) {
-                    renderMessage('system', '上一轮回复还在停止中，请稍后再试', {
-                        retry: false,
-                    });
-                    await refreshQueuePanel();
-                    return;
-                }
-                await sendTextMessage(payload, { interrupt: true, allowBusy: true });
+        // 点击队列里的「发送」：一次性发出整个队列
+        // 回复进行中时带 interrupt：后端在同一请求里先取队列、再取消当前轮次、最后合并开新一轮，避免被自动排空抢发
+        async function sendQueuedAll() {
+            if (!backendQueue.length) return;
+            const interrupt = Boolean(isAiTyping);
+            const previous = activeTurn;
+            if (interrupt && !previous) {
+                renderMessage('system', '正在处理中，请稍候');
                 return;
             }
-            await discardQueuedFromBackend(first.id);
-            await sendTextMessage(payload);
+            const mergedText = backendQueue
+                .map((item) => String(item.message || ''))
+                .filter(Boolean)
+                .join('\n');
+            const mergedAttachments = backendQueue.flatMap((item) => item.attachments || []);
+            disablePendingAsks();
+            invalidateRetryButtons();
+            const ctx = createStreamContext();
+            const abortController = new AbortController();
+            const turnRef = { promise: null, abortController };
+            let accepted = false;
+            let tookOver = false;
+            let userEl = null;
+            const task = (async () => {
+                try {
+                    if (interrupt) suppressStopNotice = true;
+                    const response = await fetch('/api/chat/queue/send', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ interrupt }),
+                        signal: abortController.signal,
+                    });
+                    if (!response.ok) {
+                        const errorData = await response.json().catch(() => ({}));
+                        if (errorData.needs_setup) setupBanner.hidden = false;
+                        throw new Error(errorData.error || `HTTP ${response.status}`);
+                    }
+                    if (interrupt && previous && previous.promise) {
+                        // 后端已在同一请求里先取消旧轮次：等旧轮次收尾完成，再接管打字状态
+                        await previous.promise.catch(() => {});
+                    }
+                    suppressStopNotice = false;
+                    // 旧轮次收尾之后再渲染合并气泡，免得被它收尾时的历史重载清掉
+                    userEl = renderMessage('user', mergedText, '', { attachments: mergedAttachments });
+                    scrollChatToBottom(true);
+                    isAiTyping = true;
+                    stopRequested = false;
+                    updateComposerState();
+                    showTyping();
+                    activeTurn = turnRef;
+                    tookOver = true;
+                    accepted = true;
+                    await consumeSseResponse(response, ctx);
+                    if (!ctx.doneEvent && !ctx.awaitingAnswer && !ctx.hadError && !ctx.cancelled) {
+                        connectionRetryOptions(
+                            ctx,
+                            ctx.lastUserMessageId || '',
+                            ctx.streamEl
+                                ? '连接中断，回复可能不完整；可重试。'
+                                : '连接中断，未收到模型回复；可重试。'
+                        );
+                    }
+                    return true;
+                } catch (error) {
+                    if (error && error.name === 'AbortError' && stopRequested) {
+                        ctx.cancelled = true;
+                        return false;
+                    }
+                    suppressStopNotice = false;
+                    if (tookOver || !interrupt) hideTyping();
+                    if (!accepted) {
+                        // 请求被拒绝（队列未发出）：撤掉本地气泡，恢复队列面板
+                        if (userEl) userEl.remove();
+                        void refreshQueuePanel();
+                    }
+                    if (ctx.streamEl && !ctx.hasTraceContent()) {
+                        ctx.resetStream();
+                    }
+                    if (!ctx.hadError) {
+                        renderSystemNotice(`发送失败：${error.message}`, {
+                            retry: accepted,
+                            messageId: ctx.lastUserMessageId || '',
+                        });
+                    }
+                    return false;
+                } finally {
+                    suppressStopNotice = false;
+                    if (tookOver) {
+                        hideTyping();
+                        isAiTyping = false;
+                        stopRequested = false;
+                        activeTurn = null;
+                        updateComposerState();
+                        finishQueueUiAfterTurn();
+                        messageInput.focus();
+                    }
+                    if (ctx.historyChanged) {
+                        ctx.historyChanged = false;
+                        await reloadChatHistory();
+                        if (ctx.newConversationNotice) {
+                            renderMessage('system', ctx.newConversationNotice);
+                            ctx.newConversationNotice = '';
+                            scrollChatToBottom(true);
+                        }
+                    }
+                }
+            })();
+            turnRef.promise = task;
+            if (!interrupt) activeTurn = turnRef;
+            return await task;
         }
 
         queueEditBtn.addEventListener('click', startEditingQueued);
@@ -2924,7 +3063,13 @@
         });
         queueSaveBtn.addEventListener('click', () => { void saveQueuedEdit(); });
         queueCancelEditBtn.addEventListener('click', () => { void cancelQueuedEdit(); });
-        queueSendBtn.addEventListener('click', () => { void sendQueuedFirst(); });
+        queueSendBtn.addEventListener('click', () => { void sendQueuedAll(); });
+        // 每条队列消息的「编辑」按钮：就地编辑对应那一条
+        queueItems.addEventListener('click', (event) => {
+            const button = event.target.closest('.queue-item-edit');
+            if (!button) return;
+            startEditingQueuedItem(button.dataset.queueId);
+        });
         queueInput.addEventListener('input', () => { queuedEditDirty = true; });
         queueInput.addEventListener('keydown', (event) => {
             if (event.key === 'Escape') {
@@ -4012,6 +4157,7 @@
             if (value === 'distill') return '提炼（distill）';
             if (value === 'delegate_task') return '分叉（delegate_task）';
             if (value === 'ask_user') return '提问（ask_user）';
+            if (value === 'stop') return '停止（stop）';
             return value;
         }
 
